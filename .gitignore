@@ -9,6 +9,9 @@ target/
 __pycache__/
 *.py[cod]
 *.db-journal
+.idea/
+.openidea/
+.vscode/
 
 # Tauri generated schemas
 src-tauri/gen/schemas/
