@@ -1,0 +1,125 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  AddColumnRequest,
+  ConnectionInput,
+  ConnectionTestResult,
+  CreateIndexRequest,
+  CreateTableRequest,
+  DatabaseInfo,
+  DatabaseOverview,
+  DeleteRowsRequest,
+  DropObjectRequest,
+  ErLayout,
+  ErModel,
+  RecentTable,
+  RowMutationRequest,
+  SavedConnection,
+  SchemaInfo,
+  SessionInfo,
+  SqlHistoryEntry,
+  SqlRequest,
+  SqlResult,
+  TableDataRequest,
+  TableDataResult,
+  TableMetadata,
+  TableSummary,
+  UpdateRowRequest,
+  WorkspaceSnapshot,
+} from "../types/domain";
+
+export const isTauri = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    throw new Error("当前处于浏览器预览模式。请运行 `npm run tauri dev` 以连接真实数据库。");
+  }
+  return invoke<T>(name, args);
+}
+
+export const api = {
+  listConnections: () => command<SavedConnection[]>("list_connections"),
+  saveConnection: (input: ConnectionInput) =>
+    command<SavedConnection>("save_connection", { input }),
+  deleteConnection: (id: string) => command<void>("delete_connection", { connectionId: id }),
+  testConnection: (input: ConnectionInput) =>
+    command<ConnectionTestResult>("test_connection", { input }),
+  connect: (id: string) => command<SessionInfo>("connect_connection", { connectionId: id }),
+  disconnect: (id: string) => command<void>("disconnect_connection", { connectionId: id }),
+  listSessions: () => command<SessionInfo[]>("list_sessions"),
+  listDatabases: (connectionId: string) =>
+    command<DatabaseInfo[]>("list_databases", { connectionId }),
+  listSchemas: (connectionId: string) => command<SchemaInfo[]>("list_schemas", { connectionId }),
+  listTables: (connectionId: string, database: string, schema?: string) =>
+    command<TableSummary[]>("list_tables", { connectionId, database, schema: schema ?? null }),
+  getTableMetadata: (
+    connectionId: string,
+    database: string,
+    table: string,
+    schema?: string,
+  ) =>
+    command<TableMetadata>("get_table_metadata", {
+      connectionId,
+      database,
+      table,
+      schema: schema ?? null,
+    }),
+  getErModel: (connectionId: string, database: string, schema?: string) =>
+    command<ErModel>("get_er_model", {
+      connectionId,
+      database,
+      schema: schema ?? null,
+    }),
+  getOverview: (connectionId: string, database: string, schema?: string) =>
+    command<DatabaseOverview>("get_overview", {
+      connectionId,
+      database,
+      schema: schema ?? null,
+    }),
+  getTableData: (request: TableDataRequest) => command<TableDataResult>("get_table_data", { request }),
+  insertRow: (request: RowMutationRequest) => command<number>("insert_row", { request }),
+  updateRow: (request: UpdateRowRequest) => command<number>("update_row", { request }),
+  deleteRows: (request: DeleteRowsRequest) => command<number>("delete_rows", { request }),
+  executeSql: (request: SqlRequest) => command<SqlResult>("execute_sql", { request }),
+  createTable: (request: CreateTableRequest) => command<void>("create_table", { request }),
+  addColumn: (request: AddColumnRequest) => command<void>("add_column", { request }),
+  createIndex: (request: CreateIndexRequest) => command<void>("create_index", { request }),
+  dropObject: (request: DropObjectRequest) => command<void>("drop_object", { request }),
+  exportData: (request: TableDataRequest & { format: "csv" | "json" }) =>
+    command<{ filename: string; content: string; mime_type: string }>("export_data", { request }),
+  listSqlHistory: (limit = 100) => command<SqlHistoryEntry[]>("list_sql_history", { limit }),
+  addSqlHistory: (entry: Omit<SqlHistoryEntry, "id" | "executed_at">) =>
+    command<SqlHistoryEntry>("add_sql_history", { entry }),
+  toggleSqlFavorite: (id: string, favorite: boolean) => command<void>("toggle_sql_favorite", { id, favorite }),
+  deleteSqlHistory: (id: string) => command<void>("delete_sql_history", { id }),
+  listRecentTables: () => command<RecentTable[]>("list_recent_tables"),
+  addRecentTable: (recent: RecentTable) => command<void>("add_recent_table", { recent }),
+  getWorkspace: () => command<WorkspaceSnapshot | null>("get_workspace"),
+  saveWorkspace: (workspace: WorkspaceSnapshot) => command<void>("save_workspace", { workspace }),
+  listErLayouts: (connectionId: string, database: string) =>
+    command<ErLayout[]>("list_er_layouts", { connectionId, database }),
+  saveErLayout: (layout: ErLayout) => command<void>("save_er_layout", { layout }),
+  deleteErLayout: (id: string) => command<void>("delete_er_layout", { id }),
+  getSetting: <T>(key: string) => command<T | null>("get_setting", { key }),
+  setSetting: (key: string, value: unknown) => command<void>("set_setting", { key, value }),
+};
+
+export async function pickSqliteFile(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "SQLite Database", extensions: ["db", "sqlite", "sqlite3"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickExportPath(filename: string, format: string): Promise<string | null> {
+  return save({
+    defaultPath: filename,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+}
+
+export { open, save };
+

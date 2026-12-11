@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f7f8fa;
+  --foreground: #22252b;
+  --panel: #ffffff;
+  --panel-subtle: #fafbfc;
+  --muted: #f0f2f5;
+  --muted-foreground: #7a808c;
+  --border: #e5e7eb;
+  --border-strong: #d4d8df;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --primary-soft: #eef2ff;
+  --success: #16855b;
+  --success-soft: #e9f7f0;
+  --warning: #b7791f;
+  --warning-soft: #fff7e6;
+  --danger: #d14343;
+  --danger-soft: #fef0f0;
+  --grid-dot: #d7dbe2;
+  font-family: Inter, "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  color: var(--foreground);
+  background: var(--background);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+
+.dark {
+  --background: #15171b;
+  --foreground: #e5e7eb;
+  --panel: #1c1f24;
+  --panel-subtle: #191c20;
+  --muted: #282c33;
+  --muted-foreground: #9096a2;
+  --border: #30343c;
+  --border-strong: #434952;
+  --primary: #818cf8;
+  --primary-foreground: #11132b;
+  --primary-soft: #292943;
+  --success: #4ade9e;
+  --success-soft: #183127;
+  --warning: #f3bd57;
+  --warning-soft: #352c19;
+  --danger: #f87171;
+  --danger-soft: #3a2024;
+  --grid-dot: #363b44;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-panel: var(--panel);
+  --color-panel-subtle: var(--panel-subtle);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  min-width: 760px;
+  font-size: 13px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.monaco-editor .margin,
+.monaco-editor .monaco-editor-background {
+  background: var(--panel) !important;
+}
+
+.react-flow__node {
+  font-family: inherit;
+}
+
+.react-flow__controls-button {
+  background: var(--panel) !important;
+  border-color: var(--border) !important;
+  color: var(--foreground) !important;
+  fill: var(--foreground) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--muted) !important;
+}
+
+.react-flow__minimap {
+  background: var(--panel) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 7px;
+}
+
+.react-flow__attribution {
+  background: transparent !important;
+  color: var(--muted-foreground) !important;
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+

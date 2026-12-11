@@ -1,0 +1,335 @@
+use super::decode_dynamic;
+use crate::error::{AppError, AppResult};
+use crate::models::*;
+use sqlparser::ast::{Expr, LimitClause, Value};
+use sqlparser::{
+    ast::Statement,
+    dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect},
+    parser::Parser,
+};
+use sqlx::{Column, Row};
+use std::time::Instant;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementKind {
+    Read,
+    Write,
+    Dangerous,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassifiedStatement {
+    pub sql: String,
+    pub kind: StatementKind,
+    pub name: String,
+    pub transaction_control: bool,
+}
+
+pub fn classify_statement(statement: &Statement) -> StatementKind {
+    match statement {
+        Statement::Query(_)
+        | Statement::ShowVariable { .. }
+        | Statement::ShowVariables { .. }
+        | Statement::ShowTables { .. }
+        | Statement::ShowColumns { .. }
+        | Statement::Explain { .. }
+        | Statement::ExplainTable { .. } => StatementKind::Read,
+        Statement::Insert(_)
+        | Statement::Update { .. }
+        | Statement::Delete(_)
+        | Statement::CreateTable(_)
+        | Statement::CreateIndex(_)
+        | Statement::CreateView { .. }
+        | Statement::AlterTable { .. } => StatementKind::Write,
+        Statement::Drop {
+            object_type:
+                sqlparser::ast::ObjectType::Table
+                | sqlparser::ast::ObjectType::View
+                | sqlparser::ast::ObjectType::Index
+                | sqlparser::ast::ObjectType::Schema
+                | sqlparser::ast::ObjectType::Database,
+            ..
+        } => StatementKind::Dangerous,
+        Statement::Drop { .. } => StatementKind::Write,
+        Statement::Truncate { .. } => StatementKind::Dangerous,
+        Statement::CreateSchema { .. } | Statement::CreateDatabase { .. } => {
+            StatementKind::Dangerous
+        }
+        _ => StatementKind::Unknown,
+    }
+}
+
+fn is_transaction_control(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::StartTransaction { .. }
+            | Statement::Commit { .. }
+            | Statement::Rollback { .. }
+            | Statement::Savepoint { .. }
+            | Statement::ReleaseSavepoint { .. }
+    )
+}
+
+fn literal_number(expression: &Expr) -> Option<u64> {
+    match expression {
+        Expr::Value(value) => match &value.value {
+            Value::Number(number, _) => number.parse().ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn bounded_select_sql(sql: &str, max_rows: usize) -> Option<String> {
+    let dialect = GenericDialect {};
+    let mut statements = Parser::new(&dialect)
+        .try_with_sql(sql)
+        .ok()?
+        .parse_statements()
+        .ok()?;
+    let Statement::Query(query) = statements.first_mut()? else {
+        return None;
+    };
+    let row_cap = max_rows.clamp(1, 100_000) as u64 + 1;
+    query.limit_clause = Some(match query.limit_clause.take() {
+        Some(LimitClause::LimitOffset {
+            limit: Some(limit),
+            offset,
+            limit_by,
+        }) if literal_number(&limit).is_some_and(|value| value < row_cap) => {
+            LimitClause::LimitOffset {
+                limit: Some(limit),
+                offset,
+                limit_by,
+            }
+        }
+        Some(LimitClause::LimitOffset {
+            offset, limit_by, ..
+        }) => LimitClause::LimitOffset {
+            limit: Some(Expr::value(Value::Number(row_cap.to_string(), false))),
+            offset,
+            limit_by,
+        },
+        Some(LimitClause::OffsetCommaLimit { offset, limit })
+            if literal_number(&limit).is_some_and(|value| value < row_cap) =>
+        {
+            LimitClause::OffsetCommaLimit { offset, limit }
+        }
+        Some(LimitClause::OffsetCommaLimit { offset, .. }) => LimitClause::OffsetCommaLimit {
+            offset,
+            limit: Expr::value(Value::Number(row_cap.to_string(), false)),
+        },
+        None => LimitClause::LimitOffset {
+            limit: Some(Expr::value(Value::Number(row_cap.to_string(), false))),
+            offset: None,
+            limit_by: vec![],
+        },
+    });
+    Some(statements[0].to_string())
+}
+
+pub fn parse_statements(
+    sql: &str,
+    database_type: DatabaseType,
+) -> AppResult<Vec<ClassifiedStatement>> {
+    if sql.trim().is_empty() {
+        return Err(AppError::validation("SQL is empty"));
+    }
+    if sql.len() > 2_000_000 {
+        return Err(AppError::validation("SQL exceeds the 2 MB limit"));
+    }
+    let dialect: Box<dyn sqlparser::dialect::Dialect> = match database_type {
+        DatabaseType::Mysql => Box::new(MySqlDialect {}),
+        DatabaseType::Postgres => Box::new(PostgreSqlDialect {}),
+        DatabaseType::Sqlite => Box::new(GenericDialect {}),
+    };
+    let statements = Parser::new(dialect.as_ref())
+        .try_with_sql(sql)
+        .map_err(|error| AppError::validation(error.to_string()))?
+        .parse_statements()
+        .map_err(|error| AppError::validation(format!("SQL parse error: {error}")))?;
+    if statements.len() > 200 {
+        return Err(AppError::validation(
+            "At most 200 statements can be executed at once",
+        ));
+    }
+    statements
+        .into_iter()
+        .map(|statement| {
+            let kind = classify_statement(&statement);
+            Ok(ClassifiedStatement {
+                sql: statement.to_string(),
+                kind,
+                transaction_control: is_transaction_control(&statement),
+                name: format!("{statement:?}")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("Unknown")
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+pub async fn execute_sql(
+    pool: &sqlx::AnyPool,
+    database_type: DatabaseType,
+    request: &SqlRequest,
+    readonly: bool,
+) -> AppResult<SqlResult> {
+    let statements = parse_statements(&request.sql, database_type)?;
+    if readonly
+        && statements
+            .iter()
+            .any(|statement| statement.kind != StatementKind::Read)
+    {
+        return Err(AppError::validation("This connection is read-only. Only SELECT, SHOW, EXPLAIN and other read statements are allowed."));
+    }
+    let mut results = Vec::new();
+    let started = Instant::now();
+    for statement in &statements {
+        let kind = if statement.kind != StatementKind::Read {
+            if request.confirm_unsafe != Some(true) {
+                return Err(AppError::validation(
+                    "This SQL modifies the database. Confirm the risk to continue.",
+                ));
+            }
+            statement.kind.clone()
+        } else {
+            statement.kind.clone()
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(request.timeout_secs.clamp(1, 3600)), execute_statement(pool, database_type, statement, request)).await
+            .map_err(|_| AppError::validation("Query timed out. The server connection was released; check for side effects before retrying."))??;
+        results.push((kind, result));
+    }
+    if results.len() == 1 {
+        let (_, result) = results.remove(0);
+        return Ok(result);
+    }
+    let mut rows = Vec::new();
+    let mut messages = Vec::new();
+    let mut affected = 0u64;
+    for (kind, result) in results {
+        affected += result.affected_rows.unwrap_or(0);
+        rows.extend(result.rows);
+        messages.push(format!(
+            "{}: {} row(s), {}",
+            kind_label(&kind),
+            affected,
+            result.messages.join("; ")
+        ));
+    }
+    Ok(SqlResult {
+        columns: vec![],
+        rows: vec![],
+        affected_rows: Some(affected),
+        duration_ms: started.elapsed().as_millis() as u64,
+        statement_type: "MULTI".into(),
+        truncated: false,
+        messages,
+    })
+}
+
+async fn execute_statement(
+    pool: &sqlx::AnyPool,
+    database_type: DatabaseType,
+    statement: &ClassifiedStatement,
+    request: &SqlRequest,
+) -> AppResult<SqlResult> {
+    let started = Instant::now();
+    match statement.kind {
+        StatementKind::Read => {
+            let sql = bounded_select_sql(&statement.sql, request.max_rows)
+                .unwrap_or_else(|| statement.sql.clone());
+            let rows = sqlx::query(&sql).fetch_all(pool).await?;
+            let columns: Vec<String> = rows
+                .first()
+                .map(|row| {
+                    row.columns()
+                        .iter()
+                        .map(|column| column.name().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let truncated = rows.len() > request.max_rows;
+            let rows = rows
+                .into_iter()
+                .take(request.max_rows)
+                .map(|row| {
+                    let mut values = serde_json::Map::new();
+                    for (index, column) in columns.iter().enumerate() {
+                        values.insert(column.clone(), decode_dynamic(&row, index));
+                    }
+                    values
+                })
+                .collect();
+            Ok(SqlResult {
+                columns,
+                rows,
+                affected_rows: None,
+                duration_ms: started.elapsed().as_millis() as u64,
+                statement_type: statement.name.clone(),
+                truncated,
+                messages: vec![],
+            })
+        }
+        StatementKind::Write | StatementKind::Dangerous | StatementKind::Unknown => {
+            let result = sqlx::query(&statement.sql).execute(pool).await?;
+            Ok(SqlResult {
+                columns: vec![],
+                rows: vec![],
+                affected_rows: Some(result.rows_affected()),
+                duration_ms: started.elapsed().as_millis() as u64,
+                statement_type: statement.name.clone(),
+                truncated: false,
+                messages: vec!["Statement executed successfully".into()],
+            })
+        }
+    }
+}
+
+fn kind_label(kind: &StatementKind) -> &'static str {
+    match kind {
+        StatementKind::Read => "READ",
+        StatementKind::Write => "WRITE",
+        StatementKind::Dangerous => "DANGEROUS",
+        StatementKind::Unknown => "STATEMENT",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reads_and_writes() {
+        let statements = parse_statements(
+            "SELECT * FROM users; UPDATE users SET name='x' WHERE id=1;",
+            DatabaseType::Sqlite,
+        )
+        .unwrap();
+        assert_eq!(statements.len(), 2);
+        assert_eq!(statements[0].kind, StatementKind::Read);
+        assert_eq!(statements[1].kind, StatementKind::Write);
+    }
+
+    #[test]
+    fn ignores_comments_for_classification() {
+        let statements = parse_statements(
+            "-- DROP TABLE users\nSELECT 1; /* safe */ SELECT 2;",
+            DatabaseType::Postgres,
+        )
+        .unwrap();
+        assert_eq!(statements.len(), 2);
+        assert!(statements
+            .iter()
+            .all(|statement| statement.kind == StatementKind::Read));
+    }
+
+    #[test]
+    fn rejects_empty_and_oversized_statements() {
+        assert!(parse_statements(" ", DatabaseType::Mysql).is_err());
+        assert!(parse_statements(&" ".repeat(2_000_001), DatabaseType::Mysql).is_err());
+    }
+}

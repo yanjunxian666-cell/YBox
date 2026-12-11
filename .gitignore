@@ -1,0 +1,27 @@
+node_modules/
+dist/
+target/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+*.db-journal
+
+# Tauri generated schemas
+src-tauri/gen/schemas/
+
+# TypeScript build artifacts
+*.tsbuildinfo
+ybox-ui/vite.config.js
+ybox-ui/vite.config.d.ts
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+examples/*.db-journal
+examples/*.db-shm
+examples/*.db-wal
+__pycache__/
+

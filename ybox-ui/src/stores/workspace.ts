@@ -1,0 +1,141 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import type { WorkspaceSnapshot } from "../types/domain";
+
+export type TabKind = WorkspaceSnapshot["tabs"][number]["kind"];
+
+export interface WorkspaceTab {
+  id: string;
+  kind: TabKind;
+  title: string;
+  table?: string;
+  schema?: string;
+  database?: string;
+  connectionId?: string;
+  sqlId?: string;
+  initialSql?: string;
+}
+
+interface WorkspaceState {
+  activeConnectionId: string | null;
+  database: string;
+  schema: string;
+  tabs: WorkspaceTab[];
+  activeTabId: string | null;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  theme: "light" | "dark" | "system";
+  pageSize: number;
+  queryTimeout: number;
+  defaultReadonly: boolean;
+  openTab: (tab: Omit<WorkspaceTab, "id"> & { id?: string }) => string;
+  closeTab: (id: string) => void;
+  closeOtherTabs: (id: string) => void;
+  setActiveTab: (id: string) => void;
+  setConnection: (id: string | null, database?: string, schema?: string) => void;
+  setDatabase: (database: string, schema?: string) => void;
+  setSchema: (schema: string) => void;
+  setSidebarOpen: (open: boolean) => void;
+  setInspectorOpen: (open: boolean) => void;
+  setTheme: (theme: "light" | "dark" | "system") => void;
+  setSettings: (settings: Partial<Pick<WorkspaceState, "pageSize" | "queryTimeout" | "defaultReadonly">>) => void;
+  resetWorkspace: () => void;
+  clearInitialSql: (connectionId: string, database: string, schema?: string) => void;
+}
+
+let tabSequence = 0;
+
+const initialTabs: WorkspaceTab[] = [
+  { id: "welcome", kind: "overview", title: "概览" },
+];
+
+export const useWorkspace = create<WorkspaceState>()(
+  persist(
+    (set, get) => ({
+      activeConnectionId: null,
+      database: "",
+      schema: "",
+      tabs: initialTabs,
+      activeTabId: "welcome",
+      sidebarOpen: true,
+      inspectorOpen: true,
+      theme: "light",
+      pageSize: 100,
+      queryTimeout: 30,
+      defaultReadonly: false,
+      openTab: (tab) => {
+        const existing = get().tabs.find(
+          (candidate) =>
+            candidate.kind === tab.kind &&
+            candidate.table === tab.table &&
+            candidate.schema === tab.schema &&
+            candidate.connectionId === tab.connectionId &&
+            candidate.database === tab.database &&
+            (tab.kind !== "sql" || candidate.sqlId === tab.sqlId),
+        );
+        if (existing) {
+          set({ activeTabId: existing.id });
+          return existing.id;
+        }
+        const id = tab.id ?? `tab-${Date.now()}-${tabSequence++}`;
+        set((state) => ({ tabs: [...state.tabs, { ...tab, id }], activeTabId: id }));
+        return id;
+      },
+      closeTab: (id) => {
+        set((state) => {
+          const index = state.tabs.findIndex((tab) => tab.id === id);
+          const tabs = state.tabs.filter((tab) => tab.id !== id);
+          const nextTabs = tabs.length ? tabs : initialTabs;
+          const activeTabId =
+            state.activeTabId === id
+              ? nextTabs[Math.min(index, nextTabs.length - 1)]?.id ?? null
+              : state.activeTabId;
+          return { tabs: nextTabs, activeTabId };
+        });
+      },
+      closeOtherTabs: (id) =>
+        set((state) => ({
+          tabs: state.tabs.filter((tab) => tab.id === id),
+          activeTabId: id,
+        })),
+      setActiveTab: (id) => set({ activeTabId: id }),
+      setConnection: (id, database = "", schema = "") =>
+        set({ activeConnectionId: id, database, schema }),
+      setDatabase: (database, schema = "") => set({ database, schema }),
+      setSchema: (schema) => set({ schema }),
+      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+      setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+      setTheme: (theme) => set({ theme }),
+      setSettings: (settings) => set(settings),
+      resetWorkspace: () =>
+        set({
+          activeConnectionId: null,
+          database: "",
+          schema: "",
+          tabs: initialTabs,
+          activeTabId: "welcome",
+        }),
+      clearInitialSql: (connectionId, database, targetSchema) =>
+        set((state) => ({
+          tabs: state.tabs.map((tab) =>
+            tab.kind === "sql" &&
+            tab.connectionId === connectionId &&
+            tab.database === database &&
+            tab.schema === targetSchema
+              ? { ...tab, initialSql: undefined }
+              : tab,
+          ),
+        })),
+    }),
+    {
+      name: "ybox-workspace",
+      partialize: (state) => ({
+        theme: state.theme,
+        pageSize: state.pageSize,
+        queryTimeout: state.queryTimeout,
+        defaultReadonly: state.defaultReadonly,
+      }),
+    },
+  ),
+);
+

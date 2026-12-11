@@ -1,0 +1,445 @@
+use super::quote_ident;
+use super::AnyPool;
+use crate::error::{AppError, AppResult};
+use crate::models::*;
+use sqlx::Row;
+
+pub async fn list_tables(pool: &AnyPool, _database: &str) -> AppResult<Vec<TableSummary>> {
+    let rows = sqlx::query("SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(TableSummary {
+                name: row.try_get("name")?,
+                schema: Some("main".into()),
+                kind: match row.try_get::<String, _>("type")?.as_str() {
+                    "view" => "VIEW".to_string(),
+                    _ => "TABLE".to_string(),
+                },
+                comment: None,
+                estimated_rows: None,
+                size_bytes: None,
+            })
+        })
+        .collect()
+}
+
+pub async fn get_table_metadata(
+    pool: &AnyPool,
+    database: &str,
+    table: &str,
+) -> AppResult<TableMetadata> {
+    validate_table(table)?;
+    let column_rows = sqlx::query("SELECT cid,name,type,\"notnull\" AS not_null,dflt_value,pk FROM pragma_table_info(?) ORDER BY cid").bind(table).fetch_all(pool).await?;
+    let table_sql = sqlx::query_scalar::<_, String>("SELECT sql FROM sqlite_master WHERE name=?1")
+        .bind(table)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for row in column_rows {
+        let data_type: String = row.try_get("type").unwrap_or_default();
+        let primary: i64 = row.try_get("pk")?;
+        let default_value: Option<String> = row.try_get("dflt_value")?;
+        let column_name: String = row.try_get("name")?;
+        let auto_increment = primary > 0 && table_sql.to_uppercase().contains("AUTOINCREMENT");
+        columns.push(ColumnInfo {
+            name: column_name,
+            data_type,
+            length: None,
+            precision: None,
+            scale: None,
+            nullable: row.try_get::<i64, _>("not_null")? == 0 && primary == 0,
+            primary_key: primary > 0,
+            auto_increment,
+            default_value,
+            comment: None,
+        });
+    }
+    let index_rows = sqlx::query(
+        "SELECT name,\"unique\" AS is_unique,origin FROM pragma_index_list(?) ORDER BY name",
+    )
+    .bind(table)
+    .fetch_all(pool)
+    .await?;
+    let mut indexes = Vec::new();
+    for row in index_rows {
+        let name: String = row.try_get("name")?;
+        let columns_rows = sqlx::query("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+            .bind(&name)
+            .fetch_all(pool)
+            .await?;
+        let columns = columns_rows
+            .iter()
+            .filter_map(|row| row.try_get::<Option<String>, _>("name").ok().flatten())
+            .collect();
+        indexes.push(IndexInfo {
+            name,
+            columns,
+            unique: row.try_get::<i64, _>("is_unique")? != 0,
+            primary: row.try_get::<String, _>("origin")? == "pk",
+            index_type: Some("BTREE".into()),
+        });
+    }
+    let foreign_rows = sqlx::query("SELECT id,seq,\"table\" AS ref_table,\"from\" AS from_column,\"to\" AS to_column,on_update,on_delete,match FROM pragma_foreign_key_list(?) ORDER BY id,seq").bind(table).fetch_all(pool).await?;
+    let mut foreign_keys: Vec<ForeignKeyInfo> = Vec::new();
+    for row in foreign_rows {
+        let id: i64 = row.try_get("id")?;
+        let from_column: String = row.try_get("from_column")?;
+        let referenced_table: String = row.try_get("ref_table")?;
+        let referenced_column: Option<String> = row.try_get("to_column")?;
+        if let Some(existing) = foreign_keys
+            .iter_mut()
+            .find(|foreign: &&mut ForeignKeyInfo| foreign.name == format!("fk_{id}"))
+        {
+            existing.columns.push(from_column);
+            if let Some(column) = referenced_column {
+                existing.referenced_columns.push(column);
+            }
+        } else {
+            let name = format!("fk_{id}");
+            foreign_keys.push(ForeignKeyInfo {
+                name: name.clone(),
+                columns: vec![from_column],
+                referenced_schema: None,
+                referenced_table,
+                referenced_columns: referenced_column.into_iter().collect(),
+                on_update: row.try_get("on_update")?,
+                on_delete: row.try_get("on_delete")?,
+            });
+        }
+    }
+    let ddl: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name=?1",
+    )
+    .bind(table)
+    .fetch_optional(pool)
+    .await?;
+    Ok(TableMetadata {
+        name: table.into(),
+        schema: Some("main".into()),
+        database: database.into(),
+        kind: if ddl
+            .as_deref()
+            .is_some_and(|value| value.trim_start().to_uppercase().starts_with("CREATE VIEW"))
+        {
+            "VIEW".to_string()
+        } else {
+            "TABLE".to_string()
+        },
+        comment: None,
+        columns,
+        indexes,
+        foreign_keys,
+        ddl,
+        capabilities: TableCapabilities {
+            insert: true,
+            update: true,
+            delete: true,
+            create: true,
+            alter: true,
+            truncate: false,
+        },
+    })
+}
+
+pub fn create_table_sql(
+    database: &str,
+    table: &str,
+    columns: &[ColumnDefinition],
+    readonly: bool,
+) -> AppResult<String> {
+    super::ddl::ensure_write_allowed(readonly, "create table")?;
+    validate_table(table)?;
+    if columns.is_empty() {
+        return Err(AppError::validation("At least one column is required"));
+    }
+    let definitions = columns
+        .iter()
+        .map(|column| super::ddl::column_definition_sql("sqlite", column))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(format!(
+        "CREATE TABLE {} ({})",
+        quote_ident(table, DatabaseType::Sqlite),
+        definitions.join(", ")
+    ))
+}
+
+pub fn add_column_sql(
+    database: &str,
+    table: &str,
+    column: &ColumnDefinition,
+    readonly: bool,
+) -> AppResult<String> {
+    super::ddl::ensure_write_allowed(readonly, "alter table")?;
+    validate_table(table)?;
+    if column.primary_key {
+        return Err(AppError::validation(
+            "SQLite cannot add a primary key with ALTER TABLE",
+        ));
+    }
+    Ok(format!(
+        "ALTER TABLE {} ADD COLUMN {}",
+        quote_ident(table, DatabaseType::Sqlite),
+        super::ddl::column_definition_sql("sqlite", column)?
+    ))
+}
+
+pub fn create_index_sql(
+    table: &str,
+    name: &str,
+    columns: &[String],
+    unique: bool,
+    readonly: bool,
+) -> AppResult<String> {
+    super::ddl::ensure_write_allowed(readonly, "create index")?;
+    validate_table(table)?;
+    if columns.is_empty() {
+        return Err(AppError::validation(
+            "At least one index column is required",
+        ));
+    }
+    let columns = columns
+        .iter()
+        .map(|column| quote_ident(column, DatabaseType::Sqlite))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "CREATE {} INDEX {} ON {} ({})",
+        if unique { "UNIQUE" } else { "" },
+        quote_ident(name, DatabaseType::Sqlite),
+        quote_ident(table, DatabaseType::Sqlite),
+        columns
+    ))
+}
+
+fn validate_table(table: &str) -> AppResult<()> {
+    if table.is_empty() || table.contains('\0') {
+        Err(AppError::validation("Invalid table name"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{
+        create_table, delete_rows, get_table_data, insert_row, query, update_row, TableCapabilities,
+    };
+    use crate::models::ColumnDefinition;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use std::collections::BTreeMap;
+
+    async fn pool() -> AnyPool {
+        sqlx::any::install_default_drivers();
+        sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+    }
+
+    fn request(connection_id: &str, table: &str, page: u64) -> TableDataRequest {
+        TableDataRequest {
+            connection_id: connection_id.into(),
+            database: "main".into(),
+            schema: Some("main".into()),
+            table: table.into(),
+            page,
+            page_size: 2,
+            filters: vec![],
+            search: None,
+            sort: None,
+        }
+    }
+
+    fn value_map(values: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+        values
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.map(str::to_string)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn sqlite_real_metadata_crud_and_query_safety() {
+        let pool = pool().await;
+        sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, active INTEGER DEFAULT 1)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, total REAL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)").execute(&pool).await.unwrap();
+
+        let users = get_table_metadata(&pool, "main", "users").await.unwrap();
+        assert_eq!(users.columns.len(), 3);
+        assert!(users.columns[0].primary_key);
+        assert!(users.columns[0].auto_increment);
+        assert_eq!(users.indexes.len(), 0);
+        let orders = get_table_metadata(&pool, "main", "orders").await.unwrap();
+        assert_eq!(orders.foreign_keys.len(), 1);
+        assert_eq!(orders.foreign_keys[0].referenced_table, "users");
+        assert_eq!(orders.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));
+        assert!(get_table_metadata(&pool, "main", "missing")
+            .await
+            .unwrap()
+            .columns
+            .is_empty());
+
+        for name in ["Ada", "Grace", "Linus"] {
+            insert_row(
+                &pool,
+                DatabaseType::Sqlite,
+                &RowMutationRequest {
+                    connection_id: "test".into(),
+                    database: "main".into(),
+                    schema: None,
+                    table: "users".into(),
+                    values: value_map(&[("name", Some(name))]),
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let mut data_request = request("test", "users", 1);
+        let data = get_table_data(&pool, DatabaseType::Sqlite, &data_request, false)
+            .await
+            .unwrap();
+        assert_eq!(data.total, Some(3));
+        assert_eq!(data.rows.len(), 2);
+        assert_eq!(data.rows[0].values["id"], serde_json::json!(1));
+        data_request.search = Some("gra".into());
+        let data = get_table_data(&pool, DatabaseType::Sqlite, &data_request, false)
+            .await
+            .unwrap();
+        assert_eq!(data.total, Some(1));
+        assert_eq!(data.rows[0].values["name"], serde_json::json!("Grace"));
+
+        let affected = update_row(
+            &pool,
+            DatabaseType::Sqlite,
+            &UpdateRowRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "users".into(),
+                values: value_map(&[("name", Some("Ada Lovelace"))]),
+                key_values: value_map(&[("id", Some("1"))]),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+        assert!(update_row(
+            &pool,
+            DatabaseType::Sqlite,
+            &UpdateRowRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "users".into(),
+                values: value_map(&[("name", Some("bad"))]),
+                key_values: BTreeMap::new(),
+            },
+            false
+        )
+        .await
+        .is_err());
+        assert!(delete_rows(
+            &pool,
+            DatabaseType::Sqlite,
+            &DeleteRowsRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "users".into(),
+                key_values: vec![BTreeMap::new()],
+            },
+            false
+        )
+        .await
+        .is_err());
+        let affected = delete_rows(
+            &pool,
+            DatabaseType::Sqlite,
+            &DeleteRowsRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "users".into(),
+                key_values: vec![value_map(&[("id", Some("3"))])],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+
+        let read_request = SqlRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            sql: "SELECT id, name FROM users ORDER BY id".into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: None,
+        };
+        let result = query::execute_sql(&pool, DatabaseType::Sqlite, &read_request, true)
+            .await
+            .unwrap();
+        assert_eq!(result.rows.len(), 2);
+        let write_request = SqlRequest {
+            sql: "DELETE FROM users".into(),
+            confirm_unsafe: Some(true),
+            ..read_request.clone()
+        };
+        assert!(
+            query::execute_sql(&pool, DatabaseType::Sqlite, &write_request, true)
+                .await
+                .is_err()
+        );
+        assert!(query::execute_sql(
+            &pool,
+            DatabaseType::Sqlite,
+            &SqlRequest {
+                confirm_unsafe: None,
+                ..write_request
+            },
+            false
+        )
+        .await
+        .is_err());
+
+        create_table(
+            &pool,
+            DatabaseType::Sqlite,
+            &CreateTableRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "logs".into(),
+                columns: vec![ColumnDefinition {
+                    name: "id".into(),
+                    data_type: "INTEGER".into(),
+                    length: None,
+                    nullable: false,
+                    primary_key: true,
+                    auto_increment: true,
+                    default_value: None,
+                    comment: None,
+                }],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let logs = get_table_metadata(&pool, "main", "logs").await.unwrap();
+        assert!(logs.ddl.unwrap().contains("CREATE TABLE"));
+        assert_eq!(logs.capabilities.insert, true);
+        let _ = TableCapabilities {
+            insert: true,
+            update: true,
+            delete: true,
+            create: true,
+            alter: true,
+            truncate: false,
+        };
+    }
+}

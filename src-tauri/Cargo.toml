@@ -1,0 +1,35 @@
+[package]
+name = "ybox"
+version = "0.1.0"
+description = "YBox — Database Visualization & Management"
+authors = ["YBox"]
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "ybox_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "mysql", "postgres", "sqlite", "any", "json", "chrono", "uuid", "migrate"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+anyhow = "1"
+sqlparser = "0.59"
+base64 = "0.22"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+

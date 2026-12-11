@@ -1,0 +1,19 @@
+{
+  "name": "ybox",
+  "private": true,
+  "version": "0.1.0",
+  "description": "YBox — Database Visualization & Management",
+  "scripts": {
+    "dev": "npm --prefix ybox-ui run dev",
+    "setup": "npm install && npm --prefix ybox-ui install",
+    "build": "npm --prefix ybox-ui run build && npm run tauri -- build",
+    "typecheck": "npm --prefix ybox-ui run typecheck",
+    "tauri": "tauri",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "sample:db": "python scripts/generate_sample_db.py",
+    "icons": "python scripts/generate_icons.py"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}
