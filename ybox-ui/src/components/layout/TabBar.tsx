@@ -1,5 +1,8 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { BarChart3, Code2, Network, Plus, Table2, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { BarChart3, Code2, Database, Network, Plus, Table2, X } from "lucide-react";
+import { api } from "../../services/tauri";
+import type { DatabaseType } from "../../types/domain";
 import { useWorkspace } from "../../stores/workspace";
 import { cn } from "../../lib/utils";
 
@@ -18,6 +21,7 @@ export function TabBar({ onNewTab }: { onNewTab: () => void }) {
   const setActiveTab = useWorkspace((state) => state.setActiveTab);
   const closeTab = useWorkspace((state) => state.closeTab);
   const closeOtherTabs = useWorkspace((state) => state.closeOtherTabs);
+  const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections });
 
   return (
     <div className="flex h-10 shrink-0 items-stretch border-b border-border bg-panel-subtle">
@@ -25,6 +29,7 @@ export function TabBar({ onNewTab }: { onNewTab: () => void }) {
         {tabs.map((tab) => {
           const Icon = icons[tab.kind] ?? Table2;
           const active = activeTabId === tab.id;
+          const connectionType = connections.find((connection) => connection.id === tab.connectionId)?.database_type;
           return (
             <Dropdown.Root key={tab.id}>
               <div
@@ -35,7 +40,11 @@ export function TabBar({ onNewTab }: { onNewTab: () => void }) {
               >
                 {active && <div className="absolute inset-x-0 top-0 h-0.5 bg-primary" />}
                 <button onClick={() => setActiveTab(tab.id)} className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left">
-                  <Icon className={cn("h-3.5 w-3.5 shrink-0", active && "text-primary")} />
+                  {tab.kind === "sql" && connectionType ? (
+                    <ConnectionTypeIcon type={connectionType} />
+                  ) : (
+                    <Icon className={cn("h-3.5 w-3.5 shrink-0", active && "text-primary")} />
+                  )}
                   <span className="truncate">{tab.title}</span>
                 </button>
                 <button onClick={() => closeTab(tab.id)} className="rounded p-0.5 opacity-0 hover:bg-muted group-hover:opacity-100" aria-label={`关闭 ${tab.title}`}><X className="h-3 w-3" /></button>
@@ -53,6 +62,19 @@ export function TabBar({ onNewTab }: { onNewTab: () => void }) {
       </div>
       <button onClick={onNewTab} className="flex w-10 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-muted hover:text-foreground" title="新建概览标签"><Plus className="h-4 w-4" /></button>
     </div>
+  );
+}
+
+function ConnectionTypeIcon({ type }: { type: DatabaseType }) {
+  const styles: Record<DatabaseType, string> = {
+    mysql: "bg-success-soft text-success",
+    postgres: "bg-sky-50 text-sky-600 dark:bg-sky-950 dark:text-sky-400",
+    sqlite: "bg-teal-50 text-teal-600 dark:bg-teal-950 dark:text-teal-400",
+  };
+  return (
+    <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded", styles[type])}>
+      <Database className="h-2.5 w-2.5" />
+    </span>
   );
 }
 

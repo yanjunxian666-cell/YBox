@@ -2,30 +2,38 @@ import {
   AlertTriangle,
   Check,
   Clock3,
-  Code2,
   Copy,
   Download,
-  FileJson,
+  Eraser,
   History,
+  ListTree,
   LoaderCircle,
   Play,
   Plus,
   RefreshCw,
-  Star,
-  Trash2,
+  Square,
   WandSparkles,
-  X,
 } from "lucide-react";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as monaco from "monaco-editor";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../services/tauri";
-import type { SqlHistoryEntry, SqlRequest, SqlResult, TableMetadata } from "../../types/domain";
+import type {
+  SqlHistoryEntry,
+  SqlRequest,
+  SqlResult,
+  TableMetadata,
+} from "../../types/domain";
+import { useWorkspace } from "../../stores/workspace";
 import { cn, downloadFile, formatDuration, sqlToCsv } from "../../lib/utils";
 import { SqlResultTable } from "../common/SqlResultTable";
+import { DatabaseSelector } from "./DatabaseSelector";
 import { SqlCodeEditor } from "./SqlCodeEditor";
-import { formatSql, isUnsafeSql, splitSqlStatements, statementLabel } from "./sql-utils";
+import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
+import { SqlHistoryDrawer } from "./SqlHistoryDrawer";
+import { formatSql, isUnsafeSql, splitSqlStatements } from "./sql-utils";
 
 export interface SqlWorkspaceProps {
   connectionId: string;
@@ -34,50 +42,46 @@ export interface SqlWorkspaceProps {
   tables?: TableMetadata[];
   initialSql?: string;
   queryTimeout?: number;
+  connectionName?: string;
+  connectionType?: "mysql" | "postgres" | "sqlite";
+  onDatabaseChange?: (database: string) => void | Promise<void>;
+  onNewQuery?: () => void;
 }
 
-interface QueryTab {
-  id: string;
-  title: string;
-  sql: string;
-  result: SqlResult | null;
-  error: string | null;
-  executedSql: string;
+interface ExecutionState {
+  status: "idle" | "running" | "cancelling";
+  queryId?: string;
+  database: string;
 }
 
-interface PendingExecution {
-  tabId: string;
-  sql: string;
-  statements: string[];
-}
+const EDITOR_STORAGE_PREFIX = "ybox.sql-draft.";
 
-const STORAGE_PREFIX = "ybox.sql-tabs.";
-
-function createTab(sql = ""): QueryTab {
-  return {
-    id: crypto.randomUUID(),
-    title: "查询",
-    sql,
-    result: null,
-    error: null,
-    executedSql: "",
-  };
-}
-
-function loadTabs(storageKey: string, initialSql?: string): QueryTab[] {
+function readDraft(storageKey: string, initialSql?: string): string {
   try {
-    const raw = localStorage.getItem(storageKey);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Array<{ id: string; title: string; sql: string }>;
-      const restored = parsed
-        .filter((tab) => typeof tab.id === "string" && typeof tab.sql === "string")
-        .map((tab) => ({ ...createTab(tab.sql), id: tab.id, title: tab.title || "查询" }));
-      if (restored.length > 0) return restored;
-    }
+    return localStorage.getItem(storageKey) ?? initialSql ?? "";
   } catch {
-    localStorage.removeItem(storageKey);
+    return initialSql ?? "";
   }
-  return [createTab(initialSql ?? "SELECT 1;")];
+}
+
+function selectedSql(editor: monaco.editor.IStandaloneCodeEditor | null): string {
+  const selection = editor?.getSelection();
+  if (selection && !selection.isEmpty()) {
+    return editor?.getModel()?.getValueInRange(selection)?.trim() ?? "";
+  }
+  return editor?.getValue().trim() ?? "";
+}
+
+function isReadOnlySql(sql: string): boolean {
+  const statement = sql
+    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
+    .trimStart();
+  return /^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH|VALUES)\b/i.test(statement);
+}
+
+function explainSql(sql: string): string {
+  const trimmed = sql.trim().replace(/;+\s*$/, "");
+  return /^EXPLAIN\b/i.test(trimmed) ? trimmed : `EXPLAIN ${trimmed}`;
 }
 
 export function SqlWorkspace({
@@ -87,51 +91,104 @@ export function SqlWorkspace({
   tables = [],
   initialSql,
   queryTimeout = 30,
+  onDatabaseChange,
+  onNewQuery,
 }: SqlWorkspaceProps) {
-  const storageKey = `${STORAGE_PREFIX}${connectionId}.${database}.${schema ?? "default"}`;
+  const queryClient = useQueryClient();
+  const theme = useWorkspace((state) => state.theme);
+  const storageKey = `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.${schema ?? "default"}`;
+  const [targetDatabase, setTargetDatabase] = useState(database);
+  const [sql, setSql] = useState(() => readDraft(storageKey, initialSql));
+  const [result, setResult] = useState<SqlResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [executedSql, setExecutedSql] = useState("");
+  const [execution, setExecution] = useState<ExecutionState>({ status: "idle", database });
+  const [pending, setPending] = useState<SqlExecutionConfirmation | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [editorRatio, setEditorRatio] = useState(0.55);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [switchingDatabase, setSwitchingDatabase] = useState(false);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const runToken = useRef(0);
+  const activeQueryId = useRef<string | null>(null);
+  const activeDatabaseRef = useRef(database);
+  const lastInitialSql = useRef<string | undefined>(undefined);
+
   const modelQuery = useQuery({
-    queryKey: ["sql-model", connectionId, database, schema],
-    queryFn: () => api.getErModel(connectionId, database, schema),
-    enabled: tables.length === 0,
+    queryKey: ["sql-model", connectionId, targetDatabase, schema],
+    queryFn: () => api.getErModel(connectionId, targetDatabase, schema),
+    enabled: Boolean(connectionId && targetDatabase && tables.length === 0),
     staleTime: 60_000,
   });
   const availableTables = tables.length > 0 ? tables : modelQuery.data?.tables ?? [];
-  const [tabs, setTabs] = useState<QueryTab[]>(() => loadTabs(storageKey, initialSql));
-  const [activeTabId, setActiveTabId] = useState(() => tabs[0]?.id ?? "");
-  const [busy, setBusy] = useState(false);
-  const [pendingExecution, setPendingExecution] = useState<PendingExecution | null>(null);
-  const [showHistory, setShowHistory] = useState(true);
-  const [historySearch, setHistorySearch] = useState("");
-  const [historyRefresh, setHistoryRefresh] = useState(0);
-  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const runToken = useRef(0);
-  const activeStorageKey = useRef(storageKey);
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+
+  const databasesQuery = useQuery({
+    queryKey: ["databases", connectionId],
+    queryFn: () => api.listDatabases(connectionId),
+    enabled: Boolean(connectionId),
+    staleTime: 15_000,
+  });
+  const schemasQuery = useQuery({
+    queryKey: ["schemas", connectionId, targetDatabase],
+    queryFn: () => api.listSchemas(connectionId),
+    enabled: Boolean(connectionId),
+    staleTime: 30_000,
+  });
+  const historyQuery = useQuery({
+    queryKey: ["sql-history", connectionId, historyRefresh],
+    queryFn: () => api.listSqlHistory(100),
+    enabled: showHistory,
+    refetchOnWindowFocus: false,
+  });
+
+  const history = useMemo(() => {
+    const entries = historyQuery.data ?? [];
+    return entries;
+  }, [historyQuery.data]);
 
   useEffect(() => {
-    if (activeStorageKey.current === storageKey) return;
-    activeStorageKey.current = storageKey;
     runToken.current += 1;
-    setBusy(false);
-    setPendingExecution(null);
-    const restored = loadTabs(storageKey, initialSql);
-    setTabs(restored);
-    setActiveTabId(restored[0]?.id ?? "");
-  }, [initialSql, storageKey]);
+    const queryId = activeQueryId.current;
+    activeQueryId.current = null;
+    if (queryId) void api.cancelQuery(queryId).catch(() => undefined);
+    setTargetDatabase(database);
+    activeDatabaseRef.current = database;
+    setExecution({ status: "idle", database });
+    setResult(null);
+    setError(null);
+    setExecutedSql("");
+    setPending(null);
+    setShowClearConfirm(false);
+    setSwitchingDatabase(false);
+  }, [connectionId, database]);
 
   useEffect(() => {
-    const payload = tabs.map(({ id, title, sql }) => ({ id, title, sql }));
-    localStorage.setItem(storageKey, JSON.stringify(payload));
-  }, [storageKey, tabs]);
+    setSql(readDraft(storageKey, initialSql));
+    setResult(null);
+    setError(null);
+    setExecutedSql("");
+  }, [storageKey]);
 
   useEffect(() => {
-    if (!initialSql) return;
-    setTabs((current) => {
-      if (current.some((tab) => tab.sql === initialSql)) return current;
-      const tab = { ...createTab(initialSql), title: "模板" };
-      return [...current, tab];
-    });
+    if (initialSql && initialSql !== lastInitialSql.current) {
+      lastInitialSql.current = initialSql;
+      setSql(initialSql);
+      setResult(null);
+      setError(null);
+      setExecutedSql("");
+    }
   }, [initialSql]);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      try {
+        localStorage.setItem(storageKey, sql);
+      } catch {}
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [sql, storageKey]);
 
   useEffect(() => {
     const disposable = monaco.languages.registerCompletionItemProvider("sql", {
@@ -153,7 +210,7 @@ export function SqlWorkspace({
           "RIGHT JOIN", "FULL JOIN", "ON", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET",
           "AS", "AND", "OR", "NOT", "NULL", "IS NULL", "IS NOT NULL", "IN", "LIKE", "BETWEEN",
           "COUNT", "SUM", "AVG", "MIN", "MAX", "DISTINCT", "UNION ALL", "RETURNING", "WITH",
-          "BEGIN", "COMMIT", "ROLLBACK", "EXPLAIN",
+          "EXPLAIN",
         ];
         const suggestions: monaco.languages.CompletionItem[] = keywords.map((keyword) => ({
           label: keyword,
@@ -163,7 +220,7 @@ export function SqlWorkspace({
         }));
 
         if (!afterFrom && !tableName) {
-        for (const table of availableTables) {
+          for (const table of availableTables) {
             suggestions.push({
               label: table.name,
               kind: monaco.languages.CompletionItemKind.Struct,
@@ -173,7 +230,6 @@ export function SqlWorkspace({
             });
           }
         }
-
         if (tableName) {
           const table = availableTables.find((candidate) => candidate.name === tableName);
           if (table) {
@@ -189,41 +245,37 @@ export function SqlWorkspace({
             }
           }
         }
-
         return { suggestions };
       },
     });
     return () => disposable.dispose();
   }, [availableTables]);
 
-  const historyQuery = useQuery({
-    queryKey: ["sql-history", connectionId, historyRefresh],
-    queryFn: () => api.listSqlHistory(100),
-    enabled: showHistory,
-    refetchOnWindowFocus: false,
-  });
-
-  const history = useMemo(() => {
-    const entries = historyQuery.data ?? [];
-    const term = historySearch.trim().toLowerCase();
-    const filtered = term
-      ? entries.filter((entry) => `${entry.sql} ${entry.connection_name ?? ""}`.toLowerCase().includes(term))
-      : entries;
-    return filtered.slice(0, 60);
-  }, [historyQuery.data, historySearch]);
-
-  const refreshHistory = useCallback(() => {
-    setHistoryRefresh((value) => value + 1);
-  }, []);
+  const refreshSchema = useCallback(() => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["databases", connectionId] }),
+      queryClient.invalidateQueries({ queryKey: ["schemas", connectionId] }),
+      queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId] }),
+      queryClient.invalidateQueries({ queryKey: ["tables", connectionId] }),
+      queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId] }),
+    ]);
+    toast.success("数据库结构已刷新");
+  }, [connectionId, queryClient]);
 
   const execute = useCallback(
-    async (tabId: string, sourceSql: string, statements: string[]) => {
-      if (busy) return;
+    async (sourceSql: string, statements: string[], mode: "execute" | "plan") => {
+      if (execution.status !== "idle" || activeQueryId.current) return;
+      if (!targetDatabase) {
+        toast.error("请先选择数据库");
+        return;
+      }
       const token = ++runToken.current;
-      setBusy(true);
-      setTabs((current) =>
-        current.map((tab) => (tab.id === tabId ? { ...tab, error: null, executedSql: sourceSql } : tab)),
-      );
+      const queryId = crypto.randomUUID();
+      activeQueryId.current = queryId;
+      setExecution({ status: "running", queryId, database: targetDatabase });
+      setError(null);
+      setResult(null);
+      setExecutedSql(sourceSql);
       let lastResult: SqlResult | null = null;
       let latestResult: SqlResult | null = null;
       let totalDuration = 0;
@@ -233,137 +285,186 @@ export function SqlWorkspace({
         for (const [index, statement] of statements.entries()) {
           const request: SqlRequest = {
             connection_id: connectionId,
-            database,
+            database: activeDatabaseRef.current || targetDatabase,
             schema,
             sql: statement,
             max_rows: 1000,
             timeout_secs: queryTimeout,
             confirm_unsafe: true,
+            query_id: queryId,
           };
-          const result = await api.executeSql(request);
+          const queryResult = await api.executeSql(request);
           if (token !== runToken.current) return;
-          totalDuration += result.duration_ms;
-          latestResult = result;
-          messages.push(...result.messages);
-          if (result.rows.length > 0 || result.columns.length > 0) {
-            lastResult = { ...result, duration_ms: totalDuration, messages: [...messages] };
+          totalDuration += queryResult.duration_ms;
+          latestResult = queryResult;
+          messages.push(...queryResult.messages);
+          if (queryResult.rows.length > 0 || queryResult.columns.length > 0) {
+            lastResult = { ...queryResult, duration_ms: totalDuration, messages: [...messages] };
           }
-          setTabs((current) =>
-            current.map((tab) =>
-              tab.id === tabId
-                ? {
-                    ...tab,
-                    result: lastResult ?? latestResult,
-                    error: null,
-                    executedSql: sourceSql,
-                  }
-                : tab,
-            ),
+          setResult(
+            lastResult
+              ? { ...lastResult, duration_ms: totalDuration, messages: [...messages] }
+              : latestResult,
           );
           messages.push(`语句 ${index + 1}/${statements.length} 执行成功`);
         }
-
-        setTabs((current) =>
-          current.map((tab) =>
-            tab.id === tabId
-              ? {
-                  ...tab,
-                  result: lastResult
-                    ? { ...lastResult, duration_ms: totalDuration, messages }
-                    : latestResult
-                      ? { ...latestResult, duration_ms: totalDuration, messages }
-                      : null,
-                }
-              : tab,
-          ),
-        );
-        refreshHistory();
-        toast.success(`SQL 执行完成 · ${formatDuration(totalDuration)}`);
-      } catch (error) {
         if (token !== runToken.current) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setTabs((current) =>
-          current.map((tab) => (tab.id === tabId ? { ...tab, error: message } : tab)),
+        setResult(
+          lastResult
+            ? { ...lastResult, duration_ms: totalDuration, messages }
+            : latestResult
+              ? { ...latestResult, duration_ms: totalDuration, messages }
+              : null,
         );
+        setHistoryRefresh((value) => value + 1);
+        toast.success(`${mode === "plan" ? "执行计划" : "SQL"} 执行完成 · ${formatDuration(totalDuration)}`);
+      } catch (queryError) {
+        if (token !== runToken.current) return;
+        const message = queryError instanceof Error ? queryError.message : String(queryError);
+        setError(message);
         toast.error("SQL 执行失败", { description: message });
-        refreshHistory();
+        setHistoryRefresh((value) => value + 1);
       } finally {
-        if (token === runToken.current) setBusy(false);
+        if (token === runToken.current) {
+          activeQueryId.current = null;
+          setExecution({ status: "idle", database: activeDatabaseRef.current });
+        }
       }
     },
-    [busy, connectionId, database, queryTimeout, refreshHistory, schema],
+    [connectionId, execution.status, queryTimeout, schema, targetDatabase],
   );
 
   const requestExecution = useCallback(
-    (tabId: string, sql: string) => {
-      if (!sql.trim()) {
+    (mode: "execute" | "plan") => {
+      if (execution.status !== "idle") return;
+      const sourceSql = selectedSql(editorRef.current) || sql.trim();
+      if (!sourceSql) {
         toast.error("请输入要执行的 SQL");
         return;
       }
-      const statements = splitSqlStatements(sql);
-      if (statements.length === 0) {
+      if (mode === "plan" && !isReadOnlySql(sourceSql)) {
+        toast.error("执行计划仅支持 SELECT、SHOW、EXPLAIN 等只读语句");
+        return;
+      }
+      const statements = splitSqlStatements(sourceSql);
+      if (!statements.length) {
         toast.error("没有可执行的 SQL 语句");
         return;
       }
-      if (isUnsafeSql(sql)) {
-        setPendingExecution({ tabId, sql, statements });
+      if (mode === "plan" && statements.length !== 1) {
+        toast.error("执行计划每次只支持一条只读语句");
         return;
       }
-      void execute(tabId, sql, statements);
+      const planStatements = mode === "plan" ? [explainSql(sourceSql)] : statements;
+      if (isUnsafeSql(sourceSql)) {
+        setPending({ sql: mode === "plan" ? explainSql(sourceSql) : sourceSql, statements: planStatements, mode });
+        return;
+      }
+      void execute(sourceSql, planStatements, mode);
     },
-    [execute],
+    [execute, execution.status, sql],
   );
 
-  const runActiveTab = useCallback(() => {
-    if (!activeTab) return;
-    const editor = editorRef.current;
-    const selection = editor?.getSelection();
-    const selectedText = selection && !selection.isEmpty() ? editor?.getModel()?.getValueInRange(selection) : undefined;
-    requestExecution(activeTab.id, selectedText?.trim() ? selectedText : activeTab.sql);
-  }, [activeTab, requestExecution]);
+  const stopExecution = useCallback(async () => {
+    const queryId = activeQueryId.current;
+    if (!queryId || execution.status === "idle") return;
+    setExecution((current) => ({ ...current, status: "cancelling" }));
+    runToken.current += 1;
+    try {
+      await api.cancelQuery(queryId);
+      toast.info("已发送取消请求，服务端语句可能仍在运行", {
+        description: "客户端会停止等待，但无法保证数据库已撤销正在执行的语句。",
+      });
+    } catch (cancelError) {
+      toast.error("取消失败", {
+        description: cancelError instanceof Error ? cancelError.message : String(cancelError),
+      });
+    } finally {
+      activeQueryId.current = null;
+      setExecution({ status: "idle", database: activeDatabaseRef.current });
+    }
+  }, [execution.status]);
 
-  const formatActiveTab = useCallback(() => {
-    if (!activeTab) return;
+  const formatSelection = useCallback(() => {
     const editor = editorRef.current;
     const selection = editor?.getSelection();
     if (selection && !selection.isEmpty()) {
-      const selectedText = editor?.getModel()?.getValueInRange(selection) ?? "";
-      const formatted = formatSql(selectedText);
+      const selected = editor?.getModel()?.getValueInRange(selection) ?? "";
       editor?.executeEdits("format-sql", [
-        { range: selection, text: formatted, forceMoveMarkers: true },
+        { range: selection, text: formatSql(selected), forceMoveMarkers: true },
       ]);
       return;
     }
-    setTabs((current) =>
-      current.map((tab) => (tab.id === activeTab.id ? { ...tab, sql: formatSql(tab.sql) } : tab)),
-    );
-  }, [activeTab]);
+    setSql((current) => formatSql(current));
+  }, []);
 
-  const addTab = () => {
-    const tab = createTab();
-    setTabs((current) => [...current, tab]);
-    setActiveTabId(tab.id);
-  };
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "F5") {
+        event.preventDefault();
+        requestExecution("execute");
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        requestExecution("execute");
+      }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        formatSelection();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [formatSelection, requestExecution]);
 
-  const closeTab = (tabId: string) => {
-    if (tabs.length === 1) {
-      const replacement = createTab();
-      setTabs([replacement]);
-      setActiveTabId(replacement.id);
-      return;
-    }
-    const index = tabs.findIndex((tab) => tab.id === tabId);
-    const remaining = tabs.filter((tab) => tab.id !== tabId);
-    setTabs(remaining);
-    if (activeTabId === tabId) {
-      setActiveTabId(remaining[Math.max(0, index - 1)]?.id ?? remaining[0].id);
-    }
+  const changeDatabase = useCallback(
+    async (nextDatabase: string) => {
+      if (nextDatabase === targetDatabase) return;
+      if (execution.status !== "idle") {
+        toast.error("查询执行中，请先停止或等待完成");
+        return;
+      }
+      const previousDatabase = targetDatabase;
+      setSwitchingDatabase(true);
+      setTargetDatabase(nextDatabase);
+      activeDatabaseRef.current = nextDatabase;
+      setResult(null);
+      setError(null);
+      setExecutedSql("");
+      try {
+        await onDatabaseChange?.(nextDatabase);
+      } catch {
+        setTargetDatabase(previousDatabase);
+        activeDatabaseRef.current = previousDatabase;
+      } finally {
+        setSwitchingDatabase(false);
+      }
+    },
+    [execution.status, onDatabaseChange, targetDatabase],
+  );
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const container = splitRef.current;
+    if (!container) return;
+    const handleMove = (moveEvent: PointerEvent) => {
+      const bounds = container.getBoundingClientRect();
+      setEditorRatio(Math.max(0.2, Math.min(0.8, (moveEvent.clientY - bounds.top) / bounds.height)));
+    };
+    const handleUp = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "row-resize";
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
   };
 
   const exportResult = (format: "csv" | "json") => {
-    if (!activeTab?.result) return;
-    const result = activeTab.result;
-    const filename = `${database}-${activeTab.title}-${new Date().toISOString().slice(0, 10)}.${format}`;
+    if (!result) return;
+    const filename = `${execution.database || targetDatabase}-result-${new Date().toISOString().slice(0, 10)}.${format}`;
     if (format === "csv") {
       downloadFile(filename, `\uFEFF${sqlToCsv(result.columns, result.rows)}`, "text/csv;charset=utf-8");
     } else {
@@ -373,394 +474,310 @@ export function SqlWorkspace({
   };
 
   const restoreHistory = (entry: SqlHistoryEntry) => {
-    const matching = tabs.find((tab) => tab.executedSql === entry.sql);
-    if (matching) {
-      setActiveTabId(matching.id);
-      return;
-    }
-    const tab = createTab(entry.sql);
-    tab.title = entry.sql.slice(0, 18) || "历史查询";
-    setTabs((current) => [...current, tab]);
-    setActiveTabId(tab.id);
+    setSql(entry.sql);
+    setShowHistory(false);
+    window.setTimeout(() => editorRef.current?.focus(), 50);
+    toast.success("查询已恢复到编辑器");
   };
 
   const toggleFavorite = async (entry: SqlHistoryEntry) => {
     try {
       await api.toggleSqlFavorite(entry.id, !entry.favorite);
-      refreshHistory();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      setHistoryRefresh((value) => value + 1);
+    } catch (historyError) {
+      toast.error(historyError instanceof Error ? historyError.message : String(historyError));
     }
   };
 
-  const removeHistory = async (entry: SqlHistoryEntry) => {
+  const deleteHistory = async (entry: SqlHistoryEntry) => {
     try {
       await api.deleteSqlHistory(entry.id);
-      refreshHistory();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      setHistoryRefresh((value) => value + 1);
+    } catch (historyError) {
+      toast.error(historyError instanceof Error ? historyError.message : String(historyError));
     }
   };
+
+  const clearWorkspace = () => {
+    runToken.current += 1;
+    setSql("");
+    setResult(null);
+    setError(null);
+    setExecutedSql("");
+    setExecution({ status: "idle", database: targetDatabase });
+    setShowClearConfirm(false);
+    editorRef.current?.focus();
+  };
+
+  const refreshDatabases = async () => {
+    await databasesQuery.refetch();
+    refreshSchema();
+  };
+
+  const busy = execution.status !== "idle";
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-panel px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Code2 className="h-4 w-4 shrink-0 text-primary" />
-          <span className="shrink-0 text-sm font-semibold">SQL Studio</span>
-          <span className="truncate text-xs text-muted-foreground">
-            {database}{schema ? ` · ${schema}` : ""}
+      <div className="flex min-h-10 shrink-0 flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-border bg-panel px-2 py-1">
+        <DatabaseSelector
+          connectionId={connectionId}
+          value={targetDatabase}
+          onChange={changeDatabase}
+          disabled={busy || switchingDatabase}
+        />
+        {schemasQuery.data && schemasQuery.data.length > 1 && schema && (
+          <span className="hidden max-w-32 truncate rounded bg-muted px-2 py-1 text-[10px] text-muted-foreground md:inline" title={`Schema: ${schema}`}>
+            {schema}
           </span>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
-              showHistory && "bg-muted text-foreground",
-            )}
-            onClick={() => setShowHistory((value) => !value)}
-            title="显示或隐藏 SQL 历史"
-          >
-            <History className="h-4 w-4" />
-          </button>
-          <span className="mx-1 h-4 w-px bg-border" />
-          <button
-            type="button"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-            onClick={formatActiveTab}
-            disabled={busy}
-            title="格式化 SQL"
-          >
-            <WandSparkles className="h-4 w-4" />
-            <span className="hidden lg:inline">格式化</span>
-          </button>
-          <button
-            type="button"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            onClick={addTab}
-            title="新建查询"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={runActiveTab}
-            disabled={busy}
-            title="执行 SQL（Ctrl/Cmd + Enter）"
-          >
-            {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-            {busy ? "执行中" : "执行"}
-            <kbd className="ml-1 hidden rounded bg-black/15 px-1 py-0.5 font-sans text-[10px] xl:inline">⌘↵</kbd>
-          </button>
-        </div>
+        )}
+        <span className="mx-1 h-4 w-px bg-border" />
+        <button
+          type="button"
+          onClick={() => requestExecution("execute")}
+          disabled={busy || switchingDatabase || !targetDatabase}
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-40"
+          title="执行 SQL（F5 / Ctrl+Enter）"
+        >
+          {execution.status === "running" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+          执行
+        </button>
+        <button
+          type="button"
+          onClick={() => void stopExecution()}
+          disabled={execution.status !== "running" || switchingDatabase}
+          className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+          title="停止等待查询；服务端语句可能仍在运行"
+        >
+          <Square className="h-3.5 w-3.5" />停止
+        </button>
+        <span className="mx-1 h-4 w-px bg-border" />
+        <ToolbarButton icon={Plus} label="新建查询" onClick={() => onNewQuery?.()} disabled={busy || switchingDatabase || !onNewQuery} />
+        <ToolbarButton
+          icon={ListTree}
+          label="执行计划"
+          onClick={() => requestExecution("plan")}
+          disabled={busy || switchingDatabase || !targetDatabase}
+          title="为当前只读语句生成 EXPLAIN 执行计划"
+        />
+        <ToolbarButton icon={WandSparkles} label="格式化" onClick={formatSelection} disabled={busy || switchingDatabase} />
+        <ToolbarButton
+          icon={History}
+          label="查询记录"
+          onClick={() => setShowHistory((current) => !current)}
+          active={showHistory}
+        />
+        <span className="mx-1 h-4 w-px bg-border" />
+        <ToolbarButton icon={RefreshCw} label="刷新" onClick={() => void refreshDatabases()} disabled={busy || switchingDatabase} />
+        <ToolbarButton icon={Eraser} label="清空" onClick={() => setShowClearConfirm(true)} disabled={busy || switchingDatabase || (!sql && !result && !error)} />
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-10 shrink-0 items-stretch overflow-x-auto border-b border-border bg-muted/30">
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={cn(
-                  "group flex min-w-32 max-w-56 items-center gap-2 border-r border-border px-3 text-xs transition-colors",
-                  tab.id === activeTab?.id ? "bg-background text-foreground" : "text-muted-foreground hover:bg-muted/60",
-                )}
-              >
-                <button
-                  type="button"
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1"
-                  onClick={() => setActiveTabId(tab.id)}
-                >
-                  <FileJson className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                  <span className="truncate">{tab.title}</span>
-                </button>
-                <button
-                  type="button"
-                  className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100"
-                  onClick={() => closeTab(tab.id)}
-                  aria-label={`关闭 ${tab.title}`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
-            <button type="button" className="px-3 text-muted-foreground hover:text-foreground" onClick={addTab} aria-label="新建查询">
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className="h-[38%] min-h-40 shrink-0 border-b border-border bg-[#1e1e1e]">
-              {activeTab && (
-                <SqlCodeEditor
-                  key={activeTab.id}
-                  value={activeTab.sql}
-                  onChange={(sql) =>
-                    setTabs((current) =>
-                      current.map((tab) => (tab.id === activeTab.id ? { ...tab, sql } : tab)),
-                    )
-                  }
-                  onRun={runActiveTab}
-                  onFormat={formatActiveTab}
-                  onMountEditor={(editor) => {
-                    editorRef.current = editor;
-                  }}
-                />
-              )}
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
-              <div className="flex h-8 shrink-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2 text-xs">
-                  <span className="font-medium">执行结果</span>
-                  {activeTab?.result && (
-                    <>
-                      <span className="text-muted-foreground">·</span>
-                      <span className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
-                        <Clock3 className="h-3 w-3" />
-                        {formatDuration(activeTab.result.duration_ms)}
-                      </span>
-                      {activeTab.result.affected_rows !== undefined && (
-                        <span className="tabular-nums text-muted-foreground">
-                          影响 {activeTab.result.affected_rows.toLocaleString()} 行
-                        </span>
-                      )}
-                    </>
-                  )}
-                  {activeTab?.result && (
-                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
-                      <Check className="h-3 w-3" /> 成功
-                    </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                    disabled={!activeTab?.result}
-                    onClick={() => exportResult("csv")}
-                  >
-                    <Download className="h-3.5 w-3.5" /> CSV
-                  </button>
-                  <button
-                    type="button"
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                    disabled={!activeTab?.result}
-                    onClick={() => exportResult("json")}
-                  >
-                    <FileJson className="h-3.5 w-3.5" /> JSON
-                  </button>
-                </div>
-              </div>
-
-              {activeTab?.error && (
-                <div className="flex shrink-0 items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <pre className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono">{activeTab.error}</pre>
-                </div>
-              )}
-
-              {activeTab?.result?.messages.length ? (
-                <details className="shrink-0 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs">
-                  <summary className="cursor-pointer text-muted-foreground">执行消息（{activeTab.result.messages.length}）</summary>
-                  <div className="mt-2 space-y-1 font-mono text-[11px] text-muted-foreground">
-                    {activeTab.result.messages.map((message, index) => (
-                      <div key={`${message}-${index}`}>{message}</div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
-
-              {activeTab?.result ? (
-                <SqlResultTable key={`${activeTab.id}-${activeTab.executedSql}`} result={activeTab.result} />
-              ) : (
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border text-muted-foreground">
-                  {busy ? (
-                    <LoaderCircle className="h-6 w-6 animate-spin" />
-                  ) : (
-                    <Play className="h-6 w-6 opacity-40" />
-                  )}
-                  <p className="text-sm">{busy ? "正在执行 SQL…" : "执行 SQL 后在这里查看结果"}</p>
-                  <p className="text-xs opacity-70">Ctrl/Cmd + Enter 执行选中语句或当前编辑器内容</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {showHistory && (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-panel">
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
-              <div className="flex items-center gap-2 text-xs font-medium">
-                <History className="h-3.5 w-3.5" /> 执行历史
-              </div>
-              <button
-                type="button"
-                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                onClick={refreshHistory}
-                title="刷新历史"
-              >
-                <RefreshCw className={cn("h-3.5 w-3.5", historyQuery.isFetching && "animate-spin")} />
-              </button>
-            </div>
-            <div className="shrink-0 border-b border-border p-2">
-              <input
-                value={historySearch}
-                onChange={(event) => setHistorySearch(event.target.value)}
-                placeholder="搜索 SQL 或连接…"
-                className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs outline-none focus:border-ring"
-              />
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {historyQuery.isLoading && (
-                <div className="flex items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> 加载历史
-                </div>
-              )}
-              {historyQuery.isError && (
-                <div className="p-4 text-xs text-red-500">
-                  {historyQuery.error instanceof Error ? historyQuery.error.message : "无法加载 SQL 历史"}
-                </div>
-              )}
-              {!historyQuery.isLoading && !historyQuery.isError && history.length === 0 && (
-                <div className="p-6 text-center text-xs text-muted-foreground">暂无执行记录</div>
-              )}
-              {history.map((entry) => (
-                <div key={entry.id} className="group border-b border-border px-3 py-2.5 hover:bg-muted/40">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={cn(
-                        "text-[10px] font-medium uppercase tracking-wide",
-                        entry.status === "success" ? "text-emerald-600 dark:text-emerald-400" : "text-red-500",
-                      )}
-                    >
-                      {entry.status === "success" ? "成功" : "失败"} · {formatDuration(entry.duration_ms)}
-                    </span>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
-                      <button
-                        type="button"
-                        className={cn("rounded p-1 hover:bg-muted", entry.favorite && "text-amber-500 opacity-100")}
-                        onClick={() => void toggleFavorite(entry)}
-                        title={entry.favorite ? "取消收藏" : "收藏"}
-                      >
-                        <Star className={cn("h-3 w-3", entry.favorite && "fill-current")} />
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-red-500"
-                        onClick={() => void removeHistory(entry)}
-                        title="删除记录"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="mt-1.5 block w-full truncate rounded text-left font-mono text-[11px] hover:text-primary"
-                    onClick={() => restoreHistory(entry)}
-                    title={entry.sql}
-                  >
-                    {entry.sql.replace(/\s+/g, " ")}
-                  </button>
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                    <span className="truncate">{entry.connection_name ?? entry.database}</span>
-                    <time className="shrink-0" dateTime={entry.executed_at}>
-                      {new Date(entry.executed_at).toLocaleString("zh-CN", {
-                        month: "2-digit",
-                        day: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  </div>
-                  {entry.error && (
-                    <p className="mt-1 line-clamp-2 break-words text-[10px] text-red-500/80">{entry.error}</p>
-                  )}
-                </div>
-              ))}
-            </div>
+      <div ref={splitRef} className="relative flex min-h-0 flex-1 flex-col">
+        <section className="relative min-h-0 shrink-0 border-b border-border bg-panel" style={{ height: `${editorRatio * 100}%` }}>
+          <div className="flex h-8 items-center gap-2 border-b border-border bg-panel-subtle px-3 text-[10px] text-muted-foreground">
+            <span className="font-medium text-foreground">SQL / 自然语言</span>
+            <div className="flex-1" />
             <button
               type="button"
-              className="flex shrink-0 items-center justify-center gap-1.5 border-t border-border py-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={() => {
-                if (!activeTab?.executedSql) return;
-                void navigator.clipboard
-                  .writeText(activeTab.executedSql)
-                  .then(() => toast.success("已复制最近执行的 SQL"))
-                  .catch(() => toast.error("复制失败"));
-              }}
-              disabled={!activeTab?.executedSql}
+              onClick={() => void navigator.clipboard.writeText(sql).then(() => toast.success("SQL 已复制"))}
+              disabled={!sql}
+              className="rounded p-1 hover:bg-muted hover:text-foreground disabled:opacity-40"
+              title="复制编辑器内容"
             >
-              <Copy className="h-3 w-3" /> 复制最近执行的 SQL
+              <Copy className="h-3 w-3" />
             </button>
-          </aside>
+          </div>
+          <div className="h-[calc(100%-32px)]">
+            <SqlCodeEditor
+              value={sql}
+              onChange={setSql}
+              onRun={() => requestExecution("execute")}
+              onFormat={formatSelection}
+              onMountEditor={(editor) => { editorRef.current = editor; }}
+              placeholder="输入 SQL 或自然语言。选中段后执行选中内容，按 F5 或 Ctrl+Enter"
+              theme={theme === "dark" ? "dark" : "light"}
+            />
+          </div>
+          <div
+            onPointerDown={startResize}
+            className="absolute inset-x-0 bottom-0 z-10 h-2 cursor-row-resize border-t border-border bg-panel hover:border-primary/40 hover:bg-primary-soft"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="调整编辑器与结果区域高度"
+          />
+        </section>
+
+        <section className="flex min-h-0 flex-1 flex-col bg-background p-3">
+          <div className="flex h-8 shrink-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2 text-xs">
+              <span className="font-medium">结果</span>
+              {result && (
+                <>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
+                    <Clock3 className="h-3 w-3" />{formatDuration(result.duration_ms)}
+                  </span>
+                  <span className="tabular-nums text-muted-foreground">{result.rows.length.toLocaleString()} 行</span>
+                  {result.affected_rows != null && (
+                    <span className="tabular-nums text-muted-foreground">影响 {result.affected_rows.toLocaleString()} 行</span>
+                  )}
+                  <span className="inline-flex items-center gap-1 rounded bg-success-soft px-1.5 py-0.5 text-[10px] text-success">
+                    <Check className="h-3 w-3" />成功
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <ExportMenu disabled={!result} onExport={exportResult} />
+            </div>
+          </div>
+
+          {error && (
+            <div className="mt-2 flex shrink-0 items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <pre className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono">{error}</pre>
+            </div>
+          )}
+          {result?.messages.length ? (
+            <details className="mt-2 shrink-0 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs">
+              <summary className="cursor-pointer text-muted-foreground">执行消息（{result.messages.length}）</summary>
+              <div className="mt-2 space-y-1 font-mono text-[11px] text-muted-foreground">
+                {result.messages.map((message, index) => <div key={`${message}-${index}`}>{message}</div>)}
+              </div>
+            </details>
+          ) : null}
+
+          {result ? (
+            <div className="mt-2 min-h-0 flex-1">
+              <SqlResultTable key={`${execution.database}-${executedSql}`} result={result} />
+            </div>
+          ) : (
+            <div className="mt-2 flex min-h-0 flex-1 items-center justify-center gap-2 text-muted-foreground">
+              {busy && <LoaderCircle className="h-4 w-4 animate-spin" />}
+              <p className="text-[11px]">{busy ? "正在执行 SQL…" : "在左侧选择表或输入 SQL 后执行"}</p>
+            </div>
+          )}
+        </section>
+
+        {showHistory && (
+          <>
+            <button
+              type="button"
+              className="absolute inset-0 z-20 bg-black/10"
+              onClick={() => setShowHistory(false)}
+              aria-label="关闭查询记录"
+            />
+            <SqlHistoryDrawer
+              entries={history}
+              loading={historyQuery.isLoading}
+              fetching={historyQuery.isFetching}
+              error={historyQuery.error}
+              onClose={() => setShowHistory(false)}
+              onRefresh={() => setHistoryRefresh((value) => value + 1)}
+              onRestore={restoreHistory}
+              onToggleFavorite={(entry) => void toggleFavorite(entry)}
+              onDelete={(entry) => void deleteHistory(entry)}
+            />
+          </>
         )}
       </div>
 
-      {pendingExecution && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" role="presentation">
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="sql-confirm-title"
-            className="w-full max-w-lg overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
-          >
-            <div className="flex items-start gap-3 border-b border-border p-5">
-              <div className="rounded-lg bg-amber-500/10 p-2 text-amber-600 dark:text-amber-400">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 id="sql-confirm-title" className="text-sm font-semibold">确认执行修改性 SQL</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  即将执行 {pendingExecution.statements.length} 条语句，可能更改数据库内容或结构。只读连接仍会被数据库拒绝。
-                </p>
-              </div>
-              <button
-                type="button"
-                className="rounded p-1 text-muted-foreground hover:bg-muted"
-                onClick={() => setPendingExecution(null)}
-                aria-label="关闭"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="max-h-64 overflow-auto bg-[#1e1e1e] p-4">
-              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-zinc-200">
-                {pendingExecution.sql}
-              </pre>
-            </div>
-            <div className="flex items-center justify-between gap-3 px-5 py-4">
-              <span className="text-[11px] text-muted-foreground">
-                {pendingExecution.statements.map(statementLabel).filter((value, index, array) => array.indexOf(value) === index).join(" · ")}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  className="h-8 rounded-md border border-border px-3 text-xs hover:bg-muted"
-                  onClick={() => setPendingExecution(null)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-amber-600 px-3 text-xs font-medium text-white hover:bg-amber-700"
-                  onClick={() => {
-                    const pending = pendingExecution;
-                    setPendingExecution(null);
-                    void execute(pending.tabId, pending.sql, pending.statements);
-                  }}
-                >
-                  <Play className="h-3 w-3 fill-current" /> 确认执行
-                </button>
-              </div>
+      {showClearConfirm && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
+          <div role="alertdialog" aria-modal="true" className="w-full max-w-md rounded-xl border border-border bg-panel p-5 shadow-2xl">
+            <h2 className="text-sm font-semibold">清空当前工作区？</h2>
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">将清除编辑器内容、执行结果和错误信息。此操作不会影响数据库，也不会删除查询历史。</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setShowClearConfirm(false)} className="h-8 rounded-md border border-border px-3 text-xs hover:bg-muted">取消</button>
+              <button type="button" onClick={clearWorkspace} className="h-8 rounded-md bg-danger px-3 text-xs font-medium text-white hover:opacity-90">清空</button>
             </div>
           </div>
         </div>
       )}
+
+      <SqlConfirmDialog
+        pending={pending}
+        onCancel={() => setPending(null)}
+        onConfirm={() => {
+          const confirmation = pending;
+          setPending(null);
+          if (confirmation) void execute(confirmation.sql, confirmation.statements, confirmation.mode);
+        }}
+      />
+
     </div>
   );
 }
 
+function ExportMenu({
+  disabled,
+  onExport,
+}: {
+  disabled: boolean;
+  onExport: (format: "csv" | "json") => void;
+}) {
+  return (
+    <Dropdown.Root>
+      <Dropdown.Trigger asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          className="inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+        >
+          <Download className="h-3 w-3" />导出
+        </button>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content
+          align="end"
+          sideOffset={4}
+          className="z-[80] min-w-32 rounded-lg border border-border bg-panel p-1 shadow-xl"
+        >
+          <Dropdown.Item
+            onSelect={() => onExport("csv")}
+            className="rounded px-2 py-1.5 text-xs outline-none hover:bg-muted"
+          >
+            导出 CSV
+          </Dropdown.Item>
+          <Dropdown.Item
+            onSelect={() => onExport("json")}
+            className="rounded px-2 py-1.5 text-xs outline-none hover:bg-muted"
+          >
+            导出 JSON
+          </Dropdown.Item>
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  );
+}
+
+function ToolbarButton({
+  icon: Icon,
+  label,
+  onClick,
+  disabled,
+  active,
+  title,
+}: {
+  icon: typeof Plus;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title || label}
+      className={cn(
+        "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40",
+        active && "bg-muted text-foreground",
+      )}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      <span>{label}</span>
+    </button>
+  );
+}

@@ -11,13 +11,12 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
     if input.name.trim().is_empty() {
         return Err(AppError::validation("Connection name is required"));
     }
-    if input.database.trim().is_empty() {
-        return Err(AppError::validation(
-            "Database name or SQLite file path is required",
-        ));
-    }
     match input.database_type {
-        DatabaseType::Sqlite => {}
+        DatabaseType::Sqlite => {
+            if input.database.trim().is_empty() {
+                return Err(AppError::validation("SQLite file path is required"));
+            }
+        }
         DatabaseType::Mysql => {
             if input
                 .host
@@ -85,13 +84,7 @@ async fn connection_password(
     if stored.database_type == DatabaseType::Sqlite {
         return Ok(None);
     }
-    if let Some(password) = security::get_password(&stored.id)? {
-        return Ok(Some(password));
-    }
-    Err(AppError::validation(format!(
-        "No saved password for connection '{}'. Edit the connection and set a password.",
-        stored.name
-    )))
+    security::get_password(&stored.id)
 }
 
 #[tauri::command]
@@ -204,8 +197,8 @@ pub async fn connect_connection(
     let stored = storage
         .get_connection(&connection_id)?
         .ok_or_else(|| AppError::validation("Connection was not found"))?;
-    let password = connection_password(&storage, &stored).await?;
-    let pool = db::build_pool(&stored, password.as_deref(), stored.readonly).await?;
+    let secret = connection_password(&storage, &stored).await?;
+    let pool = db::build_pool(&stored, secret.as_deref(), stored.readonly).await?;
     let mut sessions = sessions.lock().await;
     if let Some(old) = sessions.sessions.get(&connection_id) {
         old.pool.close().await;
@@ -213,11 +206,13 @@ pub async fn connect_connection(
     sessions.insert(db::ActiveSession {
         pool,
         stored: stored.clone(),
+        active_database: stored.database.clone(),
         connected_at: chrono::Utc::now(),
     });
     Ok(SessionInfo {
         connection_id: stored.id,
-        database: stored.database,
+        database: stored.database.clone(),
+        active_database: stored.database,
         database_type: stored.database_type,
         connected_at: chrono::Utc::now(),
     })
@@ -253,7 +248,72 @@ pub async fn list_databases(
         .ok_or_else(|| AppError::validation("Connection was not found"))?;
     let session = sessions.lock().await.get(&connection_id)?.clone();
     let _ = stored;
-    db::list_databases(&session.pool, session.stored.database_type).await
+    db::list_databases(
+        &session.pool,
+        session.stored.database_type,
+        if session.stored.database_type == DatabaseType::Sqlite {
+            &session.stored.database
+        } else {
+            &session.active_database
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn select_database(
+    storage: State<'_, Storage>,
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
+    connection_id: String,
+    database: String,
+) -> AppResult<SessionInfo> {
+    if database.trim().is_empty() {
+        return Err(AppError::validation("Database name is required"));
+    }
+    if database == "main" {
+        let sessions = sessions.lock().await;
+        let session = sessions
+            .get(&connection_id)
+            .map_err(|_| AppError::validation("Connection is not connected"))?;
+        if session.stored.database_type == DatabaseType::Sqlite {
+            return Ok(SessionInfo {
+                connection_id: session.stored.id.clone(),
+                database: session.active_database.clone(),
+                active_database: session.active_database.clone(),
+                database_type: session.stored.database_type,
+                connected_at: session.connected_at,
+            });
+        }
+    }
+    let existing = {
+        let sessions = sessions.lock().await;
+        sessions
+            .get(&connection_id)
+            .cloned()
+            .map_err(|_| AppError::validation("Connection is not connected"))?
+    };
+    if existing.stored.database_type == DatabaseType::Sqlite && database != "main" {
+        return Err(AppError::validation("SQLite 当前仅支持 main 数据库。"));
+    }
+    let secret = connection_password(&storage, &existing.stored).await?;
+    let mut target = existing.stored.clone();
+    target.database = database.clone();
+    let pool = db::build_pool(&target, secret.as_deref(), target.readonly).await?;
+    let mut sessions = sessions.lock().await;
+    let session = sessions
+        .sessions
+        .get_mut(&connection_id)
+        .ok_or_else(|| AppError::validation("Connection is not connected"))?;
+    let old_pool = std::mem::replace(&mut session.pool, pool);
+    session.active_database = database.clone();
+    old_pool.close().await;
+    Ok(SessionInfo {
+        connection_id: session.stored.id.clone(),
+        database: session.active_database.clone(),
+        active_database: session.active_database.clone(),
+        database_type: session.stored.database_type,
+        connected_at: session.connected_at,
+    })
 }
 
 #[tauri::command]
@@ -264,7 +324,12 @@ pub async fn list_schemas(
 ) -> AppResult<Vec<SchemaInfo>> {
     let _ = storage;
     let session = sessions.lock().await.get(&connection_id)?.clone();
-    db::list_schemas(&session.pool, session.stored.database_type).await
+    db::list_schemas(
+        &session.pool,
+        session.stored.database_type,
+        &session.active_database,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -337,6 +402,23 @@ pub async fn get_overview(
     let _ = storage;
     let session = sessions.lock().await.get(&connection_id)?.clone();
     db::get_overview(
+        &session.pool,
+        session.stored.database_type,
+        &database,
+        schema.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_object_counts(
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
+    connection_id: String,
+    database: String,
+    schema: Option<String>,
+) -> AppResult<DatabaseObjectCounts> {
+    let session = sessions.lock().await.get(&connection_id)?.clone();
+    db::get_object_counts(
         &session.pool,
         session.stored.database_type,
         &database,
@@ -420,13 +502,21 @@ pub async fn execute_sql(
     request: SqlRequest,
 ) -> AppResult<SqlResult> {
     let session = sessions.lock().await.get(&request.connection_id)?.clone();
-    let result = db::execute_sql(
+    let cancellation = request.query_id.as_ref().map(|_| tokio_util::sync::CancellationToken::new());
+    if let (Some(query_id), Some(token)) = (request.query_id.as_ref(), cancellation.as_ref()) {
+        sessions.lock().await.register_query(query_id.clone(), token.clone());
+    }
+    let result = db::execute_sql_cancellable(
         &session.pool,
         session.stored.database_type,
         &request,
         session.stored.readonly,
+        cancellation,
     )
     .await;
+    if let Some(query_id) = request.query_id.as_deref() {
+        sessions.lock().await.remove_query(query_id);
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let entry = SqlHistoryEntry {
         id: uuid::Uuid::new_v4().to_string(),
@@ -445,6 +535,14 @@ pub async fn execute_sql(
     };
     let _ = storage.add_sql_history(&entry);
     result
+}
+
+#[tauri::command]
+pub async fn cancel_query(
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
+    query_id: String,
+) -> AppResult<bool> {
+    Ok(sessions.lock().await.cancel_query(&query_id))
 }
 
 #[tauri::command]

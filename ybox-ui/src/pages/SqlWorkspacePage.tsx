@@ -9,6 +9,10 @@ export interface SqlWorkspacePageProps {
   tables?: TableMetadata[];
   initialSql?: string;
   queryTimeout?: number;
+  connectionName?: string;
+  connectionType?: "mysql" | "postgres" | "sqlite";
+  onDatabaseChange?: (database: string) => void;
+  onNewQuery?: () => void;
 }
 
 export function SqlWorkspacePage(props: SqlWorkspacePageProps) {

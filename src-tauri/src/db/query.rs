@@ -178,6 +178,16 @@ pub async fn execute_sql(
     request: &SqlRequest,
     readonly: bool,
 ) -> AppResult<SqlResult> {
+    execute_sql_cancellable(pool, database_type, request, readonly, None).await
+}
+
+pub async fn execute_sql_cancellable(
+    pool: &sqlx::AnyPool,
+    database_type: DatabaseType,
+    request: &SqlRequest,
+    readonly: bool,
+    cancellation: Option<tokio_util::sync::CancellationToken>,
+) -> AppResult<SqlResult> {
     let statements = parse_statements(&request.sql, database_type)?;
     if readonly
         && statements
@@ -199,18 +209,37 @@ pub async fn execute_sql(
         } else {
             statement.kind.clone()
         };
-        let result = tokio::time::timeout(std::time::Duration::from_secs(request.timeout_secs.clamp(1, 3600)), execute_statement(pool, database_type, statement, request)).await
-            .map_err(|_| AppError::validation("Query timed out. The server connection was released; check for side effects before retrying."))??;
+        let execution = execute_statement(pool, database_type, statement, request);
+        let result = tokio::select! {
+            biased;
+            _ = async {
+                match cancellation.as_ref() {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => Err(AppError::validation(
+                "Query cancelled. The server may still be executing the statement; check for side effects before retrying.",
+            )),
+            result = tokio::time::timeout(
+                std::time::Duration::from_secs(request.timeout_secs.clamp(1, 3600)),
+                execution,
+            ) => Ok(result
+                .map_err(|_| AppError::validation(
+                    "Query timed out. The server may still be executing the statement; check for side effects before retrying.",
+                ))??),
+        };
         results.push((kind, result));
     }
     if results.len() == 1 {
         let (_, result) = results.remove(0);
+        let result = result?;
         return Ok(result);
     }
     let mut rows = Vec::new();
     let mut messages = Vec::new();
     let mut affected = 0u64;
     for (kind, result) in results {
+        let result = result?;
         affected += result.affected_rows.unwrap_or(0);
         rows.extend(result.rows);
         messages.push(format!(

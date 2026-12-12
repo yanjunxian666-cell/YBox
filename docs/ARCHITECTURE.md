@@ -45,6 +45,8 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.85；前端使用 Vite 7
 
 浏览器预览环境没有 Tauri IPC。`isTauri()` 为 false 时，服务层会返回明确错误，而不是生成模拟数据库结果。
 
+连接向导的已支持类型、计划类型和服务器入口由前端目录集中声明。类型网格只允许 MySQL、PostgreSQL 和 SQLite 进入表单；URI 只解析这三种受支持协议。数据库/模式仍由 Rust 枚举并验证。
+
 ## 3. 后端模块
 
 ### 3.1 启动与状态
@@ -56,28 +58,30 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.85；前端使用 Vite 7
 3. 将 `Storage` 放入 Tauri 托管状态。
 4. 创建由 Tokio Mutex 保护的 `SessionManager`。
 
-数据库连接池只保存在进程内存中，不跨启动恢复。应用重启后会读取工作区快照，尝试用上次的活动连接 ID 重新建立连接，再恢复标签页及其各自的连接、数据库和模式。连接配置和本地工作区仍然保留；重连失败时界面会提示手动连接。
+数据库连接池只保存在进程内存中，不跨启动恢复。应用重启后会读取工作区快照，尝试用上次的活动连接 ID 重新建立连接，再切换到快照记录的活动数据库并恢复标签页。连接配置和本地工作区仍然保留；重连失败时界面会提示手动连接。
 
 ### 3.2 命令层
 
 `commands.rs` 是前端唯一直接调用的后端入口，覆盖：
 
-- 连接：保存、删除、测试、连接、断开、会话列表。
-- 元数据：数据库、模式、表、字段、索引、外键、DDL、概览、ER 模型。
+- 连接：保存、删除、测试、连接、断开、会话列表、活动数据库切换、查询取消。
+- 元数据：数据库、模式、表、字段、索引、外键、DDL、概览、对象计数、ER 模型。
 - 结构修改：创建数据表、新增字段、创建索引、删除对象。
 - 数据：分页读取、新增、更新、删除、CSV/JSON 导出。
 - SQL：执行、历史、收藏和删除历史。
 - 工作区：最近访问、ER 布局、设置、标签页快照。
 
-命令层负责把前端参数转换为内部请求，并执行连接存在性、只读模式和标识符等基础校验。
+命令层负责把前端参数转换为内部请求，并执行连接存在性、只读模式和标识符等基础校验。SQLite 要求文件路径；MySQL/PostgreSQL 要求主机和用户名，但默认库可留空，以便连接服务器后枚举数据库。
 
 ### 3.3 数据库层
 
 `db/mod.rs` 通过 `DatabaseType` 和 SQLx `AnyPool` 屏蔽三种数据库的连接差异：
 
-- SQLite 使用绝对文件路径，可启用只读模式和 busy timeout。
-- MySQL 使用 SQLx MySQL 连接选项。
-- PostgreSQL 使用 SQLx PostgreSQL 连接选项，并按配置选择 SSL 模式。
+- SQLite 使用百分号编码后的绝对文件路径，避免 Windows 盘符导致 SQLx URL 往返 panic；可启用只读模式和 busy timeout。
+- MySQL 可指定或不指定默认库，使用 SQLx MySQL 连接选项。
+- PostgreSQL 可指定或不指定默认库，使用 SQLx PostgreSQL 连接选项，并按配置选择 SSL 模式。
+
+`SessionManager` 按连接 ID 维护 `ActiveSession`，其中分别保存原始连接配置和当前 `active_database`。`select_database` 用新的目标库建立连接池，成功后原子替换旧池；失败时不改变活动数据库。因此切换数据库不是执行 `USE` 或 `SET search_path`，而是重建连接池。默认库和当前活动库的差异只在会话中保留，不覆盖用户保存的连接配置。
 
 `mysql.rs` 和 `postgres.rs` 提供各驱动的表列表和元数据读取。数据查询、写入、DDL 和导出的大部分逻辑位于 `db/mod.rs`、`db/ddl.rs` 和 `db/export.rs`。
 
@@ -92,7 +96,9 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.85；前端使用 Vite 7
 | Dangerous | DROP、TRUNCATE、CREATE DATABASE | 拒绝且需风险确认 |
 | Unknown | 解析器无法识别的语句 | 只读连接拒绝 |
 
-限制包括 SQL 最大 2 MB、单次最多 200 条语句、超时 1–3,600 秒。界面会先按自己的规则拆分多语句，再逐条调用后端，因此**多语句执行不是一个原子事务**。超时只限制客户端等待，不能取消或保证终止服务器端正在执行的语句；调用返回后仍可能发生副作用。
+限制包括 SQL 最大 2 MB、单次最多 200 条语句、超时 1–3,600 秒。界面会先按自己的规则拆分多语句，再逐条调用后端，因此**多语句执行不是一个原子事务**。
+
+每次执行请求带有 `query_id`。后端在 `SessionManager` 中注册对应的 `CancellationToken`，`cancel_query` 触发 token；数据库调用通过 `tokio::select!` 等待取消信号或超时。触发后停止客户端等待，界面也不再发送后续语句。这个机制**不能终止或回滚数据库端已开始的语句**，调用返回后仍可能发生副作用。
 
 ### 3.5 本地状态库
 
@@ -122,13 +128,28 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 - 活动连接、数据库和模式的全局状态。
 - 打开概览、结构、数据、ER、SQL 和设置标签页。
 - 标签页恢复与持久化。
-- 侧栏、顶栏、检查器和状态栏组合。
+- 活动栏、连接/数据库侧栏、标签工作区、按需检查器和状态栏组合。
 
 `stores/workspace.ts` 使用 Zustand persist。`ybox-workspace` 键保存主题、分页/超时偏好和默认只读选项；完整标签页快照另外写入 Rust `workspace` 存储。快照中的每个标签页都带有 `connection_id`、`database` 和可选的 `schema`，恢复时沿用各标签页自己的目标上下文，旧快照缺少这些字段时才回退到全局值。
 
 数据库偏好通过 Zustand 接入数据浏览和 SQL 工作区：数据浏览器以偏好值初始化每页条数，SQL 执行以偏好值设置超时。设置页还可将偏好写入本地 `ybox.db`。
 
-### 4.2 数据契约
+左侧 `DatabaseTree` 在未选择活动数据库时枚举可访问库，优先使用保存的默认库，其次选择非系统库，再回退到首个可访问库。数据库切换调用 `select_database`，成功后更新全局数据库并失效对象树、概览、ER 和 SQL 补全缓存。标签页保留各自的目标上下文；活动数据库则是连接级状态，未限定库名的 SQL 使用连接池当前活动库。展开数据库时调用 `get_object_counts` 获取表、视图、存储过程、函数、触发器和事件计数；各驱动用 `Option` 表示不支持或读取失败，前端显示 `—`。查询计数来自本地 SQL 历史中该连接和数据库的记录数。
+
+### 4.2 连接向导
+
+`components/connections/` 将连接创建拆成独立模块：
+
+- `connection-catalog.ts`：连接类型目录、默认端口/用户名和可用性标记。MySQL、PostgreSQL、SQLite 可用；SQL Server、Oracle、MariaDB、MongoDB、Redis 和服务器工具均为计划类型。
+- `ConnectionTypePicker.tsx`：可搜索类型网格和编辑时的受支持类型切换。
+- `connection-uri.ts`：解析 MySQL、PostgreSQL/PostgreSQL SQL 和 SQLite URI；不支持的协议或错误地址返回明确错误。
+- `ConnectionDialog.tsx`：两步表单、常规/SSH 标签、密码显隐、高级选项、测试与保存。
+
+SSH 标签只保存本地 React 状态。启用隧道后，测试和保存按钮被禁用，也没有对应后端命令或持久化字段。该页面是未实现能力的明确预览，不参与数据库连接路径。
+
+连接保存后，前端调用 `connect_connection` 并刷新连接、会话和数据库列表。密码由现有凭据管理器处理，URI 原文不单独保存。
+
+### 4.3 数据契约
 
 `types/domain.ts` 定义前端请求和响应类型。Tauri 默认将 Rust snake_case 字段序列化为前端的 camelCase，例如 `connection_id` 对应 `connectionId`。修改命令参数时，需要同时检查：
 
@@ -136,11 +157,11 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 2. 前端 `domain.ts`。
 3. `services/tauri.ts` 的参数映射。
 
-### 4.3 查询与缓存
+### 4.4 查询与缓存
 
 TanStack Query 负责元数据、表数据、连接和历史的异步状态。查询键通常包含 `connectionId`、`database`、`schema`、`table` 和分页/筛选参数，避免切换数据库后误用旧缓存。写操作完成后通过失效相关查询键刷新数据。
 
-### 4.4 ER 图
+### 4.5 ER 图
 
 ER 模块位于 `components/er-diagram/`：
 
@@ -151,15 +172,19 @@ ER 模块位于 `components/er-diagram/`：
 
 关系来自 `TableMetadata.foreign_keys`。节点 ID 优先使用 `schema.table`，避免同名表冲突。保存的布局记录坐标和视口，不保存业务数据。
 
-### 4.5 创建数据表
+### 4.6 创建数据表
 
 `components/database/CreateTableDialog.tsx` 提供基础建表流程：定义表名和字段、选择类型、长度、可空性、主键、自增、默认值和注释，然后生成 SQL 预览并调用 `create_table`。后端按数据库类型生成真实 `CREATE TABLE`，并再次检查只读权限和标识符。
 
 当前对话框只处理基础列定义，不提供外键、索引或复合主键编辑。前端预览用于人工核对，最终执行以 Rust 后端生成的语句为准。
 
-### 4.6 SQL 工作区
+### 4.7 SQL 工作区
 
-SQL 标签文本按 `connectionId.database.schema` 保存在 WebView `localStorage` 的 `ybox.sql-tabs.*` 键下。执行历史保存在 Rust 本地库。Monaco 补全使用当前表元数据；格式化使用前端轻量规则，不保证覆盖所有数据库方言。
+`components/sql-workspace/` 采用上下分栏布局：上方 Monaco 编辑器，下方结果区，中间分隔条支持拖动调整高度。顶部工具栏包含数据库选择器、执行、停止、新建查询、执行计划、格式化、查询记录、刷新和清空。
+
+快捷键为 `F5` 或 `Ctrl/Cmd+Enter`；编辑器有选区时优先执行选中内容。执行计划每次只接受一条只读语句，通过添加 `EXPLAIN` 生成原始结果，不做图形化计划渲染。停止通过 `cancel_query` 发送客户端取消信号，语义见 3.4。
+
+每个工作区标签保存一条 SQL 草稿，按 `connectionId.database.schema` 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下；新建查询由应用外壳打开新标签。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据；格式化使用前端轻量规则，不保证覆盖所有数据库方言。
 
 ## 5. 数据与安全边界
 
@@ -202,13 +227,15 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 npm run build
 ```
 
-当前后端已有 SQL 解析、只读分类和凭据键等单元测试；前端尚无独立测试运行器。MySQL/PostgreSQL 的真实服务器集成测试是下一阶段最重要的质量工作。
+当前后端已有 SQL 解析、只读分类、凭据键和 SQLite 真实集成测试；前端尚无独立测试运行器。MySQL 8.0.45 已完成只读冒烟测试；更完整的 MySQL 写入矩阵和 PostgreSQL 真实服务器集成测试仍是下一阶段的重要质量工作。
 
 ## 8. 已知架构限制
 
 - `AnyPool` 屏蔽了连接差异，但各数据库的元数据、类型解码和 SQL 方言仍存在分支，不能假设完全同质。
-- 多语句执行缺少整体事务，超时后也不能保证服务器端语句已经停止或没有产生副作用。
+- 多语句执行缺少整体事务；取消和超时只停止客户端等待，不能保证服务器端语句已经停止或没有产生副作用。
+- 活动数据库是连接级状态。同一连接的多个数据库标签页共享连接池，未限定库名的 SQL 可能使用当前活动库而非标签页历史数据库。
+- 计划中的数据库类型、SSH 隧道和自然语言 SQL 没有可用实现，不应仅凭界面入口判断能力已交付。
 - 大型表导出和 SQL 结果均在内存中处理，需通过上限和筛选控制规模。
 - SQLite 元数据不提供列注释，DDL 中的 SQL 注释可能显示在 DDL 文本中，但不会解析成列注释。
 - 浏览器预览无法访问 Tauri 命令，不能作为数据库功能测试环境。
-- MySQL/PostgreSQL 尚未完成真实服务器兼容性回归，生产使用前应单独验证版本、SSL、权限和写入行为。
+- MySQL 已完成连接、元数据和只读查询冒烟测试，但尚未覆盖写入与完整版本/SSL 矩阵；PostgreSQL 尚未完成真实服务器兼容性回归。生产使用前应单独验证版本、SSL、权限和写入行为。

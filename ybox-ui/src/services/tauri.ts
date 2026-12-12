@@ -7,6 +7,7 @@ import type {
   CreateIndexRequest,
   CreateTableRequest,
   DatabaseInfo,
+  DatabaseObjectCounts,
   DatabaseOverview,
   DeleteRowsRequest,
   DropObjectRequest,
@@ -50,6 +51,8 @@ export const api = {
   listSessions: () => command<SessionInfo[]>("list_sessions"),
   listDatabases: (connectionId: string) =>
     command<DatabaseInfo[]>("list_databases", { connectionId }),
+  selectDatabase: (connectionId: string, database: string) =>
+    command<SessionInfo>("select_database", { connectionId, database }),
   listSchemas: (connectionId: string) => command<SchemaInfo[]>("list_schemas", { connectionId }),
   listTables: (connectionId: string, database: string, schema?: string) =>
     command<TableSummary[]>("list_tables", { connectionId, database, schema: schema ?? null }),
@@ -77,11 +80,18 @@ export const api = {
       database,
       schema: schema ?? null,
     }),
+  getObjectCounts: (connectionId: string, database: string, schema?: string) =>
+    command<DatabaseObjectCounts>("get_object_counts", {
+      connectionId,
+      database,
+      schema: schema ?? null,
+    }),
   getTableData: (request: TableDataRequest) => command<TableDataResult>("get_table_data", { request }),
   insertRow: (request: RowMutationRequest) => command<number>("insert_row", { request }),
   updateRow: (request: UpdateRowRequest) => command<number>("update_row", { request }),
   deleteRows: (request: DeleteRowsRequest) => command<number>("delete_rows", { request }),
   executeSql: (request: SqlRequest) => command<SqlResult>("execute_sql", { request }),
+  cancelQuery: (queryId: string) => command<boolean>("cancel_query", { queryId }),
   createTable: (request: CreateTableRequest) => command<void>("create_table", { request }),
   addColumn: (request: AddColumnRequest) => command<void>("add_column", { request }),
   createIndex: (request: CreateIndexRequest) => command<void>("create_index", { request }),

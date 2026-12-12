@@ -5,7 +5,7 @@ mod postgres;
 mod query;
 mod sqlite;
 
-pub use query::{execute_sql, parse_statements, StatementKind};
+pub use query::{execute_sql, execute_sql_cancellable, parse_statements, StatementKind};
 
 use crate::error::{AppError, AppResult};
 use crate::models::*;
@@ -16,17 +16,20 @@ pub type AnyPool = sqlx::AnyPool;
 use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct ActiveSession {
     pub pool: AnyPool,
     pub stored: StoredConnection,
+    pub active_database: String,
     pub connected_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Default)]
 pub struct SessionManager {
     pub(crate) sessions: HashMap<String, ActiveSession>,
+    queries: std::sync::Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl SessionManager {
@@ -49,7 +52,8 @@ impl SessionManager {
             .values()
             .map(|session| SessionInfo {
                 connection_id: session.stored.id.clone(),
-                database: session.stored.database.clone(),
+                database: session.active_database.clone(),
+                active_database: session.active_database.clone(),
                 database_type: session.stored.database_type,
                 connected_at: session.connected_at,
             })
@@ -68,6 +72,26 @@ impl SessionManager {
             }
         }
     }
+
+    pub fn register_query(&self, query_id: String, token: CancellationToken) {
+        self.queries.lock().unwrap().insert(query_id, token);
+    }
+
+    pub fn remove_query(&self, query_id: &str) {
+        self.queries.lock().unwrap().remove(query_id);
+    }
+
+    pub fn cancel_query(&self, query_id: &str) -> bool {
+        self.queries
+            .lock()
+            .unwrap()
+            .get(query_id)
+            .map(|token| {
+                token.cancel();
+                true
+            })
+            .unwrap_or(false)
+    }
 }
 
 pub async fn build_pool(
@@ -85,11 +109,22 @@ pub async fn build_pool(
             let host = stored.host.as_deref().unwrap_or("127.0.0.1");
             let user = stored.username.as_deref().unwrap_or("root");
             let port = stored.port.unwrap_or(3306);
-            let database = encode_component(&stored.database);
             let username = encode_component(user);
             let secret = password.unwrap_or("");
-            let ssl_mode = stored.ssl_mode.as_deref().unwrap_or("preferred");
-            let url = format!("mysql://{username}:{}@{host}:{port}/{database}?ssl-mode={ssl_mode}&connect-timeout={timeout}s", encode_component(secret));
+            let ssl_mode = match stored.ssl_mode.as_deref().unwrap_or("preferred") {
+                "prefer" => "preferred",
+                "disable" => "disabled",
+                "require" => "required",
+                "verify-ca" => "verify_ca",
+                "verify-full" => "verify_identity",
+                other => other,
+            };
+            let database_path = if stored.database.trim().is_empty() {
+                String::new()
+            } else {
+                format!("/{}", encode_component(&stored.database))
+            };
+            let url = format!("mysql://{username}:{}@{host}:{port}{database_path}?ssl-mode={ssl_mode}&connect-timeout={timeout}s", encode_component(secret));
             AnyConnectOptions::from_str(&url)?
         }
         DatabaseType::Postgres => {
@@ -97,13 +132,15 @@ pub async fn build_pool(
                 .host(stored.host.as_deref().unwrap_or("127.0.0.1"))
                 .port(stored.port.unwrap_or(5432))
                 .username(stored.username.as_deref().unwrap_or("postgres"))
-                .database(&stored.database)
                 .application_name("YBox");
+            if !stored.database.trim().is_empty() {
+                options = options.database(&stored.database);
+            }
             if let Some(password) = password {
                 options = options.password(password);
             }
             options = match stored.ssl_mode.as_deref().unwrap_or("preferred") {
-                "disabled" => options.ssl_mode(sqlx::postgres::PgSslMode::Disable),
+                "disable" | "disabled" => options.ssl_mode(sqlx::postgres::PgSslMode::Disable),
                 "require" | "required" => options.ssl_mode(sqlx::postgres::PgSslMode::Require),
                 "verify-ca" => options.ssl_mode(sqlx::postgres::PgSslMode::VerifyCa),
                 "verify-full" => options.ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
@@ -121,7 +158,16 @@ pub async fn build_pool(
 }
 
 fn encode_component(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 /// `AnyPool` keeps the connection as a URL, so a SQLite file path has to
@@ -174,18 +220,25 @@ pub async fn database_version(pool: &AnyPool, database_type: DatabaseType) -> Ap
 pub async fn list_databases(
     pool: &AnyPool,
     database_type: DatabaseType,
+    sqlite_file: &str,
 ) -> AppResult<Vec<DatabaseInfo>> {
     let sql = match database_type {
         DatabaseType::Mysql => "SELECT SCHEMA_NAME AS name, NULL AS size_bytes FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME",
         DatabaseType::Postgres => "SELECT datname AS name, pg_database_size(datname) AS size_bytes FROM pg_database WHERE datistemplate = false ORDER BY datname",
-        DatabaseType::Sqlite => "SELECT file AS name, 0 AS size_bytes FROM pragma_database_list",
+        DatabaseType::Sqlite => "SELECT 'main' AS name, 0 AS size_bytes",
     };
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     rows.iter()
         .map(|row| {
             Ok(DatabaseInfo {
                 name: row.try_get("name")?,
-                size_bytes: row.try_get::<Option<i64>, _>("size_bytes").ok().flatten(),
+                size_bytes: row.try_get::<Option<i64>, _>("size_bytes").ok().flatten().or_else(|| {
+                    if database_type == DatabaseType::Sqlite {
+                        std::fs::metadata(sqlite_file).ok().map(|value| value.len() as i64)
+                    } else {
+                        None
+                    }
+                }),
             })
         })
         .collect()
@@ -194,6 +247,7 @@ pub async fn list_databases(
 pub async fn list_schemas(
     pool: &AnyPool,
     database_type: DatabaseType,
+    active_database: &str,
 ) -> AppResult<Vec<SchemaInfo>> {
     match database_type {
         DatabaseType::Postgres => {
@@ -208,7 +262,7 @@ pub async fn list_schemas(
                 .collect()
         }
         DatabaseType::Mysql => {
-            let rows = sqlx::query("SELECT SCHEMA_NAME AS name, NULL AS owner FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME").fetch_all(pool).await?;
+            let rows = sqlx::query("SELECT SCHEMA_NAME AS name, NULL AS owner FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=? ORDER BY SCHEMA_NAME").bind(active_database).fetch_all(pool).await?;
             rows.iter()
                 .map(|row| {
                     Ok(SchemaInfo {
@@ -252,6 +306,20 @@ pub async fn get_table_metadata(
     }
 }
 
+pub async fn get_object_counts(
+    pool: &AnyPool,
+    database_type: DatabaseType,
+    database: &str,
+    schema: Option<&str>,
+) -> AppResult<DatabaseObjectCounts> {
+    let tables = list_tables(pool, database_type, database, schema).await?;
+    Ok(match database_type {
+        DatabaseType::Mysql => mysql::get_object_counts(pool, database, &tables).await?,
+        DatabaseType::Postgres => postgres::get_object_counts(pool, schema, &tables).await?,
+        DatabaseType::Sqlite => sqlite::get_object_counts(pool, &tables).await?,
+    })
+}
+
 pub async fn get_er_model(
     pool: &AnyPool,
     database_type: DatabaseType,
@@ -262,10 +330,15 @@ pub async fn get_er_model(
     let mut metadata = Vec::new();
     for table in tables {
         if matches!(table.kind.as_str(), "BASE TABLE" | "TABLE") {
-            match get_table_metadata(pool, database_type, database, schema, &table.name).await {
-                Ok(table) => metadata.push(table),
-                Err(_) => continue,
-            }
+            let table = get_table_metadata(pool, database_type, database, schema, &table.name)
+                .await
+                .map_err(|error| {
+                    AppError::validation(format!(
+                        "Could not read metadata for table '{}': {error}",
+                        table.name
+                    ))
+                })?;
+            metadata.push(table);
         }
     }
     Ok(ErModel {
@@ -297,7 +370,7 @@ pub async fn get_overview(
     }
     let (size_bytes, active_connections, charset) = match database_type {
         DatabaseType::Mysql => {
-            let row = sqlx::query("SELECT SUM(data_length + index_length) AS size_bytes, (SELECT COUNT(*) FROM information_schema.PROCESSLIST) AS active_connections, DEFAULT_CHARACTER_SET_NAME AS charset FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?1").bind(database).fetch_one(pool).await.ok();
+            let row = sqlx::query("SELECT SUM(data_length + index_length) AS size_bytes, (SELECT COUNT(*) FROM information_schema.PROCESSLIST) AS active_connections, DEFAULT_CHARACTER_SET_NAME AS charset FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?").bind(database).fetch_one(pool).await.ok();
             (
                 row.as_ref()
                     .and_then(|row| row.try_get::<Option<i64>, _>("size_bytes").ok().flatten()),
@@ -1055,5 +1128,24 @@ mod tests {
         let readonly = sqlite_connection_url(&path, true).unwrap();
         assert!(readonly.contains("mode=ro"));
         assert!(sqlite_connection_url("missing-file.db", false).is_err());
+    }
+
+    #[test]
+    fn query_cancellation_tokens_are_scoped() {
+        let sessions = SessionManager::default();
+        let token = CancellationToken::new();
+        sessions.register_query("query-one".into(), token.clone());
+        assert!(sessions.cancel_query("query-one"));
+        assert!(token.is_cancelled());
+        assert!(!sessions.cancel_query("missing"));
+        sessions.remove_query("query-one");
+        assert!(!sessions.cancel_query("query-one"));
+    }
+
+    #[test]
+    fn url_components_preserve_reserved_characters() {
+        assert_eq!(encode_component("user+tag@example.com"), "user%2Btag%40example.com");
+        assert_eq!(encode_component("p@ss:/?#% word"), "p%40ss%3A%2F%3F%23%25%20word");
+        assert_eq!(encode_component("campus_media-test"), "campus_media-test");
     }
 }

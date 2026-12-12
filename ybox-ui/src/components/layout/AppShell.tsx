@@ -1,23 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DatabaseZap, PanelLeftOpen, Plus } from "lucide-react";
+import { Database, Play, Plus } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
 import { useWorkspace, type WorkspaceTab } from "../../stores/workspace";
 import type { SavedConnection, WorkspaceSnapshot } from "../../types/domain";
 import { useTheme } from "../../hooks/useTheme";
 import { toast } from "sonner";
-import { cn } from "../../lib/utils";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
 import { ErDiagram } from "../er-diagram";
 import { TableStructure } from "../database/TableStructure";
 import { CreateTableDialog } from "../database/CreateTableDialog";
 import { Button } from "../ui/Button";
+import { ActivityRail } from "./ActivityRail";
 import { Inspector } from "./Inspector";
 import { SearchDialog } from "./SearchDialog";
 import { Sidebar } from "./Sidebar";
 import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
-import { Topbar } from "./Topbar";
 import { OverviewPage } from "../../pages/OverviewPage";
 import { SettingsPage } from "../../pages/SettingsPage";
 import { SqlWorkspaceTab } from "./SqlWorkspaceTab";
@@ -109,7 +108,7 @@ export function AppShell() {
     const sqlId = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const id = useWorkspace.getState().openTab({
       kind: "sql",
-      title: initialSql ? "来自历史的查询" : `查询 ${tabs.filter((tab) => tab.kind === "sql").length + 1}`,
+      title: connection?.name ?? (initialSql ? "来自历史的查询" : `查询 ${tabs.filter((tab) => tab.kind === "sql").length + 1}`),
       database,
       schema,
       connectionId: activeConnectionId,
@@ -117,7 +116,30 @@ export function AppShell() {
       initialSql,
     });
     useWorkspace.getState().setActiveTab(id);
-  }, [activeConnectionId, database, schema, tabs]);
+    const workspace = useWorkspace.getState();
+    const placeholder = workspace.tabs.find((tab) => tab.id === "welcome" && !tab.connectionId);
+    if (placeholder && placeholder.id !== id) workspace.closeTab(placeholder.id);
+  }, [activeConnectionId, connection?.name, database, schema, tabs]);
+
+  const changeSqlDatabase = useCallback(async (targetDatabase: string) => {
+    if (!activeConnectionId || targetDatabase === database) return;
+    try {
+      await api.selectDatabase(activeConnectionId, targetDatabase);
+      state.setDatabase(targetDatabase, "");
+      const currentTab = useWorkspace.getState().tabs.find((tab) => tab.id === useWorkspace.getState().activeTabId);
+      if (currentTab?.kind === "sql") {
+        useWorkspace.getState().updateTab(currentTab.id, { database: targetDatabase, schema: "" });
+      }
+      await queryClient.invalidateQueries({ queryKey: ["tables", activeConnectionId] });
+      await queryClient.invalidateQueries({ queryKey: ["overview", activeConnectionId] });
+      await queryClient.invalidateQueries({ queryKey: ["er", activeConnectionId] });
+      await queryClient.invalidateQueries({ queryKey: ["sql-model", activeConnectionId] });
+      toast.success(`已切换数据库：${targetDatabase}`);
+    } catch (reason) {
+      toast.error("切换数据库失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      throw reason;
+    }
+  }, [activeConnectionId, database, queryClient, state]);
 
   const openOverview = useCallback(() => {
     if (!activeConnectionId || !database) return toast.info("请先连接数据库");
@@ -127,9 +149,9 @@ export function AppShell() {
 
   useEffect(() => {
     if (!activeConnectionId || !database || !activeTab || activeTab.kind === "settings") return;
-    if (!activeTab.connectionId || activeTab.connectionId === activeConnectionId) return;
-    openOverview();
-  }, [activeConnectionId, activeTab, database, openOverview]);
+    if (activeTab.connectionId === activeConnectionId) return;
+    openSql();
+  }, [activeConnectionId, activeTab, database, openSql]);
 
   const openSettings = useCallback(() => {
     const id = useWorkspace.getState().openTab({ kind: "settings", title: "设置" });
@@ -153,8 +175,13 @@ export function AppShell() {
       if (!workspace) return;
       if (workspace.active_connection_id) {
         try {
-          await api.connect(workspace.active_connection_id);
+          const session = await api.connect(workspace.active_connection_id);
+          if (workspace.database && workspace.database !== session.database) {
+            await api.selectDatabase(workspace.active_connection_id, workspace.database);
+          }
           await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+          await queryClient.invalidateQueries({ queryKey: ["databases", workspace.active_connection_id] });
+          await queryClient.invalidateQueries({ queryKey: ["schemas", workspace.active_connection_id] });
         } catch {
           toast.info("工作区已恢复，请重新连接数据库");
         }
@@ -210,7 +237,19 @@ export function AppShell() {
       case "er":
         return <ErDiagram connectionId={tab.connectionId} database={tab.database} schema={tab.schema} onOpenTable={(table) => openData(table.name, table.schema)} />;
       case "sql":
-        return <SqlWorkspaceTab key={tab.id} connectionId={tab.connectionId} database={tab.database} schema={tab.schema} initialSql={tab.initialSql} />;
+        return (
+          <SqlWorkspaceTab
+            key={tab.id}
+            connectionId={tab.connectionId}
+            database={tab.database}
+            schema={tab.schema}
+            initialSql={tab.initialSql}
+            connectionName={connections.find((item) => item.id === tab.connectionId)?.name}
+            connectionType={connections.find((item) => item.id === tab.connectionId)?.database_type}
+            onDatabaseChange={changeSqlDatabase}
+            onNewQuery={() => openSql()}
+          />
+        );
       case "settings":
         return <SettingsPage />;
       default:
@@ -220,8 +259,20 @@ export function AppShell() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
-      <Topbar connection={connection} onToggleSidebar={() => state.setSidebarOpen(!state.sidebarOpen)} onToggleInspector={() => state.setInspectorOpen(!state.inspectorOpen)} onSearch={() => setSearchOpen(true)} onNewSql={() => openSql()} />
       <div className="flex min-h-0 flex-1">
+        <ActivityRail
+          theme={state.theme}
+          sidebarOpen={state.sidebarOpen}
+          onToggleSidebar={() => state.setSidebarOpen(!state.sidebarOpen)}
+          onOverview={openOverview}
+          onSql={() => openSql()}
+          onEr={openEr}
+          onSettings={openSettings}
+          onSearch={() => setSearchOpen(true)}
+          onToggleTheme={() => state.setTheme(state.theme === "dark" ? "light" : "dark")}
+          onToggleInspector={() => state.setInspectorOpen(!state.inspectorOpen)}
+          activeSection={activeTab?.kind}
+        />
         <Sidebar
           connectionId={activeConnectionId}
           database={database}
@@ -234,12 +285,9 @@ export function AppShell() {
           onOpenData={openData}
           onOpenEr={openEr}
           onOpenSql={openSql}
-          onOpenSettings={openSettings}
-          onOpenSearch={() => setSearchOpen(true)}
         />
-        {!state.sidebarOpen && <Button variant="ghost" size="icon-sm" onClick={() => state.setSidebarOpen(true)} className="absolute left-2 top-14 z-20 border border-border bg-panel" title="展开侧栏"><PanelLeftOpen className="h-4 w-4" /></Button>}
         <main className="flex min-w-0 flex-1 flex-col">
-          <TabBar onNewTab={openOverview} />
+          {(activeConnectionId || activeTab?.kind !== "overview") && <TabBar onNewTab={openOverview} />}
           <div className="relative min-h-0 flex-1">
             {activeTab && (
               <div key={activeTab.id} className="h-full">
@@ -248,7 +296,7 @@ export function AppShell() {
             )}
           </div>
         </main>
-        <Inspector />
+        {state.inspectorOpen && (activeTab?.kind === "structure" || activeTab?.kind === "data") && <Inspector />}
       </div>
       <StatusBar />
       <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} defaultGroupName={connectionGroup} />
@@ -263,21 +311,34 @@ export function AppShell() {
 
 function Welcome({ onNewConnection, onOpenSettings }: { onNewConnection: () => void; onOpenSettings: () => void }) {
   return (
-    <div className="relative flex h-full items-center justify-center overflow-hidden bg-background p-8">
-      <div className="pointer-events-none absolute inset-0 opacity-[0.45]" style={{ backgroundImage: "radial-gradient(var(--grid-dot) 0.7px, transparent 0.7px)", backgroundSize: "20px 20px" }} />
-      <div className="relative max-w-[520px] text-center">
-        <div className="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-[#20252e] text-3xl font-bold text-white shadow-lg dark:bg-primary dark:text-primary-foreground">Y</div>
-        <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.25em] text-primary">Database Visualization & Management</div>
-        <h1 className="text-3xl font-semibold tracking-tight">让数据库结构清晰可见</h1>
-        <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">连接 MySQL、PostgreSQL 或 SQLite，在一个工作区中浏览结构、探索关系、管理数据并执行 SQL。</p>
-        <div className="mt-7 flex items-center justify-center gap-2">
-          <Button variant="default" size="md" onClick={onNewConnection}><Plus className="h-4 w-4" />新建数据库连接</Button>
-          <Button size="md" onClick={onOpenSettings}>打开设置</Button>
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-panel px-2 whitespace-nowrap">
+        <span className="flex h-8 min-w-36 items-center gap-2 rounded-md border border-border px-2.5 text-xs text-muted-foreground">
+          <Database className="h-3.5 w-3.5 text-warning" />选择数据库
+          <span className="ml-auto text-[9px]">▾</span>
+        </span>
+        <button disabled className="flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background opacity-60"><Play className="h-3.5 w-3.5 fill-current" />执行</button>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><span className="h-3 w-3 rounded-sm border border-current" />停止</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><Plus className="h-3.5 w-3.5" />新建查询</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><Play className="h-3.5 w-3.5" />执行计划</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">≡ 格式化</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">▤ 查询记录</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">↻ 刷新</span>
+        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">⌫ 清空</span>
+      </div>
+      <div className="flex min-h-0 flex-[.55] flex-col border-b border-border bg-panel p-3">
+        <div className="mb-1 text-[10px] text-muted-foreground">SQL / 自然语言</div>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border">
+          <p className="text-xs text-muted-foreground">点击左侧连接，开始编辑 SQL</p>
+          <div className="flex gap-2">
+            <Button variant="default" onClick={onNewConnection}><Plus className="h-4 w-4" />新建连接</Button>
+            <Button onClick={onOpenSettings}>设置</Button>
+          </div>
         </div>
-        <div className="mt-10 grid grid-cols-3 gap-3 text-left">
-          {[["结构浏览", "字段、索引、外键与 DDL"], ["ER 关系图", "自动布局、关系高亮与导出"], ["SQL 工作区", "语法高亮、历史与结果导出"]].map(([title, description]) => <div key={title} className="rounded-lg border border-border bg-panel/90 p-3"><DatabaseZap className="mb-2 h-4 w-4 text-primary" /><p className="text-xs font-semibold">{title}</p><p className="mt-1 text-[10px] leading-4 text-muted-foreground">{description}</p></div>)}
-        </div>
-        <p className={cn("mt-8 text-[11px] text-muted-foreground")}>Visualize Your Data. Simplify Your Work.</p>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col bg-panel-subtle p-3">
+        <div className="flex h-7 items-center justify-between text-xs"><span className="font-medium">结果</span><span className="text-[10px] text-muted-foreground opacity-60">导出</span></div>
+        <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed border-border text-[11px] text-muted-foreground">暂无查询结果</div>
       </div>
     </div>
   );

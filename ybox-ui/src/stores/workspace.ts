@@ -31,6 +31,7 @@ interface WorkspaceState {
   openTab: (tab: Omit<WorkspaceTab, "id"> & { id?: string }) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
+  updateTab: (id: string, patch: Partial<WorkspaceTab>) => void;
   setActiveTab: (id: string) => void;
   setConnection: (id: string | null, database?: string, schema?: string) => void;
   setDatabase: (database: string, schema?: string) => void;
@@ -58,7 +59,7 @@ export const useWorkspace = create<WorkspaceState>()(
       tabs: initialTabs,
       activeTabId: "welcome",
       sidebarOpen: true,
-      inspectorOpen: true,
+      inspectorOpen: false,
       theme: "light",
       pageSize: 100,
       queryTimeout: 30,
@@ -97,6 +98,10 @@ export const useWorkspace = create<WorkspaceState>()(
         set((state) => ({
           tabs: state.tabs.filter((tab) => tab.id === id),
           activeTabId: id,
+        })),
+      updateTab: (id, patch) =>
+        set((state) => ({
+          tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)),
         })),
       setActiveTab: (id) => set({ activeTabId: id }),
       setConnection: (id, database = "", schema = "") =>

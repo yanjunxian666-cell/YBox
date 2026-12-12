@@ -137,6 +137,16 @@ pub struct TableSummary {
     pub size_bytes: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DatabaseObjectCounts {
+    pub tables: i64,
+    pub views: i64,
+    pub procedures: Option<i64>,
+    pub functions: Option<i64>,
+    pub triggers: Option<i64>,
+    pub events: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct TableCapabilities {
     pub insert: bool,
@@ -266,6 +276,7 @@ pub struct SqlRequest {
     pub max_rows: usize,
     pub timeout_secs: u64,
     pub confirm_unsafe: Option<bool>,
+    pub query_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -379,6 +390,7 @@ pub struct ConnectionTestResult {
 pub struct SessionInfo {
     pub connection_id: String,
     pub database: String,
+    pub active_database: String,
     pub database_type: DatabaseType,
     pub connected_at: DateTime<Utc>,
 }

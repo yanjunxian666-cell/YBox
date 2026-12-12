@@ -30,7 +30,7 @@ pub async fn get_table_metadata(
 ) -> AppResult<TableMetadata> {
     validate_table(table)?;
     let column_rows = sqlx::query("SELECT cid,name,type,\"notnull\" AS not_null,dflt_value,pk FROM pragma_table_info(?) ORDER BY cid").bind(table).fetch_all(pool).await?;
-    let table_sql = sqlx::query_scalar::<_, String>("SELECT sql FROM sqlite_master WHERE name=?1")
+    let table_sql = sqlx::query_scalar::<_, String>("SELECT sql FROM sqlite_master WHERE name=?")
         .bind(table)
         .fetch_optional(pool)
         .await?
@@ -109,7 +109,7 @@ pub async fn get_table_metadata(
         }
     }
     let ddl: Option<String> = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name=?1",
+        "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name=?",
     )
     .bind(table)
     .fetch_optional(pool)
@@ -139,6 +139,34 @@ pub async fn get_table_metadata(
             alter: true,
             truncate: false,
         },
+    })
+}
+
+pub async fn get_object_counts(
+    pool: &AnyPool,
+    tables: &[TableSummary],
+) -> AppResult<DatabaseObjectCounts> {
+    let table_count = tables
+        .iter()
+        .filter(|table| !table.kind.to_lowercase().contains("view"))
+        .count() as i64;
+    let view_count = tables
+        .iter()
+        .filter(|table| table.kind.to_lowercase().contains("view"))
+        .count() as i64;
+    let triggers = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'",
+    )
+    .fetch_one(pool)
+    .await
+    .ok();
+    Ok(DatabaseObjectCounts {
+        tables: table_count,
+        views: view_count,
+        procedures: None,
+        functions: None,
+        triggers,
+        events: None,
     })
 }
 
@@ -380,6 +408,7 @@ mod tests {
             max_rows: 10,
             timeout_secs: 5,
             confirm_unsafe: None,
+            query_id: None,
         };
         let result = query::execute_sql(&pool, DatabaseType::Sqlite, &read_request, true)
             .await
@@ -400,6 +429,7 @@ mod tests {
             DatabaseType::Sqlite,
             &SqlRequest {
                 confirm_unsafe: None,
+            query_id: None,
                 ..write_request
             },
             false
@@ -441,5 +471,35 @@ mod tests {
             alter: true,
             truncate: false,
         };
+    }
+
+    #[tokio::test]
+    async fn sqlite_object_counts_include_views_and_triggers() {
+        let pool = pool().await;
+        sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE VIEW active_users AS SELECT id, name FROM users")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER users_touch AFTER UPDATE ON users BEGIN SELECT 1; END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let tables = crate::db::list_tables(&pool, DatabaseType::Sqlite, "main", None)
+            .await
+            .unwrap();
+        let counts = get_object_counts(&pool, &tables).await.unwrap();
+        assert_eq!(counts.tables, 1);
+        assert_eq!(counts.views, 1);
+        assert_eq!(counts.triggers, Some(1));
+        assert_eq!(counts.procedures, None);
+        assert_eq!(counts.functions, None);
+        assert_eq!(counts.events, None);
     }
 }

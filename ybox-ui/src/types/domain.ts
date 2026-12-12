@@ -36,9 +36,9 @@ export interface SavedConnection {
 export interface ColumnInfo {
   name: string;
   data_type: string;
-  length?: number;
-  precision?: number;
-  scale?: number;
+  length?: number | null;
+  precision?: number | null;
+  scale?: number | null;
   nullable: boolean;
   primary_key: boolean;
   auto_increment: boolean;
@@ -105,6 +105,15 @@ export interface DatabaseInfo {
   size_bytes?: number;
 }
 
+export interface DatabaseObjectCounts {
+  tables: number;
+  views: number;
+  procedures?: number | null;
+  functions?: number | null;
+  triggers?: number | null;
+  events?: number | null;
+}
+
 export interface ErModel {
   database: string;
   schema?: string;
@@ -169,12 +178,13 @@ export interface SqlRequest {
   max_rows: number;
   timeout_secs: number;
   confirm_unsafe?: boolean;
+  query_id?: string;
 }
 
 export interface SqlResult {
   columns: string[];
   rows: Record<string, unknown>[];
-  affected_rows?: number;
+  affected_rows?: number | null;
   duration_ms: number;
   statement_type: string;
   truncated: boolean;
@@ -258,6 +268,7 @@ export interface ConnectionTestResult {
 export interface SessionInfo {
   connection_id: string;
   database: string;
+  active_database?: string;
   database_type: DatabaseType;
   connected_at: string;
 }

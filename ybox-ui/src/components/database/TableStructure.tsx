@@ -88,7 +88,14 @@ export function TableStructure({
   });
 
   if (metadata.isLoading) return <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"><Spinner />读取表结构…</div>;
-  if (metadata.isError || !metadata.data) return <EmptyState icon={Table2} title="无法读取表结构" description={metadata.error instanceof Error ? metadata.error.message : "请检查连接和权限。"} action={<Button onClick={() => metadata.refetch()}>重试</Button>} />;
+  if (metadata.isError || !metadata.data) {
+    const message = metadata.error instanceof Error
+      ? metadata.error.message
+      : metadata.error
+        ? String(metadata.error)
+        : "请检查连接和权限。";
+    return <EmptyState icon={Table2} title="无法读取表结构" description={message} action={<Button onClick={() => metadata.refetch()}>重试</Button>} />;
+  }
 
   const data = metadata.data;
   const foreignKeys = data.foreign_keys;
@@ -98,7 +105,7 @@ export function TableStructure({
       <div className="border-b border-border bg-panel px-5 pb-0 pt-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"><Database className="h-3 w-3" />{database}{schema ? ` / ${schema}` : ""}<ChevronRight className="h-3 w-3" /><span>{data.kind}</span></div>
+            <div className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"><Database className="h-3 w-3" />{database}{schema && schema !== database ? ` / ${schema}` : ""}<ChevronRight className="h-3 w-3" /><span>{data.kind}</span></div>
             <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight"><Table2 className="h-5 w-5 text-primary" />{data.name}</h1>
             {data.comment && <p className="mt-1 max-w-2xl text-xs text-muted-foreground">{data.comment}</p>}
           </div>
@@ -139,7 +146,7 @@ export function TableStructure({
                     <tr key={column.name} className="border-t border-border hover:bg-panel-subtle">
                       <td className="px-4 py-2.5 tabular-nums text-muted-foreground">{index + 1}</td>
                       <td className="px-3 py-2.5"><button onClick={() => copy(column.name, "字段名")} className="flex items-center gap-1.5 font-mono font-medium hover:text-primary" title="复制字段名">{column.primary_key && <KeyRound className="h-3 w-3 text-warning" />}{column.name}<Clipboard className="h-3 w-3 opacity-0 group-hover:opacity-50" /></button></td>
-                      <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{column.data_type}{column.length ? `(${column.length}${column.scale !== undefined ? `,${column.scale}` : ""})` : ""}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-[9px] text-primary">AUTO</span>}</td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{column.data_type}{column.length ? `(${column.length}${column.scale != null ? `,${column.scale}` : ""})` : ""}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-[9px] text-primary">AUTO</span>}</td>
                       <td className="px-3 py-2.5"><span className={column.nullable ? "text-muted-foreground" : "font-medium"}>{column.nullable ? "YES" : "NO"}</span></td>
                       <td className="px-3 py-2.5">{column.primary_key ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : foreignKeys.some((key) => key.columns.includes(column.name)) ? <Badge className="border-primary/20 bg-primary-soft text-primary">FK</Badge> : <span className="text-muted-foreground">—</span>}</td>
                       <td className="max-w-[140px] truncate px-3 py-2.5 font-mono text-[10px] text-muted-foreground" title={column.default_value}>{column.default_value ?? "NULL"}</td>

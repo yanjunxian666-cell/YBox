@@ -9,8 +9,8 @@ pub async fn list_tables(
     _database: &str,
     schema: Option<&str>,
 ) -> AppResult<Vec<TableSummary>> {
-    let schema_name = schema.unwrap_or("public");
-    let rows = sqlx::query("SELECT c.relname AS name,CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'VIEW' ELSE 'BASE TABLE' END AS kind,obj_description(c.oid,'pg_class') AS comment,c.reltuples::bigint AS estimated_rows,pg_total_relation_size(c.oid) AS size_bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=?1 AND c.relkind IN ('r','p','v','m') ORDER BY c.relname").bind(schema_name).fetch_all(pool).await?;
+    let schema_name = schema.filter(|value| !value.trim().is_empty()).unwrap_or("public");
+    let rows = sqlx::query("SELECT c.relname AS name,CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'VIEW' ELSE 'BASE TABLE' END AS kind,obj_description(c.oid,'pg_class') AS comment,c.reltuples::bigint AS estimated_rows,pg_total_relation_size(c.oid) AS size_bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relkind IN ('r','p','v','m') ORDER BY c.relname").bind(schema_name).fetch_all(pool).await?;
     rows.iter()
         .map(|row| {
             Ok(TableSummary {
@@ -31,8 +31,8 @@ pub async fn get_table_metadata(
     schema: Option<&str>,
     table: &str,
 ) -> AppResult<TableMetadata> {
-    let schema_name = schema.unwrap_or("public");
-    let column_rows = sqlx::query("SELECT a.attname AS name,format_type(a.atttypid,a.atttypmod) AS data_type,a.attnotnull AS not_null,pg_get_expr(d.adbin,d.adrelid) AS default_value,col_description(a.attrelid,a.attnum) AS comment,a.attidentity AS identity,a.attgenerated AS generated,COALESCE((SELECT true FROM pg_constraint con JOIN unnest(con.conkey) WITH ORDINALITY AS keys(attnum,ord) ON keys.attnum=a.attnum WHERE con.conrelid=a.attrelid AND con.contype='p' LIMIT 1),false) AS primary_key FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE n.nspname=?1 AND c.relname=?2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum").bind(schema_name).bind(table).fetch_all(pool).await?;
+    let schema_name = schema.filter(|value| !value.trim().is_empty()).unwrap_or("public");
+    let column_rows = sqlx::query("SELECT a.attname AS name,format_type(a.atttypid,a.atttypmod) AS data_type,a.attnotnull AS not_null,pg_get_expr(d.adbin,d.adrelid) AS default_value,col_description(a.attrelid,a.attnum) AS comment,a.attidentity AS identity,a.attgenerated AS generated,COALESCE((SELECT true FROM pg_constraint con JOIN unnest(con.conkey) WITH ORDINALITY AS keys(attnum,ord) ON keys.attnum=a.attnum WHERE con.conrelid=a.attrelid AND con.contype='p' LIMIT 1),false) AS primary_key FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum").bind(schema_name).bind(table).fetch_all(pool).await?;
     let columns = column_rows
         .iter()
         .map(|row| {
@@ -52,7 +52,7 @@ pub async fn get_table_metadata(
             })
         })
         .collect::<AppResult<Vec<_>>>()?;
-    let index_rows = sqlx::query("SELECT i.relname AS name,ix.indisunique AS is_unique,ix.indisprimary AS is_primary,am.amname AS index_type,pg_get_indexdef(ix.indexrelid) AS definition FROM pg_index ix JOIN pg_class t ON t.oid=ix.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_class i ON i.oid=ix.indexrelid JOIN pg_am am ON am.oid=i.relam WHERE n.nspname=?1 AND t.relname=?2 ORDER BY i.relname").bind(schema_name).bind(table).fetch_all(pool).await?;
+    let index_rows = sqlx::query("SELECT i.relname AS name,ix.indisunique AS is_unique,ix.indisprimary AS is_primary,am.amname AS index_type,pg_get_indexdef(ix.indexrelid) AS definition FROM pg_index ix JOIN pg_class t ON t.oid=ix.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_class i ON i.oid=ix.indexrelid JOIN pg_am am ON am.oid=i.relam WHERE n.nspname=? AND t.relname=? ORDER BY i.relname").bind(schema_name).bind(table).fetch_all(pool).await?;
     let mut indexes = Vec::new();
     for row in index_rows {
         let definition: String = row.try_get("definition")?;
@@ -73,7 +73,7 @@ pub async fn get_table_metadata(
             index_type: row.try_get("index_type")?,
         });
     }
-    let foreign_rows = sqlx::query("SELECT con.conname AS name,pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con JOIN pg_class t ON t.oid=con.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=?1 AND t.relname=?2 AND con.contype='f' ORDER BY con.conname").bind(schema_name).bind(table).fetch_all(pool).await?;
+    let foreign_rows = sqlx::query("SELECT con.conname AS name,pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con JOIN pg_class t ON t.oid=con.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=? AND t.relname=? AND con.contype='f' ORDER BY con.conname").bind(schema_name).bind(table).fetch_all(pool).await?;
     let mut foreign_keys = Vec::new();
     for row in foreign_rows {
         let definition: String = row.try_get("definition")?;
@@ -119,8 +119,8 @@ pub async fn get_table_metadata(
             }
         }
     }
-    let ddl_row = sqlx::query("SELECT CASE c.relkind WHEN 'v' THEN pg_get_viewdef(c.oid,true) ELSE NULL END AS definition,obj_description(c.oid,'pg_class') AS comment FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=?1 AND c.relname=?2").bind(schema_name).bind(table).fetch_optional(pool).await?;
-    let view: Option<String> = sqlx::query_scalar("SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=?1 AND c.relname=?2").bind(schema_name).bind(table).fetch_optional(pool).await?.flatten();
+    let ddl_row = sqlx::query("SELECT CASE c.relkind WHEN 'v' THEN pg_get_viewdef(c.oid,true) ELSE NULL END AS definition,obj_description(c.oid,'pg_class') AS comment FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname=?").bind(schema_name).bind(table).fetch_optional(pool).await?;
+    let view: Option<String> = sqlx::query_scalar("SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname=?").bind(schema_name).bind(table).fetch_optional(pool).await?.flatten();
     let ddl = Some(
         match ddl_row.as_ref().and_then(|row| {
             row.try_get::<Option<String>, _>("definition")
@@ -157,6 +157,48 @@ pub async fn get_table_metadata(
             alter: true,
             truncate: view.is_none(),
         },
+    })
+}
+
+pub async fn get_object_counts(
+    pool: &AnyPool,
+    schema: Option<&str>,
+    tables: &[TableSummary],
+) -> AppResult<DatabaseObjectCounts> {
+    let schema_name = schema.filter(|value| !value.trim().is_empty()).unwrap_or("public");
+    let table_count = tables
+        .iter()
+        .filter(|table| !table.kind.to_lowercase().contains("view"))
+        .count() as i64;
+    let view_count = tables
+        .iter()
+        .filter(|table| table.kind.to_lowercase().contains("view"))
+        .count() as i64;
+    let routine_counts = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE p.prokind='p') AS procedures, COUNT(*) FILTER (WHERE p.prokind IN ('f','w')) AS functions FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=?",
+    )
+    .bind(schema_name)
+    .fetch_one(pool)
+    .await
+    .ok();
+    let triggers = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND NOT t.tgisinternal",
+    )
+    .bind(schema_name)
+    .fetch_one(pool)
+    .await
+    .ok();
+    Ok(DatabaseObjectCounts {
+        tables: table_count,
+        views: view_count,
+        procedures: routine_counts
+            .as_ref()
+            .and_then(|row| row.try_get("procedures").ok()),
+        functions: routine_counts
+            .as_ref()
+            .and_then(|row| row.try_get("functions").ok()),
+        triggers,
+        events: None,
     })
 }
 
