@@ -317,6 +317,8 @@ export function SqlWorkspace({
               : null,
         );
         setHistoryRefresh((value) => value + 1);
+        void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
+        void queryClient.invalidateQueries({ queryKey: ["sqlHistory"] });
         toast.success(`${mode === "plan" ? "执行计划" : "SQL"} 执行完成 · ${formatDuration(totalDuration)}`);
       } catch (queryError) {
         if (token !== runToken.current) return;
@@ -324,6 +326,8 @@ export function SqlWorkspace({
         setError(message);
         toast.error("SQL 执行失败", { description: message });
         setHistoryRefresh((value) => value + 1);
+        void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
+        void queryClient.invalidateQueries({ queryKey: ["sqlHistory"] });
       } finally {
         if (token === runToken.current) {
           activeQueryId.current = null;
@@ -484,6 +488,7 @@ export function SqlWorkspace({
     try {
       await api.toggleSqlFavorite(entry.id, !entry.favorite);
       setHistoryRefresh((value) => value + 1);
+      void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
     } catch (historyError) {
       toast.error(historyError instanceof Error ? historyError.message : String(historyError));
     }
@@ -493,6 +498,8 @@ export function SqlWorkspace({
     try {
       await api.deleteSqlHistory(entry.id);
       setHistoryRefresh((value) => value + 1);
+      void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
+      void queryClient.invalidateQueries({ queryKey: ["sqlHistory"] });
     } catch (historyError) {
       toast.error(historyError instanceof Error ? historyError.message : String(historyError));
     }
