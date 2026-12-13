@@ -181,14 +181,27 @@ pub fn create_table_sql(
     if columns.is_empty() {
         return Err(AppError::validation("At least one column is required"));
     }
+    let composite_primary_key = columns.iter().filter(|column| column.primary_key).count() > 1;
     let definitions = columns
         .iter()
-        .map(|column| super::ddl::column_definition_sql("sqlite", column))
+        .map(|column| {
+            if composite_primary_key {
+                super::ddl::column_definition_sql_no_primary_key("sqlite", column)
+            } else {
+                super::ddl::column_definition_sql("sqlite", column)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    let primary_key = if composite_primary_key {
+        super::ddl::primary_key_clause(columns, DatabaseType::Sqlite)?
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "CREATE TABLE {} ({})",
+        "CREATE TABLE {} ({}{})",
         quote_ident(table, DatabaseType::Sqlite),
-        definitions.join(", ")
+        definitions.join(", "),
+        primary_key
     ))
 }
 
@@ -445,6 +458,8 @@ mod tests {
                 connection_id: "test".into(),
                 database: "main".into(),
                 schema: None,
+                charset: None,
+                collation: None,
                 table: "logs".into(),
                 columns: vec![ColumnDefinition {
                     name: "id".into(),

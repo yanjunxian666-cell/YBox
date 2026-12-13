@@ -1270,6 +1270,8 @@ pub async fn create_table(
             &request.database,
             &request.table,
             &request.columns,
+            request.charset.as_deref(),
+            request.collation.as_deref(),
             readonly,
         )?,
         DatabaseType::Postgres => ddl::postgres_create_table(

@@ -208,6 +208,8 @@ export interface CreateTableRequest {
   schema?: string;
   table: string;
   columns: ColumnDefinition[];
+  charset?: string;
+  collation?: string;
 }
 
 export interface AddColumnRequest {

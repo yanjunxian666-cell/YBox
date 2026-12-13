@@ -23,18 +23,52 @@ pub fn validate_identifier(identifier: &str) -> AppResult<()> {
 }
 
 pub fn column_definition_sql(database: &str, column: &ColumnDefinition) -> AppResult<String> {
+    column_definition_sql_with_primary_key(database, column, true)
+}
+
+pub fn column_definition_sql_no_primary_key(
+    database: &str,
+    column: &ColumnDefinition,
+) -> AppResult<String> {
+    column_definition_sql_with_primary_key(database, column, false)
+}
+
+fn accepts_length(data_type: &str) -> bool {
+    let upper = data_type.to_ascii_uppercase();
+    ["CHAR", "VARCHAR", "BINARY", "VARBINARY", "DECIMAL", "NUMERIC"]
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+}
+
+fn column_definition_sql_with_primary_key(
+    database: &str,
+    column: &ColumnDefinition,
+    inline_primary_key: bool,
+) -> AppResult<String> {
     validate_identifier(&column.name)?;
-    let data_type = safe_data_type(&column.data_type)?;
+    let mut data_type = safe_data_type(&column.data_type)?;
+    if let Some(length) = column.length.filter(|_| accepts_length(&data_type)) {
+        if !(1..=65_535).contains(&length) {
+            return Err(AppError::validation(
+                "Column length must be between 1 and 65535",
+            ));
+        }
+        if !data_type.contains('(') {
+            data_type = format!("{data_type}({length})");
+        }
+    }
     let database_type = if database == "mysql" {
         DatabaseType::Mysql
+    } else if database == "postgres" {
+        DatabaseType::Postgres
     } else {
         DatabaseType::Sqlite
     };
     let mut sql = format!("{} {}", quote_ident(&column.name, database_type), data_type);
-    if column.primary_key {
+    if column.primary_key && inline_primary_key {
         sql.push_str(" PRIMARY KEY");
     }
-    if column.auto_increment && database != "sqlite" {
+    if column.auto_increment && database_type != DatabaseType::Sqlite {
         sql.push_str(" AUTO_INCREMENT");
     }
     if !column.nullable && !column.primary_key {
@@ -53,12 +87,30 @@ pub fn column_definition_sql(database: &str, column: &ColumnDefinition) -> AppRe
         sql.push_str(" DEFAULT ");
         sql.push_str(&safe_default(default));
     }
-    if database != "sqlite" {
+    if database == "mysql" {
         if let Some(comment) = column.comment.as_deref().filter(|value| !value.is_empty()) {
             sql.push_str(&format!(" COMMENT {}", quote_literal(comment)));
         }
     }
     Ok(sql)
+}
+
+pub fn primary_key_clause(
+    columns: &[ColumnDefinition],
+    database_type: DatabaseType,
+) -> AppResult<String> {
+    let keys = columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .map(|column| {
+            validate_identifier(&column.name)?;
+            Ok(quote_ident(&column.name, database_type))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    if keys.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(", PRIMARY KEY ({})", keys.join(", ")))
 }
 
 pub fn safe_data_type(data_type: &str) -> AppResult<String> {
@@ -101,7 +153,21 @@ pub fn mysql_column_definition(column: &ColumnDefinition) -> AppResult<String> {
 }
 
 pub fn postgres_column_definition(column: &ColumnDefinition) -> AppResult<String> {
-    let mut definition = column_definition_sql("postgres", column)?;
+    Ok(postgres_identity_definition(
+        &column_definition_sql("postgres", column)?,
+        column,
+    ))
+}
+
+pub fn postgres_column_definition_no_primary_key(column: &ColumnDefinition) -> AppResult<String> {
+    Ok(postgres_identity_definition(
+        &column_definition_sql_no_primary_key("postgres", column)?,
+        column,
+    ))
+}
+
+fn postgres_identity_definition(definition: &str, column: &ColumnDefinition) -> String {
+    let mut definition = definition.to_string();
     if column.auto_increment {
         definition = definition.replace(" AUTO_INCREMENT", "");
         if column.data_type.to_uppercase().contains("INT")
@@ -118,13 +184,30 @@ pub fn postgres_column_definition(column: &ColumnDefinition) -> AppResult<String
             }
         }
     }
-    Ok(definition)
+    definition
+}
+
+pub fn safe_charset(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return Err(AppError::validation(
+            "Invalid character set or collation name",
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn mysql_create_table(
     database: &str,
     table: &str,
     columns: &[ColumnDefinition],
+    charset: Option<&str>,
+    collation: Option<&str>,
     readonly: bool,
 ) -> AppResult<String> {
     ensure_write_allowed(readonly, "create table")?;
@@ -132,17 +215,37 @@ pub fn mysql_create_table(
     if columns.is_empty() {
         return Err(AppError::validation("At least one column is required"));
     }
+    let composite_primary_key = columns.iter().filter(|column| column.primary_key).count() > 1;
     let definitions = columns
         .iter()
-        .map(mysql_column_definition)
+        .map(|column| {
+            if composite_primary_key {
+                column_definition_sql_no_primary_key("mysql", column)
+            } else {
+                mysql_column_definition(column)
+            }
+        })
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
-    Ok(format!(
-        "CREATE TABLE {}.{} ({})",
+    let primary_key = if composite_primary_key {
+        primary_key_clause(columns, DatabaseType::Mysql)?
+    } else {
+        String::new()
+    };
+    let mut sql = format!(
+        "CREATE TABLE {}.{} ({}{})",
         quote_ident(database, DatabaseType::Mysql),
         quote_ident(table, DatabaseType::Mysql),
-        definitions
-    ))
+        definitions,
+        primary_key
+    );
+    if let Some(charset) = charset.filter(|value| !value.trim().is_empty()) {
+        sql.push_str(&format!(" DEFAULT CHARACTER SET {}", safe_charset(charset)?));
+    }
+    if let Some(collation) = collation.filter(|value| !value.trim().is_empty()) {
+        sql.push_str(&format!(" COLLATE {}", safe_charset(collation)?));
+    }
+    Ok(sql)
 }
 
 pub fn postgres_create_table(
@@ -156,16 +259,29 @@ pub fn postgres_create_table(
     if columns.is_empty() {
         return Err(AppError::validation("At least one column is required"));
     }
+    let composite_primary_key = columns.iter().filter(|column| column.primary_key).count() > 1;
     let definitions = columns
         .iter()
-        .map(postgres_column_definition)
+        .map(|column| {
+            if composite_primary_key {
+                postgres_column_definition_no_primary_key(column)
+            } else {
+                postgres_column_definition(column)
+            }
+        })
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
+    let primary_key = if composite_primary_key {
+        primary_key_clause(columns, DatabaseType::Postgres)?
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "CREATE TABLE {}.{} ({})",
+        "CREATE TABLE {}.{} ({}{})",
         quote_ident(schema, DatabaseType::Postgres),
         quote_ident(table, DatabaseType::Postgres),
-        definitions
+        definitions,
+        primary_key
     ))
 }
 
@@ -292,5 +408,105 @@ mod tests {
         assert!(safe_data_type("VARCHAR(10); DROP TABLE users").is_err());
         assert!(validate_identifier("users; DROP TABLE x").is_ok());
         assert_eq!(quote_literal("O'Reilly"), "'O''Reilly'");
+    }
+
+    #[test]
+    fn appends_mysql_charset_and_collation() {
+        let columns = vec![ColumnDefinition {
+            name: "id".into(),
+            data_type: "INTEGER".into(),
+            length: None,
+            nullable: false,
+            primary_key: true,
+            auto_increment: true,
+            default_value: None,
+            comment: None,
+        }];
+        let sql = mysql_create_table(
+            "shop",
+            "orders",
+            &columns,
+            Some("utf8mb4"),
+            Some("utf8mb4_unicode_ci"),
+            false,
+        )
+        .unwrap();
+        assert!(sql.contains("DEFAULT CHARACTER SET utf8mb4"));
+        assert!(sql.contains("COLLATE utf8mb4_unicode_ci"));
+        assert!(safe_charset("utf8mb4; DROP TABLE x").is_err());
+    }
+
+    #[test]
+    fn renders_column_length_and_composite_primary_key() {
+        let columns = vec![
+            ColumnDefinition {
+                name: "tenant_id".into(),
+                data_type: "INT".into(),
+                length: None,
+                nullable: false,
+                primary_key: true,
+                auto_increment: false,
+                default_value: None,
+                comment: None,
+            },
+            ColumnDefinition {
+                name: "order_id".into(),
+                data_type: "BIGINT".into(),
+                length: None,
+                nullable: false,
+                primary_key: true,
+                auto_increment: true,
+                default_value: None,
+                comment: None,
+            },
+            ColumnDefinition {
+                name: "code".into(),
+                data_type: "VARCHAR".into(),
+                length: Some(64),
+                nullable: false,
+                primary_key: false,
+                auto_increment: false,
+                default_value: None,
+                comment: None,
+            },
+        ];
+        let sql = mysql_create_table("shop", "orders", &columns, None, None, false).unwrap();
+        assert!(sql.contains("`code` VARCHAR(64)"));
+        assert!(sql.contains("AUTO_INCREMENT"));
+        assert!(sql.contains("PRIMARY KEY (`tenant_id`, `order_id`)"));
+        assert!(!sql.contains("`tenant_id` INT PRIMARY KEY"));
+    }
+
+    #[test]
+    fn rejects_invalid_column_length() {
+        let column = ColumnDefinition {
+            name: "name".into(),
+            data_type: "VARCHAR".into(),
+            length: Some(0),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            default_value: None,
+            comment: None,
+        };
+        assert!(column_definition_sql("mysql", &column).is_err());
+    }
+
+    #[test]
+    fn omits_mysql_comments_for_other_dialects() {
+        let column = ColumnDefinition {
+            name: "name".into(),
+            data_type: "VARCHAR".into(),
+            length: Some(64),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            default_value: None,
+            comment: Some("display name".into()),
+        };
+        let postgres = postgres_column_definition(&column).unwrap();
+        assert!(postgres.contains("VARCHAR(64)"));
+        assert!(!postgres.contains("COMMENT"));
+        assert!(mysql_column_definition(&column).unwrap().contains("COMMENT 'display name'"));
     }
 }

@@ -271,6 +271,8 @@ mod tests {
             connection_id: stored.id.clone(),
             database: stored.database.clone(),
             schema: None,
+            charset: None,
+            collation: None,
             table: table.clone(),
             columns: [
                 ("id", "INT", false, true),

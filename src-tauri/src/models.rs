@@ -309,6 +309,8 @@ pub struct CreateTableRequest {
     pub schema: Option<String>,
     pub table: String,
     pub columns: Vec<ColumnDefinition>,
+    pub charset: Option<String>,
+    pub collation: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

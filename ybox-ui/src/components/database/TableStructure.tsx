@@ -262,7 +262,7 @@ export function TableStructure({
         )}
       </div>
 
-      <AddColumnDialog open={columnDialog} onOpenChange={setColumnDialog} table={table} onSubmit={async (column) => {
+      <AddColumnDialog open={columnDialog} onOpenChange={setColumnDialog} table={table} commentSupported={connection?.database_type === "mysql"} onSubmit={async (column) => {
         await api.addColumn({ connection_id: connectionId, database, schema: schema || undefined, table, column });
         toast.success("字段已添加"); setColumnDialog(false); await refresh();
       }} />
@@ -275,7 +275,7 @@ export function TableStructure({
   );
 }
 
-function AddColumnDialog({ open, onOpenChange, table, onSubmit }: { open: boolean; onOpenChange: (open: boolean) => void; table: string; onSubmit: (column: ColumnDefinition) => Promise<void> }) {
+function AddColumnDialog({ open, onOpenChange, table, commentSupported, onSubmit }: { open: boolean; onOpenChange: (open: boolean) => void; table: string; commentSupported: boolean; onSubmit: (column: ColumnDefinition) => Promise<void> }) {
   const [name, setName] = useState("");
   const [dataType, setDataType] = useState("VARCHAR");
   const [length, setLength] = useState("255");
@@ -286,7 +286,7 @@ function AddColumnDialog({ open, onOpenChange, table, onSubmit }: { open: boolea
   const submit = async () => {
     setSaving(true);
     try {
-      await onSubmit({ name, data_type: dataType, length: length ? Number(length) : undefined, nullable, primary_key: false, auto_increment: false, default_value: defaultValue || undefined, comment: comment || undefined });
+      await onSubmit({ name, data_type: dataType, length: length ? Number(length) : undefined, nullable, primary_key: false, auto_increment: false, default_value: defaultValue || undefined, comment: commentSupported ? comment || undefined : undefined });
       setName(""); setDefaultValue(""); setComment("");
     } catch (error) { toast.error("添加字段失败", { description: error instanceof Error ? error.message : String(error) }); }
     finally { setSaving(false); }
@@ -296,7 +296,7 @@ function AddColumnDialog({ open, onOpenChange, table, onSubmit }: { open: boolea
       <Field label="字段名称"><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="column_name" /></Field>
       <div className="grid grid-cols-2 gap-3"><Field label="数据类型"><Select value={dataType} onChange={(event) => setDataType(event.target.value)}>{["VARCHAR", "TEXT", "INTEGER", "BIGINT", "DECIMAL", "BOOLEAN", "DATE", "DATETIME", "TIMESTAMP", "JSON", "BLOB"].map((type) => <option key={type}>{type}</option>)}</Select></Field><Field label="长度 / 精度"><Input type="number" value={length} onChange={(event) => setLength(event.target.value)} /></Field></div>
       <Field label="默认值"><Input value={defaultValue} onChange={(event) => setDefaultValue(event.target.value)} placeholder="留空表示 NULL" /></Field>
-      <Field label="字段注释"><Textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={2} /></Field>
+      <Field label="字段注释"><Textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={2} disabled={!commentSupported} placeholder={commentSupported ? undefined : "仅 MySQL 支持字段注释"} /></Field>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={nullable} onChange={(event) => setNullable(event.target.checked)} className="accent-[var(--primary)]" />允许 NULL</label>
     </div>
   </DialogModal>;
