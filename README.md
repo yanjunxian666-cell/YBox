@@ -32,108 +32,94 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 
 ## 项目结构
 
-### 仓库根目录
-
 ```text
 YBox/
-├── package.json                # Tauri CLI 与仓库级启动、构建、测试命令
-├── package-lock.json           # 根目录 npm 依赖锁定文件
-├── src-tauri/                  # Rust 后端与桌面应用配置
-├── ybox-ui/                    # React、TypeScript 和 Vite 前端
+├── package.json                             # Tauri CLI 与仓库级启动、构建、测试命令
+├── package-lock.json                        # 根目录 npm 依赖锁定文件
+├── src-tauri/                               # Rust 后端与桌面应用配置
+│   ├── Cargo.toml                           # Rust 依赖、编译配置与应用版本
+│   ├── Cargo.lock                           # Rust 依赖锁定文件
+│   ├── build.rs                             # Tauri 构建脚本入口
+│   ├── tauri.conf.json                      # 窗口尺寸、前端入口与安装包配置
+│   ├── capabilities/
+│   │   └── default.json                     # 主窗口的 Tauri 权限
+│   ├── icons/                               # 桌面和安装包使用的图标
+│   └── src/
+│       ├── main.rs                          # 桌面程序入口，调用 lib.rs 中的 run()
+│       ├── lib.rs                           # 初始化本地存储、会话和插件，并注册 IPC 命令
+│       ├── commands.rs                      # 连接、元数据、表数据、SQL、导出与工作区的 IPC 接口
+│       ├── models.rs                        # IPC 请求、结果与领域数据结构
+│       ├── error.rs                         # 应用错误类型与 IPC 错误序列化
+│       ├── storage.rs                       # 本地 ybox.db，保存连接配置、历史、设置和工作区快照
+│       ├── security.rs                      # 通过操作系统的凭据管理器保存数据库密码
+│       ├── assistant.rs                     # AI 服务配置、密钥存储、连接测试与对话请求
+│       ├── desktop.rs                       # 系统托盘、Windows 登录启动与本机软件检测
+│       ├── http_tools.rs                    # API 测试模块的桌面端 HTTP 请求
+│       ├── local_benchmark.rs               # 本地基准测试与耗时统计
+│       ├── operations.rs                    # SSH、SFTP、Docker、站点状态与证书操作
+│       └── db/
+│           ├── mod.rs                       # 按连接和数据库管理会话与连接池，分发读写操作
+│           ├── mysql.rs                     # MySQL 表、字段、索引、外键和对象统计
+│           ├── mysql_rows.rs                # MySQL 原生结果解码，处理日期、二进制和高精度数值
+│           ├── postgres.rs                  # PostgreSQL 元数据及方言逻辑
+│           ├── sqlite.rs                    # SQLite 元数据及方言逻辑
+│           ├── query.rs                     # SQL 语句分类、只读检查、执行、超时和取消
+│           ├── ddl.rs                       # 建表、加字段与创建索引的 SQL 生成
+│           └── export.rs                    # 按表数据筛选条件生成 CSV 或 JSON 导出
+├── ybox-ui/                                 # React、TypeScript 和 Vite 前端
+│   ├── package.json                         # 前端依赖及开发、构建、测试命令
+│   ├── package-lock.json                    # 前端 npm 依赖锁定文件
+│   ├── index.html                           # Vite 页面入口
+│   ├── vite.config.ts                       # 前端开发服务和构建配置
+│   ├── vitest.config.ts                     # 前端测试配置
+│   ├── tsconfig.json                        # TypeScript 项目配置入口
+│   ├── tsconfig.app.json                    # 前端应用的 TypeScript 配置
+│   ├── tsconfig.node.json                   # Vite 等 Node.js 工具的 TypeScript 配置
+│   └── src/
+│       ├── main.tsx                         # 挂载 React，初始化查询缓存、通知和全局样式
+│       ├── App.tsx                          # 挂载 AppShell 工作区外壳
+│       ├── assets/                          # 前端静态素材
+│       ├── pages/
+│       │   ├── HomePage.tsx                 # 首页与常用入口
+│       │   ├── OverviewPage.tsx             # 数据库概览
+│       │   ├── DataBrowserPage.tsx          # 表数据浏览页面
+│       │   ├── SqlWorkspacePage.tsx         # SQL 工作区页面
+│       │   ├── OperationsPage.tsx           # 运维入口与操作区
+│       │   ├── TestingPage.tsx              # API 请求、记录、用例和本地基准入口
+│       │   ├── ServicesPage.tsx             # 本机软件服务检测
+│       │   ├── ToolboxPage.tsx              # 编码、格式化与散列等本地工具
+│       │   └── SettingsPage.tsx             # 外观、查询偏好、AI 和桌面设置
+│       ├── components/
+│       │   ├── layout/                      # 应用导航、侧栏、数据库树、标签页和属性面板
+│       │   │   ├── AppShell.tsx             # 模块切换、工作区恢复与面板布局
+│       │   │   ├── DatabaseTree.tsx         # 数据库独立连接、对象分组与右键菜单
+│       │   │   └── WorkspaceResizeHandle.tsx # 拖动、键盘调宽与双击复位
+│       │   ├── home/                        # 首页内容与最近使用入口
+│       │   ├── connections/                 # 连接向导、连接类型目录和 URI 解析
+│       │   ├── database/                    # 表结构查看与建表对话框
+│       │   ├── data-browser/                # 表格、分页、筛选、列管理和记录编辑
+│       │   ├── sql-workspace/               # Monaco 编辑器、SQL 执行、历史和结果查看
+│       │   ├── er-diagram/                  # 表关系图、图布局与导出
+│       │   ├── assistant/                   # 工作区内的 AI 对话、服务配置和 IPC 封装
+│       │   ├── operations/                  # 运维操作面板与 IPC 封装
+│       │   ├── testing/                     # HTTP 请求编辑、响应、记录、断言和基准结果
+│       │   ├── common/                      # 通用结果表和错误边界
+│       │   └── ui/                          # 按钮、输入框、对话框等基础组件
+│       ├── services/tauri.ts                # 数据库与工作区 IPC 客户端，统一处理调用错误
+│       ├── stores/workspace.ts              # Zustand 标签、活动库、主题与面板宽度状态
+│       ├── types/domain.ts                  # 与 Rust IPC 请求和结果对应的 TypeScript 类型
+│       ├── hooks/useTheme.ts                # 系统主题与应用主题同步
+│       ├── lib/utils.ts                     # 格式化、类名合并与 SQL 标识符引用等工具
+│       ├── styles/globals.css               # 全局样式、主题色与设计变量
+│       └── test/setup.ts                    # Vitest 公共测试环境，组件用例放在对应模块旁
 ├── examples/
-│   └── sample.db               # SQLite 演示数据库
+│   └── sample.db                            # SQLite 演示数据库
 ├── scripts/
-│   ├── generate_sample_db.py  # 重建演示数据库
-│   └── generate_icons.py      # 生成桌面图标资源
+│   ├── generate_sample_db.py                # 重建演示数据库
+│   └── generate_icons.py                    # 生成桌面图标资源
 └── docs/
-    ├── ARCHITECTURE.md         # 架构、模块边界与扩展方式
-    └── USER_GUIDE.md           # 面向使用者的操作说明
-```
-
-### Rust 后端
-
-```text
-src-tauri/
-├── Cargo.toml                  # Rust 依赖、编译配置与应用版本
-├── Cargo.lock                 # Rust 依赖锁定文件
-├── build.rs                   # Tauri 构建脚本入口
-├── tauri.conf.json             # 窗口尺寸、前端入口与安装包配置
-├── capabilities/
-│   └── default.json           # 主窗口的 Tauri 权限
-├── icons/                     # 桌面和安装包使用的图标
-└── src/
-    ├── main.rs                # 桌面程序入口，调用 lib.rs 中的 run()
-    ├── lib.rs                 # 初始化本地存储、会话和插件，并注册 IPC 命令
-    ├── commands.rs            # 连接、元数据、表数据、SQL、导出与工作区的 IPC 接口
-    ├── models.rs              # IPC 请求、结果与领域数据结构
-    ├── error.rs               # 应用错误类型与 IPC 错误序列化
-    ├── storage.rs             # 本地 ybox.db，保存连接配置、历史、设置和工作区快照
-    ├── security.rs            # 通过操作系统的凭据管理器保存数据库密码
-    ├── assistant.rs           # AI 服务配置、密钥存储、连接测试与对话请求
-    ├── desktop.rs             # 系统托盘、Windows 登录启动与本机软件检测
-    ├── http_tools.rs          # API 测试模块的桌面端 HTTP 请求
-    ├── local_benchmark.rs     # 本地基准测试与耗时统计
-    ├── operations.rs          # SSH、SFTP、Docker、站点状态与证书操作
-    └── db/
-        ├── mod.rs             # 按连接和数据库管理会话与连接池，分发读写操作
-        ├── mysql.rs           # MySQL 表、字段、索引、外键和对象统计
-        ├── mysql_rows.rs      # MySQL 原生结果解码，处理日期、二进制和高精度数值
-        ├── postgres.rs        # PostgreSQL 元数据及方言逻辑
-        ├── sqlite.rs          # SQLite 元数据及方言逻辑
-        ├── query.rs           # SQL 语句分类、只读检查、执行、超时和取消
-        ├── ddl.rs             # 建表、加字段与创建索引的 SQL 生成
-        └── export.rs          # 按表数据筛选条件生成 CSV 或 JSON 导出
-```
-
-### React 前端
-
-```text
-ybox-ui/
-├── package.json                # 前端依赖及开发、构建、测试命令
-├── package-lock.json           # 前端 npm 依赖锁定文件
-├── index.html                  # Vite 页面入口
-├── vite.config.ts              # 前端开发服务和构建配置
-├── vitest.config.ts            # 前端测试配置
-├── tsconfig.json               # TypeScript 项目配置入口
-├── tsconfig.app.json           # 前端应用的 TypeScript 配置
-├── tsconfig.node.json          # Vite 等 Node.js 工具的 TypeScript 配置
-└── src/
-    ├── main.tsx                # 挂载 React，初始化查询缓存、通知和全局样式
-    ├── App.tsx                 # 挂载 AppShell 工作区外壳
-    ├── assets/                 # 前端静态素材
-    ├── pages/
-    │   ├── HomePage.tsx         # 首页与常用入口
-    │   ├── OverviewPage.tsx     # 数据库概览
-    │   ├── DataBrowserPage.tsx  # 表数据浏览页面
-    │   ├── SqlWorkspacePage.tsx # SQL 工作区页面
-    │   ├── OperationsPage.tsx   # 运维入口与操作区
-    │   ├── TestingPage.tsx      # API 请求、记录、用例和本地基准入口
-    │   ├── ServicesPage.tsx     # 本机软件服务检测
-    │   ├── ToolboxPage.tsx      # 编码、格式化与散列等本地工具
-    │   └── SettingsPage.tsx     # 外观、查询偏好、AI 和桌面设置
-    ├── components/
-    │   ├── layout/             # 应用导航、侧栏、数据库树、标签页和属性面板
-    │   │   ├── AppShell.tsx               # 模块切换、工作区恢复与面板布局
-    │   │   ├── DatabaseTree.tsx           # 数据库独立连接、对象分组与右键菜单
-    │   │   └── WorkspaceResizeHandle.tsx  # 拖动、键盘调宽与双击复位
-    │   ├── home/               # 首页内容与最近使用入口
-    │   ├── connections/        # 连接向导、连接类型目录和 URI 解析
-    │   ├── database/           # 表结构查看与建表对话框
-    │   ├── data-browser/       # 表格、分页、筛选、列管理和记录编辑
-    │   ├── sql-workspace/      # Monaco 编辑器、SQL 执行、历史和结果查看
-    │   ├── er-diagram/         # 表关系图、图布局与导出
-    │   ├── assistant/         # 工作区内的 AI 对话、服务配置和 IPC 封装
-    │   ├── operations/        # 运维操作面板与 IPC 封装
-    │   ├── testing/           # HTTP 请求编辑、响应、记录、断言和基准结果
-    │   ├── common/            # 通用结果表和错误边界
-    │   └── ui/                # 按钮、输入框、对话框等基础组件
-    ├── services/tauri.ts       # 数据库与工作区 IPC 客户端，统一处理调用错误
-    ├── stores/workspace.ts     # Zustand 标签、活动库、主题与面板宽度状态
-    ├── types/domain.ts         # 与 Rust IPC 请求和结果对应的 TypeScript 类型
-    ├── hooks/useTheme.ts       # 系统主题与应用主题同步
-    ├── lib/utils.ts            # 格式化、类名合并与 SQL 标识符引用等工具
-    ├── styles/globals.css      # 全局样式、主题色与设计变量
-    └── test/setup.ts           # Vitest 公共测试环境，组件用例放在对应模块旁
+    ├── ARCHITECTURE.md                      # 架构、模块边界与扩展方式
+    └── USER_GUIDE.md                        # 面向使用者的操作说明
 ```
 
 ### 从界面追踪代码
