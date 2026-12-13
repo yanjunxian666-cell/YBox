@@ -2,15 +2,16 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Clock3,
+  Columns3,
+  Database,
   History,
-  Network,
   Plus,
   RefreshCw,
   Search,
   Table2,
-  TerminalSquare,
+  X,
 } from "lucide-react";
-import { api } from "../../services/tauri";
+import { api, isTauri } from "../../services/tauri";
 import { useWorkspace } from "../../stores/workspace";
 import type { SavedConnection } from "../../types/domain";
 import { cn } from "../../lib/utils";
@@ -19,6 +20,7 @@ import { ConnectionList } from "../connections/ConnectionList";
 import { DatabaseTree } from "./DatabaseTree";
 
 export function Sidebar({
+  width,
   connectionId,
   database,
   schema,
@@ -28,9 +30,11 @@ export function Sidebar({
   onEditConnection,
   onOpenTable,
   onOpenData,
-  onOpenEr,
   onOpenSql,
+  onOverview,
+  onOpenEr,
 }: {
+  width: number;
   connectionId: string | null;
   database: string;
   schema: string;
@@ -40,23 +44,26 @@ export function Sidebar({
   onEditConnection: (connection: SavedConnection) => void;
   onOpenTable: (table: string, schema?: string) => void;
   onOpenData: (table: string, schema?: string) => void;
-  onOpenEr: () => void;
   onOpenSql: (initialSql?: string) => void;
+  onOverview: () => void;
+  onOpenEr: () => void;
 }) {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState(true);
-  const [showRecents, setShowRecents] = useState(true);
+  const [view, setView] = useState<"objects" | "recent">("objects");
   const [refreshing, setRefreshing] = useState(false);
   const sidebarOpen = useWorkspace((state) => state.sidebarOpen);
 
   const { data: recentTables = [] } = useQuery({
     queryKey: ["recentTables"],
     queryFn: api.listRecentTables,
+    enabled: isTauri(),
   });
   const { data: history = [] } = useQuery({
     queryKey: ["sqlHistory", "sidebar"],
     queryFn: () => api.listSqlHistory(8),
+    enabled: isTauri(),
   });
 
   const visibleRecents = useMemo(
@@ -66,8 +73,8 @@ export function Sidebar({
     [connectionId, database, recentTables],
   );
   const visibleHistory = useMemo(
-    () => history.filter((entry) => !connectionId || entry.connection_id === connectionId).slice(0, 3),
-    [connectionId, history],
+    () => history.filter((entry) => entry.connection_id === connectionId && entry.database === database).slice(0, 5),
+    [connectionId, database, history],
   );
 
   const refreshAll = async () => {
@@ -89,89 +96,86 @@ export function Sidebar({
 
   return (
     <aside
-      className={cn(
-        "flex h-full shrink-0 flex-col border-r border-border bg-panel transition-[width] duration-150",
-        sidebarOpen ? "w-[252px]" : "w-0 overflow-hidden border-r-0",
-      )}
+      id="workspace-sidebar"
+      hidden={!sidebarOpen}
+      style={{ width }}
+      className={cn("h-full shrink-0 flex-col bg-panel", sidebarOpen ? "flex" : "hidden")}
     >
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-1 px-2.5 py-1.5">
+        <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold"><Database className="size-3.5 shrink-0 text-muted-foreground" />数据库资源</h2>
+        <div className="flex shrink-0 items-center">
+          <Button variant="ghost" size="icon-sm" onClick={() => void refreshAll()} disabled={!connectionId || refreshing} title="刷新连接与数据库" aria-label="刷新连接与数据库">
+            <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+          </Button>
+          <Button variant="ghost" size="icon-sm" onClick={onNewConnection} aria-label="新建数据库连接" title="新建数据库连接"><Plus className="size-4" /></Button>
+        </div>
+      </div>
+      <div role="group" aria-label="数据库资源视图" className="mx-2.5 grid shrink-0 grid-cols-2 gap-0.5 rounded-lg bg-muted p-[3px]">
+        <button type="button" aria-pressed={view === "objects"} onClick={() => setView("objects")} className={cn("rounded-md px-1 py-1 text-[11px] transition-colors", view === "objects" ? "bg-panel font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground")}>对象</button>
+        <button type="button" aria-pressed={view === "recent"} onClick={() => setView("recent")} className={cn("rounded-md px-1 py-1 text-[11px] transition-colors", view === "recent" ? "bg-panel font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground")}>最近</button>
+      </div>
+      <div className={cn("shrink-0 border-b border-border px-2.5 py-2", view !== "objects" && "hidden")}>
         <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+          <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
           <input
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="搜索连接"
-            className="h-7 w-full rounded-md border border-transparent bg-muted/60 pl-7 pr-2 text-[11px] outline-none placeholder:text-muted-foreground focus:border-border-strong focus:bg-panel"
+            placeholder="筛选连接、库或表"
+            className="h-8 w-full rounded-lg border border-border bg-panel pr-7 pl-8 text-[11px] placeholder:text-muted-foreground hover:border-border-strong"
             aria-label="搜索连接、数据库或表"
           />
+          {filter && <button type="button" onClick={() => setFilter("")} aria-label="清空对象筛选" className="absolute top-1 right-1 grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted"><X className="size-3.5" /></button>}
         </div>
-        <Button variant="ghost" size="icon-sm" onClick={() => void refreshAll()} disabled={!connectionId || refreshing} title="刷新连接与数据库">
-          <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onNewConnection} title="新建连接" className="gap-1 px-2 text-foreground">
-          <Plus className="h-4 w-4" />新建
-        </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={cn("min-h-0 flex-1 overflow-y-auto pt-1", view !== "objects" && "hidden")}>
         <ConnectionList
-          onNew={onNewConnection}
           onEdit={onEditConnection}
           filter={filter}
           expanded={expanded}
           onToggleExpanded={() => setExpanded((value) => !value)}
           onCreateTable={onCreateTable}
+          activeDetails={connectionId && connection ? (
+            <div hidden={!expanded}>
+              <DatabaseTree
+                key={connectionId}
+                connectionId={connectionId}
+                database={database}
+                schema={schema}
+                connection={connection}
+                filter={filter}
+                onOpenTable={onOpenTable}
+                onOpenData={onOpenData}
+                onOpenSql={onOpenSql}
+                onOverview={onOverview}
+                onOpenEr={onOpenEr}
+              />
+            </div>
+          ) : undefined}
         />
-
-        {connectionId && connection && expanded && (
-          <DatabaseTree
-            connectionId={connectionId}
-            database={database}
-            schema={schema}
-            connection={connection}
-            filter={filter}
-            onOpenTable={onOpenTable}
-            onOpenData={onOpenData}
-          />
-        )}
 
         {connectionId && !connection && (
           <div className="mx-2 mt-2 rounded-md border border-border bg-panel-subtle px-3 py-3 text-[11px] leading-5 text-muted-foreground">
             正在读取连接信息…
           </div>
         )}
-
-        {visibleRecents.length > 0 && (
-          <div className="mt-2 border-t border-border px-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => setShowRecents((value) => !value)}
-              className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
-            >
-              <Clock3 className="h-3 w-3" />最近访问
-              <span className="ml-auto text-[9px] font-normal">{showRecents ? "−" : "+"}</span>
-            </button>
-            {showRecents && visibleRecents.map((recent) => (
-              <button
-                key={`${recent.database}.${recent.schema}.${recent.table}`}
-                type="button"
-                onClick={() => onOpenTable(recent.table, recent.schema)}
-                className="flex w-full items-center gap-1.5 rounded px-3 py-1.5 text-left text-[11px] hover:bg-muted"
-                title={`${recent.database} / ${recent.table}`}
-              >
-                <Table2 className="h-3 w-3 shrink-0 text-muted-foreground" />
-                <span className="truncate">{recent.table}</span>
-                <span className="ml-auto max-w-24 truncate text-[9px] text-muted-foreground">{recent.database}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {visibleHistory.length > 0 && (
-          <div className="mt-2 border-t border-border px-1.5 pt-1">
-            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              <History className="h-3 w-3" />最近查询
-            </div>
+      </div>
+      {view === "recent" && (
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+          <section aria-label="最近访问的表">
+            <h3 className="mb-1 flex items-center gap-1.5 px-1.5 text-[11px] font-semibold text-muted-foreground"><Clock3 className="size-3.5" />最近访问的表</h3>
+            {visibleRecents.length ? visibleRecents.map((recent) => (
+              <div key={`${recent.database}.${recent.schema}.${recent.table}`} className="group flex min-w-0 items-center rounded-md hover:bg-muted">
+                <button type="button" onClick={() => onOpenData(recent.table, recent.schema)} className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-2 text-left text-xs" title="浏览数据">
+                  <Table2 className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{recent.table}</span>
+                </button>
+                <Button variant="ghost" size="icon-sm" onClick={() => onOpenTable(recent.table, recent.schema)} aria-label={`查看 ${recent.table} 表结构`} title="查看表结构"><Columns3 className="size-3.5" /></Button>
+              </div>
+            )) : <p className="px-1.5 py-2 text-[11px] text-muted-foreground">当前数据库暂无最近访问。</p>}
+          </section>
+          <section aria-label="最近执行的 SQL">
+            <h3 className="mb-1 flex items-center gap-1.5 px-1.5 text-[11px] font-semibold text-muted-foreground"><History className="size-3.5" />最近执行的 SQL</h3>
+            {!visibleHistory.length && <p className="px-1.5 py-2 text-[11px] text-muted-foreground">当前数据库暂无查询记录。</p>}
             {visibleHistory.map((entry) => (
               <button
                 key={entry.id}
@@ -183,18 +187,10 @@ export function Sidebar({
                 {entry.sql.replace(/\s+/g, " ").slice(0, 70)}
               </button>
             ))}
-          </div>
-        )}
-      </div>
+          </section>
+        </div>
+      )}
 
-      <div className="grid shrink-0 grid-cols-2 gap-1 border-t border-border bg-panel p-1.5">
-        <Button variant="ghost" size="sm" onClick={onOpenEr} disabled={!connectionId || !database} className="justify-start px-2 text-[11px]">
-          <Network className="h-3.5 w-3.5" />ER 图
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => onOpenSql()} disabled={!connectionId || !database} className="justify-start px-2 text-[11px]">
-          <TerminalSquare className="h-3.5 w-3.5" />SQL
-        </Button>
-      </div>
     </aside>
   );
 }

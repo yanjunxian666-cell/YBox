@@ -2,12 +2,13 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Code2,
+  Copy,
+  CornerDownLeft,
   Download,
-  ExternalLink,
   FileJson,
   Filter,
   KeyRound,
@@ -17,8 +18,8 @@ import {
   Plus,
   RefreshCw,
   Rows3,
-  Search,
   ShieldAlert,
+  SquarePen,
   Table2,
   Trash2,
   X,
@@ -37,7 +38,7 @@ import type {
 import { cn, downloadFile, formatDuration, formatNumber } from "../../lib/utils";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
-import { Input, Select } from "../ui/Input";
+import { Select } from "../ui/Input";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { CellDetailDialog } from "./CellDetailDialog";
 import { ColumnMenu } from "./ColumnMenu";
@@ -57,10 +58,57 @@ export interface DataBrowserProps {
   schema?: string;
   table: string;
   readonly?: boolean;
+  connectionName?: string;
   onOpenStructure?: () => void;
+  onOpenQuery?: () => void;
 }
 
 const PAGE_SIZES = [25, 50, 100, 200, 500, 1000];
+
+function cleanIdentifier(value: string) {
+  return value.trim().replace(/^[`"\[\]]+|[`"\[\]]+$/g, "");
+}
+
+function parseWhereClause(input: string, columns: ColumnInfo[]): DataFilter[] {
+  const clause = input.trim().replace(/^where\s+/i, "");
+  if (!clause) return [];
+  const columnByName = new Map(columns.map((column) => [column.name.toLowerCase(), column.name]));
+  return clause.split(/\s+and\s+/i).map((rawCondition) => {
+    const condition = rawCondition.trim();
+    const nullMatch = /^([`"\w.]+)\s+is\s+(not\s+)?null$/i.exec(condition);
+    if (nullMatch) {
+      const column = cleanIdentifier(nullMatch[1]).toLowerCase();
+      const actual = columnByName.get(column);
+      if (!actual) throw new Error(`未知字段：${nullMatch[1]}`);
+      return { column: actual, operator: nullMatch[2] ? "not_null" : "is_null" };
+    }
+    const match = /^([`"\w.]+)\s*(>=|<=|!=|<>|=|>|<)\s*(.+)$/.exec(condition);
+    if (!match) throw new Error(`无法解析条件：${condition}`);
+    const column = cleanIdentifier(match[1]).toLowerCase();
+    const actual = columnByName.get(column);
+    if (!actual) throw new Error(`未知字段：${match[1]}`);
+    const operator: DataFilter["operator"] =
+      match[2] === "=" ? "eq"
+        : match[2] === "!=" || match[2] === "<>" ? "neq"
+          : match[2] === ">" ? "gt"
+            : match[2] === ">=" ? "gte"
+              : match[2] === "<" ? "lt" : "lte";
+    return { column: actual, operator, value: match[3].trim().replace(/^['"]|['"]$/g, "") };
+  });
+}
+
+function parseOrderByClause(input: string, columns: ColumnInfo[]): SortSpec | null {
+  const clause = input.trim().replace(/^order\s+by\s+/i, "");
+  if (!clause) return null;
+  const match = /^([`"\w.]+)(?:\s+(asc|desc))?$/i.exec(clause);
+  if (!match) throw new Error("ORDER BY 仅支持单个字段，例如 id DESC");
+  const column = cleanIdentifier(match[1]);
+  const actual = columns.find((item) => item.name.toLowerCase() === column.toLowerCase());
+  if (!actual) {
+    throw new Error(`未知排序字段：${match[1]}`);
+  }
+  return { column: actual.name, direction: match[2]?.toLowerCase() === "desc" ? "desc" : "asc" };
+}
 
 function requestFor(
   props: DataBrowserProps,
@@ -89,9 +137,12 @@ export function DataBrowser(props: DataBrowserProps) {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(preferredPageSize);
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<DataFilter[]>([]);
+  const [quickFilters, setQuickFilters] = useState<DataFilter[]>([]);
+  const [quickSearch, setQuickSearch] = useState("");
+  const [whereInput, setWhereInput] = useState("");
+  const [orderInput, setOrderInput] = useState("");
+  const [toolbarError, setToolbarError] = useState<{ field: "where" | "order"; message: string } | null>(null);
   const [sort, setSort] = useState<SortSpec | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(new Set());
@@ -103,13 +154,17 @@ export function DataBrowser(props: DataBrowserProps) {
   const [refreshKey, setRefreshKey] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [jumpPage, setJumpPage] = useState("");
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setPage(1);
-    setSearchInput("");
-    setSearch("");
     setFilters([]);
+    setQuickFilters([]);
+    setQuickSearch("");
+    setWhereInput("");
+    setOrderInput("");
+    setToolbarError(null);
     setSort(null);
     setSelected(new Set());
     setHiddenColumns(new Set());
@@ -117,18 +172,11 @@ export function DataBrowser(props: DataBrowserProps) {
     setEditing(null);
     setCellDetail(null);
     setConfirmDelete(false);
+    setJumpPage("");
   }, [connectionId, database, schema, table]);
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      setSearch(searchInput.trim());
-      setPage(1);
-    }, 350);
-    return () => window.clearTimeout(timeout);
-  }, [searchInput]);
-
   const metadataQuery = useQuery({
-    queryKey: ["table-metadata", connectionId, database, schema, table],
+    queryKey: ["tableMetadata", connectionId, database, schema, table],
     queryFn: () => api.getTableMetadata(connectionId, database, table, schema),
     staleTime: 30_000,
   });
@@ -141,7 +189,8 @@ export function DataBrowser(props: DataBrowserProps) {
   const canDelete = metadata?.capabilities.delete !== false;
   const canWrite = !isReadonly;
 
-  const dataRequest = requestFor(props, page, pageSize, filters, search, sort);
+  const effectiveFilters = useMemo(() => [...filters, ...quickFilters], [filters, quickFilters]);
+  const dataRequest = requestFor(props, page, pageSize, effectiveFilters, quickSearch, sort);
   const dataQuery = useQuery({
     queryKey: ["table-data", dataRequest, refreshKey],
     queryFn: () => api.getTableData(dataRequest),
@@ -149,9 +198,13 @@ export function DataBrowser(props: DataBrowserProps) {
     placeholderData: (previous) => previous,
     refetchOnWindowFocus: false,
   });
-  const data = dataQuery.data;
+  const data = dataQuery.isError ? undefined : dataQuery.data;
   const rows = data?.rows ?? [];
+  const currentPageReady = Boolean(data) && !dataQuery.isPlaceholderData && !dataQuery.isError;
+  const canModifyRows = canEdit && currentPageReady;
   const total = data?.total;
+  const filterCount = effectiveFilters.length + (quickSearch ? 1 : 0);
+  const sqlTemplate = `SELECT * FROM \`${table}\` LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const pageCount = total === undefined ? 1 : Math.max(1, Math.ceil(total / pageSize));
   const visibleColumns = columns.filter((column) => !hiddenColumns.has(column.name));
   const selectedRows = useMemo(
@@ -163,26 +216,94 @@ export function DataBrowser(props: DataBrowserProps) {
 
   useEffect(() => {
     setSelected(new Set());
-  }, [filters, page, pageSize, search, sort]);
+    const scrollArea = tableScrollRef.current;
+    if (scrollArea) scrollArea.scrollTop = 0;
+  }, [filters, quickFilters, quickSearch, page, pageSize, sort]);
 
   const refresh = useCallback(() => {
     setRefreshKey((value) => value + 1);
-    void queryClient.invalidateQueries({ queryKey: ["table-metadata", connectionId, database, schema, table] });
+    void queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database, schema, table] });
   }, [connectionId, database, queryClient, schema, table]);
 
   const changeSort = (column: ColumnInfo) => {
-    setSort((current) =>
-      current?.column === column.name
-        ? current.direction === "asc"
-          ? { column: column.name, direction: "desc" }
-          : null
-        : { column: column.name, direction: "asc" },
-    );
+    const next = sort?.column === column.name
+      ? sort.direction === "asc"
+        ? { column: column.name, direction: "desc" as const }
+        : null
+      : { column: column.name, direction: "asc" as const };
+    setSort(next);
+    setOrderInput(next ? `${next.column} ${next.direction.toUpperCase()}` : "");
+    setToolbarError((current) => current?.field === "order" ? null : current);
     setPage(1);
   };
 
+  const applyWhere = () => {
+    const input = whereInput.trim();
+    if (input && !/[=<>]|\bis\s+(?:not\s+)?null\b/i.test(input)) {
+      setQuickSearch(input);
+      setQuickFilters([]);
+      setToolbarError((current) => current?.field === "where" ? null : current);
+      setPage(1);
+      return;
+    }
+    try {
+      const next = parseWhereClause(whereInput, columns);
+      setQuickSearch("");
+      setQuickFilters(next);
+      setToolbarError((current) => current?.field === "where" ? null : current);
+      setPage(1);
+    } catch (error) {
+      setToolbarError({ field: "where", message: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const applyOrder = () => {
+    try {
+      const next = parseOrderByClause(orderInput, columns);
+      setSort(next);
+      setToolbarError((current) => current?.field === "order" ? null : current);
+      setPage(1);
+    } catch (error) {
+      setToolbarError({ field: "order", message: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const clearQuickWhere = () => {
+    setQuickFilters([]);
+    setQuickSearch("");
+    setWhereInput("");
+    setToolbarError((current) => current?.field === "where" ? null : current);
+    setPage(1);
+  };
+
+  const clearFilters = () => {
+    setFilters([]);
+    clearQuickWhere();
+  };
+
+  const clearSort = () => {
+    setOrderInput("");
+    setSort(null);
+    setToolbarError((current) => current?.field === "order" ? null : current);
+    setPage(1);
+  };
+
+  const copyCurrentPage = async () => {
+    if (!currentPageReady) return;
+    const header = visibleColumns.map((column) => column.name).join("\t");
+    const body = rows.map((row) =>
+      visibleColumns.map((column) => displayCellValue(row.values[column.name])).join("\t"),
+    );
+    try {
+      await navigator.clipboard.writeText([header, ...body].join("\n"));
+      toast.success(`已复制 ${rows.length} 行`);
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
   const toggleRow = (row: (typeof rows)[number]) => {
-    if (!canEdit) return;
+    if (!canModifyRows) return;
     const id = rowIdentity(row, keyColumns);
     setSelected((current) => {
       const next = new Set(current);
@@ -193,7 +314,7 @@ export function DataBrowser(props: DataBrowserProps) {
   };
 
   const toggleAll = () => {
-    if (!canEdit) return;
+    if (!canModifyRows) return;
     setSelected((current) => {
       const next = new Set(current);
       for (const row of rows) {
@@ -209,7 +330,7 @@ export function DataBrowser(props: DataBrowserProps) {
     event.preventDefault();
     event.stopPropagation();
     const startX = event.clientX;
-    const startWidth = columnWidths[columnName] ?? 160;
+    const startWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 200;
     const handleMove = (moveEvent: PointerEvent) => {
       const width = Math.max(80, Math.min(640, startWidth + moveEvent.clientX - startX));
       setColumnWidths((current) => ({ ...current, [columnName]: width }));
@@ -217,11 +338,13 @@ export function DataBrowser(props: DataBrowserProps) {
     const handleUp = () => {
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
       document.body.style.cursor = "";
     };
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
   };
 
   const handleMutation = async (
@@ -254,7 +377,7 @@ export function DataBrowser(props: DataBrowserProps) {
   };
 
   const deleteSelected = async () => {
-    if (!canDelete || selectedRows.length === 0) return;
+    if (!canDelete || !canModifyRows || selectedRows.length === 0) return;
     setDeleting(true);
     try {
       const affected = await api.deleteRows({
@@ -302,271 +425,377 @@ export function DataBrowser(props: DataBrowserProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
         <ShieldAlert className="h-8 w-8 text-danger" />
-        <div>
+        <div role="alert" className="min-w-0">
           <h3 className="text-sm font-semibold">无法打开数据表</h3>
-          <p className="mt-1 max-w-md text-xs text-muted-foreground">
+          <p className="mt-1 max-w-md whitespace-pre-wrap text-xs text-muted-foreground [overflow-wrap:anywhere]">
             {metadataQuery.error instanceof Error ? metadataQuery.error.message : String(metadataQuery.error ?? "未知错误")}
           </p>
         </div>
-        <Button onClick={() => void metadataQuery.refetch()}><RefreshCw className="h-3.5 w-3.5" /> 重试</Button>
+        <Button disabled={metadataQuery.isFetching} onClick={() => void metadataQuery.refetch()}><RefreshCw className="h-3.5 w-3.5" /> 重试</Button>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-panel px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Table2 className="h-4 w-4 shrink-0 text-primary" />
-          <span className="truncate text-sm font-semibold" title={table}>{table}</span>
-          {schema && <Badge>{schema}</Badge>}
-          <Badge className="border-success/20 bg-success-soft text-success">
-            <Check className="h-2.5 w-2.5" /> 已连接
-          </Badge>
-          {metadata.kind && metadata.kind !== "table" && <Badge>{metadata.kind}</Badge>}
-          {!canEdit && (
-            <Badge className="border-warning/30 bg-warning-soft text-warning" title="该表没有声明主键，无法安全修改和删除记录">
-              <KeyRound className="h-2.5 w-2.5" /> {isReadonly ? "只读连接" : "无主键 · 禁止改删"}
+    <div className="@container flex h-full min-h-0 flex-col overflow-hidden bg-background">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-3 @min-[860px]:px-5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
+            <Table2 className="size-[18px]" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              {props.connectionName && (
+                <>
+                  <span className="max-w-32 truncate">{props.connectionName}</span>
+                  <ChevronRight className="size-3 shrink-0 opacity-60" />
+                </>
+              )}
+              <span className="truncate">{database}</span>
+              {schema && schema !== database && (
+                <>
+                  <ChevronRight className="size-3 shrink-0 opacity-60" />
+                  <span className="truncate">{schema}</span>
+                </>
+              )}
+              <ChevronRight className="size-3 shrink-0 opacity-60" />
+              <span className="shrink-0">浏览数据</span>
+            </div>
+            <h1 className="mt-0.5 truncate text-lg font-semibold leading-tight tracking-tight" title={table}>{table}</h1>
+          </div>
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {(!canEdit && (isReadonly || !keyColumns.length)) && (
+            <Badge className="border-warning/30 bg-warning-soft text-warning" title={isReadonly ? "此连接为只读" : "该表缺少主键，无法安全修改或删除记录"}>
+              <KeyRound className="size-3" /> {isReadonly ? "只读连接" : "无主键"}
             </Badge>
           )}
+          {props.onOpenStructure && (
+            <Button onClick={props.onOpenStructure}>表结构</Button>
+          )}
+          {props.onOpenQuery && (
+            <Button onClick={props.onOpenQuery}>
+              <SquarePen className="size-3.5" />查询此表
+            </Button>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={refresh} disabled={dataQuery.isFetching}>
-            <RefreshCw className={cn("h-3.5 w-3.5", dataQuery.isFetching && "animate-spin")} /> 刷新
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setEditing({ mode: "insert" })} disabled={!canWrite || !canInsert || !metadata.capabilities.insert}>
-            <Plus className="h-3.5 w-3.5" /> 新增
+      </header>
+
+      <div className="mx-3 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-panel @min-[860px]:mx-5">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-panel-subtle px-2.5 py-1.5">
+          <QuickQueryField
+            label="WHERE"
+            value={whereInput}
+            onChange={setWhereInput}
+            onApply={applyWhere}
+            onClear={clearQuickWhere}
+            placeholder="条件或关键词"
+            className="basis-36"
+          />
+          <QuickQueryField
+            label="ORDER BY"
+            value={orderInput}
+            onChange={setOrderInput}
+            onApply={applyOrder}
+            onClear={clearSort}
+            placeholder="例如 id DESC"
+            className="basis-40 @min-[690px]:max-w-60"
+          />
+          <div className="ml-auto flex items-center gap-2">
+            <FilterBuilder columns={columns} filters={filters} onApply={(nextFilters) => { setFilters(nextFilters); setPage(1); }} />
+            <ColumnMenu columns={columns} hidden={hiddenColumns} onChange={setHiddenColumns} />
+          </div>
+        </div>
+        {toolbarError && (
+          <div role="alert" className="flex min-h-8 shrink-0 items-center border-b border-danger/20 bg-danger-soft px-3 py-1.5 text-xs text-danger">
+            {toolbarError.message}
+          </div>
+        )}
+
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-border px-3 py-1.5">
+          <Button variant="ghost" size="sm" onClick={() => setEditing({ mode: "insert" })} disabled={!canWrite || !canInsert || !metadata.capabilities.insert} className="font-semibold text-foreground">
+            <Plus className="size-3.5 text-primary" /> 新增行
           </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setConfirmDelete(true)}
-            disabled={!canWrite || !canDelete || selectedRows.length === 0}
+            disabled={!canDelete || !canModifyRows || selectedRows.length === 0}
             className="text-danger hover:bg-danger-soft hover:text-danger"
           >
-            <Trash2 className="h-3.5 w-3.5" /> 删除{selectedRows.length > 0 ? ` (${selectedRows.length})` : ""}
+            <Trash2 className="size-3.5" /> 删除行{selectedRows.length > 0 ? ` (${selectedRows.length})` : ""}
           </Button>
-          {props.onOpenStructure && (
-            <Button variant="ghost" size="sm" onClick={props.onOpenStructure}>
-              <ExternalLink className="h-3.5 w-3.5" /> 表结构
-            </Button>
-          )}
+          <span className="mx-1 h-4 w-px bg-border" />
+          <Button variant="ghost" size="icon-sm" onClick={refresh} disabled={dataQuery.isFetching} title="刷新" aria-label="刷新">
+            <RefreshCw className={cn("size-3.5", dataQuery.isFetching && "animate-spin")} />
+          </Button>
+          <Button variant="ghost" size="icon-sm" onClick={() => void copyCurrentPage()} disabled={!currentPageReady} title="复制当前页" aria-label="复制当前页">
+            <Copy className="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => void navigator.clipboard.writeText(sqlTemplate).then(() => toast.success("SQL 模板已复制"))}
+            title="复制 SQL 模板"
+            aria-label="复制 SQL 模板"
+          >
+            <Code2 className="size-3.5" />
+          </Button>
           <div className="relative">
-            <Button onClick={() => setExportOpen((value) => !value)} disabled={exporting}>
+            <Button variant="ghost" size="sm" onClick={() => setExportOpen((value) => !value)} disabled={exporting} aria-expanded={exportOpen}>
               {exporting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} 导出
             </Button>
             {exportOpen && (
               <>
                 <button className="fixed inset-0 z-20 cursor-default" aria-label="关闭导出菜单" onClick={() => setExportOpen(false)} />
-                <div className="absolute right-0 top-9 z-30 w-64 rounded-lg border border-border bg-panel p-2 shadow-xl">
+                <div className="absolute left-0 top-9 z-30 w-64 rounded-xl border border-border/80 bg-panel p-2 shadow-[0_16px_40px_-12px_rgba(15,23,42,0.4)]">
                   <div className="px-2 py-1.5 text-[10px] leading-4 text-muted-foreground">
                     导出全部筛选结果（最多 100,000 行），不是仅当前页。
                   </div>
-                  <button className="flex w-full items-center gap-2 rounded px-2 py-2 text-xs hover:bg-muted" onClick={() => void exportRows("csv")}>
+                  <button className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-muted" onClick={() => void exportRows("csv")}>
                     <FileJson className="h-3.5 w-3.5 text-success" /> CSV 表格文件
                   </button>
-                  <button className="flex w-full items-center gap-2 rounded px-2 py-2 text-xs hover:bg-muted" onClick={() => void exportRows("json")}>
+                  <button className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-muted" onClick={() => void exportRows("json")}>
                     <FileJson className="h-3.5 w-3.5 text-primary" /> JSON 文件
                   </button>
                 </div>
               </>
             )}
           </div>
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-xs text-muted-foreground">
+            {filterCount === 0 && !sort && (
+              <span className="inline-flex items-center gap-1.5 pr-1"><Rows3 className="size-3.5" />全部行</span>
+            )}
+            {filterCount > 0 && (
+              <button type="button" onClick={clearFilters} className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary-soft px-2 font-medium text-primary hover:bg-primary/15" aria-label="清除所有筛选" title="清除所有筛选">
+                <Filter className="size-3 shrink-0" />筛选 {filterCount}<X className="size-3 shrink-0" />
+              </button>
+            )}
+            {sort && (
+              <button type="button" onClick={clearSort} className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-primary-soft px-2 font-medium text-primary hover:bg-primary/15" aria-label="清除排序" title="清除排序">
+                {sort.direction === "asc" ? <ArrowUp className="size-3 shrink-0" /> : <ArrowDown className="size-3 shrink-0" />}
+                <span className="max-w-24 truncate">{sort.column}</span><X className="size-3 shrink-0" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
 
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-panel-subtle px-3 py-2">
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="搜索全部字段…"
-            className="pl-8"
-          />
-          {searchInput && (
-            <button
-              className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:bg-muted"
-              onClick={() => { setSearchInput(""); setSearch(""); setPage(1); }}
-              aria-label="清除搜索"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-        <FilterBuilder columns={columns} filters={filters} onApply={(nextFilters) => { setFilters(nextFilters); setPage(1); }} />
-        <ColumnMenu columns={columns} hidden={hiddenColumns} onChange={setHiddenColumns} />
-        <span className="mx-1 h-4 w-px bg-border" />
-        <span className="text-[11px] text-muted-foreground">
-          {total === undefined ? `${rows.length} 行` : `${formatNumber(total)} 条记录`}
-          {data && <span className="ml-2 inline-flex items-center gap-1"><Clock3 className="h-3 w-3" /> {formatDuration(data.duration_ms)}</span>}
-        </span>
-        {filters.length > 0 && (
-          <button className="ml-auto inline-flex items-center gap-1 text-[11px] text-primary hover:underline" onClick={() => { setFilters([]); setPage(1); }}>
-            <Filter className="h-3 w-3" /> 清除 {filters.length} 个筛选条件
-          </button>
-        )}
-      </div>
-
-      <div ref={tableScrollRef} className="relative min-h-0 flex-1 overflow-auto bg-panel">
-        <table className="w-max min-w-full border-collapse text-left text-xs">
-          <thead className="sticky top-0 z-10 bg-muted/90 backdrop-blur">
-            <tr>
-              <th className="w-10 border-b border-r border-border px-2 py-2">
-                <input
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  ref={(input) => {
-                    if (input) input.indeterminate = someVisibleSelected && !allVisibleSelected;
-                  }}
-                  onChange={toggleAll}
-                  disabled={!canEdit || rows.length === 0}
-                  className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
-                  aria-label="选择当前页全部记录"
-                />
-              </th>
-              <th className="w-12 border-b border-r border-border px-2 py-2 text-right font-normal text-muted-foreground">#</th>
-              {visibleColumns.map((column) => {
-                const activeSort = sort?.column === column.name;
-                return (
-                  <th
-                    key={column.name}
-                    className="group relative border-b border-r border-border px-2 py-0 last:border-r-0"
-                    style={{ width: columnWidths[column.name] ?? 170, minWidth: 100, maxWidth: columnWidths[column.name] ?? 170 }}
-                  >
-                    <button
-                      type="button"
-                      className="flex h-9 w-full items-center gap-1.5 overflow-hidden pr-3 text-left font-medium hover:text-primary"
-                      onClick={() => changeSort(column)}
-                      title={`${column.name} · ${column.data_type} · 点击排序`}
+        <div ref={tableScrollRef} className="relative min-h-0 flex-1 overflow-auto">
+          <table className="w-full border-separate border-spacing-0 text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-panel-subtle">
+              <tr>
+                <th className="min-w-9 border-b border-r border-border px-2 py-2 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    ref={(input) => {
+                      if (input) input.indeterminate = someVisibleSelected && !allVisibleSelected;
+                    }}
+                    onChange={toggleAll}
+                    disabled={!canModifyRows || rows.length === 0}
+                    className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
+                    aria-label="选择当前页全部记录"
+                  />
+                </th>
+                <th className="w-12 min-w-10 border-b border-r border-border px-2 py-2 text-right font-normal text-muted-foreground">#</th>
+                {visibleColumns.map((column) => {
+                  const activeSort = sort?.column === column.name;
+                  return (
+                    <th
+                      key={column.name}
+                      aria-sort={activeSort ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}
+                      className={cn("group relative border-b border-r border-border/80 p-0", activeSort && "bg-primary-soft")}
+                      style={{ width: columnWidths[column.name], minWidth: Math.min(120, columnWidths[column.name] ?? 120) }}
                     >
-                      {column.primary_key && <KeyRound className="h-3 w-3 shrink-0 text-warning" />}
-                      <span className="truncate">{column.name}</span>
-                      {activeSort ? (
-                        sort.direction === "asc" ? <ArrowUp className="h-3 w-3 shrink-0 text-primary" /> : <ArrowDown className="h-3 w-3 shrink-0 text-primary" />
-                      ) : (
-                        <ArrowUpDown className="h-3 w-3 shrink-0 text-muted-foreground/40 opacity-0 group-hover:opacity-100" />
-                      )}
-                    </button>
-                    <span
-                      role="separator"
-                      aria-orientation="vertical"
-                      onPointerDown={(event) => startResize(column.name, event)}
-                      className="absolute right-0 top-0 h-full w-1 cursor-col-resize hover:bg-primary/40"
-                    />
-                  </th>
+                      <button
+                        type="button"
+                        className="flex min-h-12 w-full flex-col justify-center gap-0.5 overflow-hidden px-3 py-1.5 text-left hover:text-primary"
+                        onClick={() => changeSort(column)}
+                        title={`${column.name} · ${column.data_type} · 点击排序`}
+                      >
+                        <span className="flex w-full items-center gap-1.5">
+                          {column.primary_key && <KeyRound className="h-3 w-3 shrink-0 text-warning" />}
+                          <span className="truncate font-semibold">{column.name}</span>
+                          <span className="ml-auto shrink-0">
+                            {activeSort ? (
+                              sort.direction === "asc" ? <ArrowUp className="h-3 w-3 text-primary" /> : <ArrowDown className="h-3 w-3 text-primary" />
+                            ) : (
+                              <ArrowUpDown className="h-3 w-3 text-muted-foreground/40 group-hover:text-muted-foreground" />
+                            )}
+                          </span>
+                        </span>
+                        <span className="truncate font-mono text-[10px] font-normal text-muted-foreground">
+                          {column.data_type}{column.length ? `(${column.length})` : ""}
+                        </span>
+                      </button>
+                      <span
+                        role="separator"
+                        aria-orientation="vertical"
+                        onPointerDown={(event) => startResize(column.name, event)}
+                        className="absolute right-0 top-0 h-full w-1 cursor-col-resize hover:bg-primary/40"
+                      />
+                    </th>
+                  );
+                })}
+                <th scope="col" className="sticky right-0 min-w-9 border-b border-border bg-panel-subtle"><span className="sr-only">编辑</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => {
+                const id = rowIdentity(row, keyColumns);
+                const isSelected = canModifyRows && selected.has(id);
+                return (
+                  <tr key={`${id}-${rowIndex}`} className={cn("group hover:bg-primary-soft/55", isSelected ? "bg-primary-soft" : "even:bg-panel-subtle/60")}>
+                    <td className="border-b border-r border-border px-2 py-1.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleRow(row)}
+                        disabled={!canModifyRows}
+                        className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
+                        aria-label={`选择第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
+                      />
+                    </td>
+                    <td className="border-b border-r border-border px-2 py-1.5 text-right font-mono text-[11px] text-muted-foreground">
+                      {(page - 1) * pageSize + rowIndex + 1}
+                    </td>
+                    {visibleColumns.map((column) => {
+                      const value = row.values[column.name];
+                      const isNull = value === null || value === undefined;
+                      const text = displayCellValue(value);
+                      const isLong = text.length > 80;
+                      return (
+                        <td
+                          key={column.name}
+                          className="max-w-md border-b border-r border-border px-3 py-1.5"
+                          title={isLong ? `${text.slice(0, 500)}${text.length > 500 ? "…" : ""}` : text}
+                        >
+                          <button
+                            type="button"
+                            disabled={!currentPageReady}
+                            className={cn(
+                              "flex w-full items-center gap-1.5 truncate text-left font-mono text-xs leading-5",
+                              isNull && "italic text-muted-foreground",
+                              isJsonColumn(column) && !isNull && "text-sky-600 dark:text-sky-400",
+                            )}
+                            onClick={() => setCellDetail({ column, value })}
+                            onDoubleClick={() => canModifyRows && setEditing({ mode: "update", row })}
+                            title={canModifyRows ? "单击查看完整内容，双击编辑" : "查看完整内容"}
+                          >
+                            <span className="truncate">{text}</span>
+                            {isLong && <Maximize2 className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />}
+                          </button>
+                        </td>
+                      );
+                    })}
+                    <td className={cn("sticky right-0 border-b border-border px-1.5 py-1 text-center group-hover:bg-primary-soft", isSelected ? "bg-primary-soft" : "bg-panel")}>
+                      <button
+                        type="button"
+                        className="rounded p-1 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-30"
+                        onClick={() => setEditing({ mode: "update", row })}
+                        disabled={!canModifyRows}
+                        title={canModifyRows ? "编辑记录" : "暂不可编辑"}
+                        aria-label={`编辑第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </td>
+                  </tr>
                 );
               })}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, rowIndex) => {
-              const id = rowIdentity(row, keyColumns);
-              const isSelected = canEdit && selected.has(id);
-              return (
-                <tr key={`${id}-${rowIndex}`} className={cn("group hover:bg-muted/30", isSelected && "bg-primary-soft/60")}>
-                  <td className="border-b border-r border-border px-2 py-1.5 text-center">
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => toggleRow(row)}
-                      disabled={!canEdit}
-                      className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
-                      aria-label={`选择第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
-                    />
-                  </td>
-                  <td className="border-b border-r border-border px-2 py-1.5 text-right font-mono text-[10px] text-muted-foreground">
-                    {(page - 1) * pageSize + rowIndex + 1}
-                  </td>
-                  {visibleColumns.map((column) => {
-                    const value = row.values[column.name];
-                    const isNull = value === null || value === undefined;
-                    const text = displayCellValue(value);
-                    const isLong = text.length > 80;
-                    return (
-                      <td
-                        key={column.name}
-                        className={cn(
-                          "max-w-md border-b border-r border-border px-2 py-1.5 last:border-r-0",
-                          column.primary_key && "bg-warning-soft/20",
-                        )}
-                        title={isLong ? `${text.slice(0, 500)}${text.length > 500 ? "…" : ""}` : text}
-                      >
-                        <button
-                          type="button"
-                          className={cn(
-                            "flex w-full items-center gap-1.5 truncate text-left font-mono text-[11px] leading-5",
-                            isNull && "italic text-muted-foreground",
-                            isJsonColumn(column) && !isNull && "text-sky-600 dark:text-sky-400",
-                          )}
-                          onClick={() => setCellDetail({ column, value })}
-                          onDoubleClick={() => canEdit && setEditing({ mode: "update", row })}
-                          title="单击查看完整内容，双击编辑"
-                        >
-                          <span className="truncate">{text}</span>
-                          {isLong && <Maximize2 className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />}
-                        </button>
-                      </td>
-                    );
-                  })}
-                  <td className="sticky right-0 border-b border-l border-border bg-panel px-1.5 py-1 text-center">
-                    <button
-                      type="button"
-                      className="rounded p-1 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100 disabled:opacity-30"
-                      onClick={() => setEditing({ mode: "update", row })}
-                      disabled={!canEdit}
-                      title={canEdit ? "编辑记录" : "无主键，无法编辑"}
-                      aria-label={`编辑第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
+              {dataQuery.isError && (
+                <tr>
+                  <td colSpan={visibleColumns.length + 3} className="px-4 py-10 text-center">
+                    <div role="alert">
+                      <ShieldAlert className="mx-auto mb-2 size-5 text-danger" />
+                      <p className="font-semibold">无法读取记录</p>
+                      <p className="mx-auto mt-1 max-w-lg whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{dataQuery.error.message}</p>
+                    </div>
+                    <Button size="sm" disabled={dataQuery.isFetching} onClick={refresh} className="mt-3">重试</Button>
                   </td>
                 </tr>
-              );
-            })}
-            {rows.length === 0 && !dataQuery.isFetching && (
-              <tr>
-                <td colSpan={visibleColumns.length + 3} className="px-4 py-16 text-center text-muted-foreground">
-                  <Rows3 className="mx-auto mb-2 h-7 w-7 opacity-40" />
-                  {filters.length > 0 || search ? "没有符合筛选条件的记录" : "该表暂无数据"}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-        {dataQuery.isFetching && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/10">
-            <div className="h-full w-1/3 animate-pulse-soft bg-primary" />
-          </div>
-        )}
-      </div>
-
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-panel px-3 py-2 text-[11px] text-muted-foreground">
-        <div className="flex items-center gap-2">
-          <span>每页</span>
-          <Select
-            value={pageSize}
-            onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setSelected(new Set()); }}
-            className="h-7 w-20"
-          >
-            {PAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
-          </Select>
-          <span>条</span>
-          {selected.size > 0 && (
-            <button className="ml-2 text-primary hover:underline" onClick={() => setSelected(new Set())}>
-              清除选择 ({selected.size})
-            </button>
+              )}
+              {rows.length === 0 && !dataQuery.isFetching && !dataQuery.isError && (
+                <tr>
+                  <td colSpan={visibleColumns.length + 3} className="px-4 py-16 text-center">
+                    <span className="mx-auto mb-2.5 grid size-10 place-items-center rounded-xl border border-border bg-panel-subtle text-muted-foreground"><Rows3 className="size-[18px]" /></span>
+                    <p className="font-medium">{filterCount ? "没有符合筛选条件的记录" : "该表暂无数据"}</p>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          {dataQuery.isFetching && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/10">
+              <div className="h-full w-1/3 animate-pulse-soft bg-primary" />
+            </div>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          {total !== undefined && <span>第 {formatNumber((page - 1) * pageSize + 1)}–{formatNumber(Math.min(page * pageSize, total))} 行，共 {formatNumber(total)} 行</span>}
-          <Button variant="ghost" size="icon-sm" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page <= 1 || dataQuery.isFetching} title="上一页">
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </Button>
-          <span className="min-w-16 text-center tabular-nums">{page} / {pageCount}</span>
-          <Button variant="ghost" size="icon-sm" onClick={() => setPage((current) => Math.min(pageCount, current + 1))} disabled={page >= pageCount || dataQuery.isFetching} title="下一页">
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Button>
+
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            {dataQuery.isError ? <span>读取失败</span> : !currentPageReady ? <span>正在读取记录…</span> : (
+              <span className="tabular-nums">{total === undefined ? `${rows.length} 行` : `共 ${formatNumber(total)} 行`}</span>
+            )}
+            {total !== undefined && total > 0 && (
+              <span className="tabular-nums">
+                · {formatNumber((page - 1) * pageSize + 1)}–{formatNumber(Math.min(page * pageSize, total))}
+              </span>
+            )}
+            {data && <span className="hidden items-center gap-1 @min-[580px]:inline-flex"><Clock3 className="size-3" />{formatDuration(data.duration_ms)}</span>}
+            {selected.size > 0 && (
+              <button className="whitespace-nowrap text-primary hover:underline" onClick={() => setSelected(new Set())}>
+                清除已选 {selected.size} 行
+              </button>
+            )}
+          </div>
+          <div className="ml-auto flex items-center gap-1.5 whitespace-nowrap">
+            <button
+              type="button"
+              className="grid size-7 place-items-center rounded-md border border-border bg-panel transition-colors hover:bg-muted disabled:opacity-40"
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={page <= 1 || dataQuery.isFetching}
+              title="上一页"
+              aria-label="上一页"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-10 px-1 text-center font-medium tabular-nums text-foreground">{page} <span className="font-normal text-muted-foreground">/ {currentPageReady ? pageCount : "—"}</span></span>
+            <button
+              type="button"
+              className="grid size-7 place-items-center rounded-md border border-border bg-panel transition-colors hover:bg-muted disabled:opacity-40"
+              onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+              disabled={!currentPageReady || page >= pageCount || dataQuery.isFetching}
+              title="下一页"
+              aria-label="下一页"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <span className="mx-1 h-4 w-px bg-border" />
+            <Select
+              value={pageSize}
+              onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setSelected(new Set()); }}
+              className="h-7 w-[76px] rounded-md px-1.5 text-xs"
+              aria-label="每页条数"
+            >
+              {PAGE_SIZES.map((size) => <option key={size} value={size}>{size} / 页</option>)}
+            </Select>
+            <span className="ml-1 hidden @min-[510px]:inline">跳至</span>
+            <input
+              value={jumpPage}
+              disabled={!currentPageReady}
+              onChange={(event) => setJumpPage(event.target.value.replace(/\D/g, ""))}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                const target = Number(jumpPage);
+                if (target >= 1) setPage(Math.min(pageCount, target));
+                setJumpPage("");
+              }}
+              className="h-7 w-10 rounded-md border border-border bg-panel px-1 text-center text-xs outline-none focus:border-primary/60 focus:ring-2 focus:ring-primary/10"
+              aria-label="跳转页码"
+              title="输入页码，按 Enter 跳转"
+            />
+          </div>
         </div>
       </div>
 
@@ -595,6 +824,48 @@ export function DataBrowser(props: DataBrowserProps) {
         loading={deleting}
       />
     </div>
+  );
+}
+
+function QuickQueryField({
+  label,
+  value,
+  onChange,
+  onApply,
+  onClear,
+  placeholder,
+  className,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  onApply: () => void;
+  onClear?: () => void;
+  placeholder: string;
+  className?: string;
+}) {
+  return (
+    <form
+      onSubmit={(event) => { event.preventDefault(); onApply(); }}
+      className={cn("flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-panel px-2.5 focus-within:border-primary/55", className)}
+    >
+      <span className="shrink-0 font-mono text-[11px] font-medium text-primary">{label}</span>
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        className="h-8 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-muted-foreground/80 focus-visible:outline-none"
+        aria-label={label}
+      />
+      {value && onClear && (
+        <button type="button" onClick={onClear} className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" title={`清除 ${label}`} aria-label={`清除 ${label}`}>
+          <X className="size-3.5" />
+        </button>
+      )}
+      <button type="submit" className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-primary-soft hover:text-primary" title={`应用 ${label}`} aria-label={`应用 ${label}`}>
+        <CornerDownLeft className="size-3.5" />
+      </button>
+    </form>
   );
 }
 

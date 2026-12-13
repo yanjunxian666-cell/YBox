@@ -66,10 +66,34 @@ export function RowEditorDialog({
   };
 
   const submit = async () => {
+    if (target.mode === "update" && keyColumns.length === 0) {
+      setValidationError("该表没有声明主键，无法安全更新行。");
+      return;
+    }
+    const editableColumns = target.mode === "update"
+      ? columns.filter((column) => !keyColumns.some((key) => key.name === column.name))
+      : columns;
+    if (target.mode === "update" && editableColumns.length === 0) {
+      setValidationError("该表只有主键字段，没有可更新的数据。");
+      return;
+    }
+    const changes = editableColumns.map(({ name }) => [
+      name,
+      nullFields.has(name) ? null : (values[name] ?? ""),
+    ] as const).filter(([name, value]) => target.mode === "insert"
+      ? value !== ""
+      : value !== serializeCellValue(target.row?.values[name]));
+    const submittedValues = Object.fromEntries(changes);
+    if (target.mode === "update" && changes.length === 0) {
+      setValidationError("没有需要保存的更改。");
+      return;
+    }
     const missing = columns.filter(
       (column) =>
         !column.nullable &&
-        (target.mode === "update" || !isGeneratedOnInsert(column, keyColumns)) &&
+        (target.mode === "update"
+          ? Object.hasOwn(submittedValues, column.name)
+          : !isGeneratedOnInsert(column, keyColumns)) &&
         !nullFields.has(column.name) &&
         !values[column.name]?.trim(),
     );
@@ -77,39 +101,13 @@ export function RowEditorDialog({
       setValidationError(`必填字段不能为空：${missing.map((column) => column.name).join("、")}`);
       return;
     }
-    if (target.mode === "update" && keyColumns.length === 0) {
-      setValidationError("该表没有声明主键，无法安全更新行。");
-      return;
-    }
-    if (target.mode === "update" && columns.every((column) => keyColumns.some((key) => key.name === column.name))) {
-      setValidationError("该表只有主键字段，没有可更新的数据。");
-      return;
-    }
     setSubmitting(true);
     try {
-      const nonEmpty = Object.fromEntries(
-        Object.entries(values)
-          .filter(
-            ([name, value]) => {
-              const column = columns.find((candidate) => candidate.name === name);
-              if (target.mode === "update") {
-                return value !== "" || column?.nullable || column?.auto_increment || nullFields.has(name);
-              }
-              return value !== "" || nullFields.has(name);
-            },
-          )
-          .filter(
-            ([name]) =>
-              target.mode !== "update" ||
-              !keyColumns.some((column) => column.name === name),
-          )
-          .map(([name, value]) => [name, nullFields.has(name) ? null : value]),
-      );
       if (target.mode === "insert") {
-        await onSubmit(nonEmpty, "insert");
+        await onSubmit(submittedValues, "insert");
       } else if (target.row) {
         const keyValues = rowKeyValues(target.row, keyColumns);
-        await onSubmit(nonEmpty, "update", keyValues);
+        await onSubmit(submittedValues, "update", keyValues);
       }
       onClose();
     } catch (error) {
@@ -127,7 +125,7 @@ export function RowEditorDialog({
       description={
         target.mode === "insert"
           ? "未填写且可为 NULL 的字段将使用 NULL；自增字段请留空。"
-          : "更新通过完整主键定位当前行，不会执行无 WHERE 条件更新。"
+          : "更新通过完整主键定位当前行，只保存修改过的字段。"
       }
       className="max-w-2xl"
       footer={

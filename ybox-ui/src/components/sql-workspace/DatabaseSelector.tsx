@@ -75,14 +75,14 @@ export function DatabaseSelector({
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         className={cn(
-          "flex h-8 min-w-40 max-w-64 items-center gap-2 rounded-md border border-border bg-panel px-2.5 text-xs outline-none transition-colors hover:bg-muted disabled:opacity-50",
-          open && "border-primary/50",
+          "flex h-9 min-w-32 max-w-48 items-center gap-2 rounded-lg border border-border bg-panel px-3 text-xs outline-none transition-colors hover:border-border-strong hover:bg-muted/40 disabled:opacity-50",
+          open && "border-primary/50 ring-2 ring-primary/10",
         )}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={value || "选择数据库"}
       >
-        <Database className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <Database className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate font-medium">{value || "选择数据库"}</span>
         {databasesQuery.isFetching ? (
           <LoaderCircle className="ml-auto h-3 w-3 shrink-0 animate-spin text-muted-foreground" />
@@ -92,7 +92,7 @@ export function DatabaseSelector({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-10 z-50 w-72 overflow-hidden rounded-lg border border-border bg-panel shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1.5 w-64 overflow-hidden rounded-xl border border-border bg-panel shadow-lg">
           <div className="relative border-b border-border p-2">
             <Search className="pointer-events-none absolute left-4 top-4 h-3.5 w-3.5 text-muted-foreground" />
             <input
@@ -100,7 +100,7 @@ export function DatabaseSelector({
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="搜索数据库…"
-              className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-2 text-xs outline-none focus:border-primary"
+              className="h-8 w-full rounded-lg border border-border bg-background pl-7 pr-2 text-xs outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-primary/10"
             />
           </div>
           <div className="max-h-72 overflow-y-auto p-1" role="listbox" aria-label="数据库">
@@ -131,15 +131,17 @@ export function DatabaseSelector({
                     setOpen(false);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs hover:bg-muted",
-                    selected && "bg-primary-soft text-primary",
+                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted",
+                    selected && "bg-primary-soft/80 text-primary",
                     system && !selected && "text-muted-foreground",
                   )}
                 >
-                  <Database className={cn("h-3.5 w-3.5 shrink-0", system ? "opacity-50" : "text-amber-500")} />
+                  <Database className={cn("size-3.5 shrink-0", selected ? "text-primary" : "text-muted-foreground")} />
                   <span className="truncate font-mono">{database.name}</span>
-                  {system && <span className="ml-auto text-[9px] uppercase tracking-wide opacity-60">system</span>}
-                  {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0" />}
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {system && <span className="text-[11px] text-muted-foreground">系统库</span>}
+                    {selected && <Check className="size-3.5" />}
+                  </div>
                 </button>
               );
             })}

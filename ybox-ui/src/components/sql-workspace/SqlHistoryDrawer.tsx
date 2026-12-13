@@ -35,24 +35,25 @@ export function SqlHistoryDrawer({
   }, [entries, onlyFavorites, search]);
 
   return (
-    <aside className="absolute inset-y-0 right-0 z-30 flex w-[360px] max-w-[85vw] flex-col border-l border-border bg-panel shadow-2xl">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
-        <History className="h-4 w-4 text-primary" />
-        <h2 className="text-xs font-semibold">查询记录</h2>
-        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">{entries.length}</span>
+    <aside className="absolute inset-y-0 right-0 z-30 flex w-full max-w-[365px] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-lg" aria-label="查询记录">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel-subtle px-3">
+        <History className="size-4 text-primary" />
+        <h2 className="text-sm font-semibold">查询记录</h2>
+        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">{entries.length}</span>
         <div className="flex-1" />
         <button
           type="button"
           onClick={onRefresh}
-          className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           title="刷新历史"
+          aria-label="刷新历史"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", fetching && "animate-spin")} />
         </button>
         <button
           type="button"
           onClick={onClose}
-          className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           title="关闭查询记录"
         >
           <X className="h-4 w-4" />
@@ -66,10 +67,11 @@ export function SqlHistoryDrawer({
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="搜索 SQL、连接或数据库…"
-            className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2 text-xs outline-none focus:border-primary"
+            className="h-8 w-full rounded-lg border border-border bg-panel pl-8 pr-2 text-xs outline-none focus:border-primary"
+            aria-label="搜索查询记录"
           />
         </div>
-        <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <input
             type="checkbox"
             checked={onlyFavorites}
@@ -94,11 +96,11 @@ export function SqlHistoryDrawer({
           </div>
         )}
         {filtered.map((entry) => (
-          <article key={entry.id} className="group border-b border-border px-3 py-3 hover:bg-muted/40">
+          <article key={entry.id} className="border-b border-border px-3 py-3 hover:bg-panel-subtle">
             <div className="flex items-center gap-2">
               <span
                 className={cn(
-                  "rounded px-1.5 py-0.5 text-[9px] font-medium",
+                  "rounded-md px-1.5 py-0.5 text-[11px] font-medium",
                   entry.status === "success"
                     ? "bg-success-soft text-success"
                     : "bg-danger-soft text-danger",
@@ -106,7 +108,7 @@ export function SqlHistoryDrawer({
               >
                 {entry.status === "success" ? "成功" : "失败"}
               </span>
-              <span className="text-[10px] tabular-nums text-muted-foreground">{formatDuration(entry.duration_ms)}</span>
+              <span className="text-[11px] tabular-nums text-muted-foreground">{formatDuration(entry.duration_ms)}</span>
               <div className="ml-auto flex items-center gap-0.5">
                 <button
                   type="button"
@@ -132,12 +134,12 @@ export function SqlHistoryDrawer({
             <button
               type="button"
               onClick={() => onRestore(entry)}
-              className="mt-2 block w-full rounded text-left font-mono text-[11px] leading-5 text-foreground hover:text-primary"
+              className="mt-2 block w-full rounded-md bg-panel-subtle px-2 py-1.5 text-left font-mono text-xs leading-5 text-foreground hover:text-primary"
               title="点击恢复到编辑器"
             >
               <span className="line-clamp-3 whitespace-pre-wrap break-all">{entry.sql}</span>
             </button>
-            <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
               <span className="truncate">{entry.connection_name ?? entry.database}</span>
               <time dateTime={entry.executed_at} className="shrink-0">
                 {new Date(entry.executed_at).toLocaleString("zh-CN", {

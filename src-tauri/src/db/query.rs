@@ -1,4 +1,4 @@
-use super::decode_dynamic;
+use super::{display_rows, mysql_rows, DatabasePool};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlparser::ast::{Expr, LimitClause, Value};
@@ -7,7 +7,6 @@ use sqlparser::{
     dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect},
     parser::Parser,
 };
-use sqlx::{Column, Row};
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,7 +172,7 @@ pub fn parse_statements(
 }
 
 pub async fn execute_sql(
-    pool: &sqlx::AnyPool,
+    pool: &DatabasePool,
     database_type: DatabaseType,
     request: &SqlRequest,
     readonly: bool,
@@ -182,7 +181,7 @@ pub async fn execute_sql(
 }
 
 pub async fn execute_sql_cancellable(
-    pool: &sqlx::AnyPool,
+    pool: &DatabasePool,
     database_type: DatabaseType,
     request: &SqlRequest,
     readonly: bool,
@@ -209,7 +208,7 @@ pub async fn execute_sql_cancellable(
         } else {
             statement.kind.clone()
         };
-        let execution = execute_statement(pool, database_type, statement, request);
+        let execution = execute_statement(pool, statement, request);
         let result = tokio::select! {
             biased;
             _ = async {
@@ -261,54 +260,51 @@ pub async fn execute_sql_cancellable(
 }
 
 async fn execute_statement(
-    pool: &sqlx::AnyPool,
-    database_type: DatabaseType,
+    pool: &DatabasePool,
     statement: &ClassifiedStatement,
     request: &SqlRequest,
 ) -> AppResult<SqlResult> {
     let started = Instant::now();
+    let mut mysql = match pool {
+        DatabasePool::Mysql(pool) => {
+            let connection = pool.acquire().await?;
+            if pool.connect_options().get_database().unwrap_or_default() != request.database {
+                return Err(AppError::validation("当前会话的数据库已改变。请重新选择查询所在的数据库。"));
+            }
+            Some(connection)
+        }
+        DatabasePool::Any(_) => None,
+    };
     match statement.kind {
         StatementKind::Read => {
             let sql = bounded_select_sql(&statement.sql, request.max_rows)
                 .unwrap_or_else(|| statement.sql.clone());
-            let rows = sqlx::query(&sql).fetch_all(pool).await?;
-            let columns: Vec<String> = rows
-                .first()
-                .map(|row| {
-                    row.columns()
-                        .iter()
-                        .map(|column| column.name().to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let truncated = rows.len() > request.max_rows;
-            let rows = rows
-                .into_iter()
-                .take(request.max_rows)
-                .map(|row| {
-                    let mut values = serde_json::Map::new();
-                    for (index, column) in columns.iter().enumerate() {
-                        values.insert(column.clone(), decode_dynamic(&row, index));
-                    }
-                    values
-                })
-                .collect();
+            let result = if let Some(connection) = mysql.as_deref_mut() {
+                let rows = sqlx::query(&sql).fetch_all(connection).await?;
+                display_rows(&rows, request.max_rows, mysql_rows::decode)?
+            } else {
+                pool.fetch_rows(&sql, &[], None, request.max_rows).await?
+            };
             Ok(SqlResult {
-                columns,
-                rows,
+                columns: result.columns,
+                rows: result.rows,
                 affected_rows: None,
                 duration_ms: started.elapsed().as_millis() as u64,
                 statement_type: statement.name.clone(),
-                truncated,
+                truncated: result.truncated,
                 messages: vec![],
             })
         }
         StatementKind::Write | StatementKind::Dangerous | StatementKind::Unknown => {
-            let result = sqlx::query(&statement.sql).execute(pool).await?;
+            let affected_rows = if let Some(connection) = mysql.as_deref_mut() {
+                sqlx::query(&statement.sql).execute(connection).await?.rows_affected()
+            } else {
+                pool.execute(&statement.sql, &[]).await?
+            };
             Ok(SqlResult {
                 columns: vec![],
                 rows: vec![],
-                affected_rows: Some(result.rows_affected()),
+                affected_rows: Some(affected_rows),
                 duration_ms: started.elapsed().as_millis() as u64,
                 statement_type: statement.name.clone(),
                 truncated: false,

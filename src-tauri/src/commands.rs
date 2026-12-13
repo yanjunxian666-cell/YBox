@@ -77,14 +77,31 @@ fn stored_from_input(input: ConnectionInput, id: String) -> StoredConnection {
     }
 }
 
-async fn connection_password(
-    storage: &Storage,
-    stored: &StoredConnection,
-) -> AppResult<Option<String>> {
+fn connection_password(stored: &StoredConnection) -> AppResult<Option<String>> {
     if stored.database_type == DatabaseType::Sqlite {
         return Ok(None);
     }
     security::get_password(&stored.id)
+}
+
+async fn lock_connection(
+    sessions: &tokio::sync::Mutex<SessionManager>,
+    connection_id: &str,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = sessions.lock().await.operation_lock(connection_id);
+    lock.lock_owned().await
+}
+
+async fn database_access(
+    sessions: &tokio::sync::Mutex<SessionManager>,
+    connection_id: &str,
+    database: &str,
+) -> AppResult<db::DatabaseAccess> {
+    sessions
+        .lock()
+        .await
+        .get(connection_id)?
+        .database(Some(database))
 }
 
 #[tauri::command]
@@ -134,11 +151,15 @@ pub async fn delete_connection(
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
 ) -> AppResult<()> {
+    let _operation = lock_connection(&sessions, &connection_id).await;
     if !storage.get_connection(&connection_id)?.is_some() {
         return Err(AppError::validation("Connection was not found"));
     }
     security::delete_password(&connection_id)?;
-    sessions.lock().await.remove(&connection_id);
+    let old_session = sessions.lock().await.remove(&connection_id);
+    if let Some(session) = old_session {
+        session.close().await;
+    }
     storage.delete_connection(&connection_id)?;
     Ok(())
 }
@@ -193,29 +214,26 @@ pub async fn connect_connection(
     storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
+    open_default: Option<bool>,
 ) -> AppResult<SessionInfo> {
+    let _operation = lock_connection(&sessions, &connection_id).await;
     let stored = storage
         .get_connection(&connection_id)?
         .ok_or_else(|| AppError::validation("Connection was not found"))?;
-    let secret = connection_password(&storage, &stored).await?;
-    let pool = db::build_pool(&stored, secret.as_deref(), stored.readonly).await?;
-    let mut sessions = sessions.lock().await;
-    if let Some(old) = sessions.sessions.get(&connection_id) {
-        old.pool.close().await;
+    if let Ok(session) = sessions.lock().await.get(&connection_id) {
+        if session.stored.updated_at == stored.updated_at {
+            return Ok(session.info());
+        }
     }
-    sessions.insert(db::ActiveSession {
-        pool,
-        stored: stored.clone(),
-        active_database: stored.database.clone(),
-        connected_at: chrono::Utc::now(),
-    });
-    Ok(SessionInfo {
-        connection_id: stored.id,
-        database: stored.database.clone(),
-        active_database: stored.database,
-        database_type: stored.database_type,
-        connected_at: chrono::Utc::now(),
-    })
+    let secret = connection_password(&stored)?;
+    let session =
+        db::ActiveSession::connect(stored, secret.as_deref(), open_default.unwrap_or(true)).await?;
+    let info = session.info();
+    let old = sessions.lock().await.insert(session);
+    if let Some(old) = old {
+        old.close().await;
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -223,10 +241,11 @@ pub async fn disconnect_connection(
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
 ) -> AppResult<()> {
-    if let Some(session) = sessions.lock().await.sessions.get(&connection_id).cloned() {
-        session.pool.close().await;
+    let _operation = lock_connection(&sessions, &connection_id).await;
+    let old_session = sessions.lock().await.remove(&connection_id);
+    if let Some(session) = old_session {
+        session.close().await;
     }
-    sessions.lock().await.remove(&connection_id);
     Ok(())
 }
 
@@ -239,97 +258,135 @@ pub async fn list_sessions(
 
 #[tauri::command]
 pub async fn list_databases(
-    storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
 ) -> AppResult<Vec<DatabaseInfo>> {
-    let stored = storage
-        .get_connection(&connection_id)?
-        .ok_or_else(|| AppError::validation("Connection was not found"))?;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
-    let _ = stored;
-    db::list_databases(
-        &session.pool,
-        session.stored.database_type,
-        if session.stored.database_type == DatabaseType::Sqlite {
-            &session.stored.database
-        } else {
-            &session.active_database
-        },
-    )
-    .await
+    refresh_database_catalog(&sessions, &connection_id).await
+}
+
+async fn refresh_database_catalog(
+    sessions: &tokio::sync::Mutex<SessionManager>,
+    connection_id: &str,
+) -> AppResult<Vec<DatabaseInfo>> {
+    let snapshot = || async {
+        let manager = sessions.lock().await;
+        let session = manager.get(connection_id)?;
+        Ok::<_, AppError>((
+            session.database(None).ok(),
+            session.stored.clone(),
+            session.connected_at,
+            session.catalog.clone(),
+        ))
+    };
+    let mut current = snapshot().await?;
+    let operation = if current.0.is_none() {
+        let operation = lock_connection(sessions, connection_id).await;
+        current = snapshot().await?;
+        Some(operation)
+    } else {
+        None
+    };
+    let (access, stored, connected_at, cached) = current;
+    let catalog = if let Some(access) = access {
+        drop(operation);
+        db::list_databases(&access.pool, access.database_type, &stored.database).await?
+    } else {
+        let Ok(password) = connection_password(&stored) else {
+            return Ok(cached);
+        };
+        let Ok(discovery) = db::ActiveSession::connect(stored, password.as_deref(), false).await
+        else {
+            return Ok(cached);
+        };
+        discovery.catalog
+    };
+    if let Ok(session) = sessions.lock().await.get_mut(connection_id) {
+        if session.connected_at == connected_at {
+            session.catalog = catalog.clone();
+        }
+    }
+    Ok(catalog)
 }
 
 #[tauri::command]
 pub async fn select_database(
-    storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
     database: String,
 ) -> AppResult<SessionInfo> {
-    if database.trim().is_empty() {
-        return Err(AppError::validation("Database name is required"));
-    }
-    if database == "main" {
-        let sessions = sessions.lock().await;
-        let session = sessions
-            .get(&connection_id)
-            .map_err(|_| AppError::validation("Connection is not connected"))?;
-        if session.stored.database_type == DatabaseType::Sqlite {
-            return Ok(SessionInfo {
-                connection_id: session.stored.id.clone(),
-                database: session.active_database.clone(),
-                active_database: session.active_database.clone(),
-                database_type: session.stored.database_type,
-                connected_at: session.connected_at,
-            });
+    select_database_session(&sessions, &connection_id, &database, connection_password).await
+}
+
+async fn select_database_session(
+    sessions: &tokio::sync::Mutex<SessionManager>,
+    connection_id: &str,
+    database: &str,
+    password: impl FnOnce(&StoredConnection) -> AppResult<Option<String>>,
+) -> AppResult<SessionInfo> {
+    let _operation = lock_connection(sessions, connection_id).await;
+    let (name, target) = {
+        let mut manager = sessions.lock().await;
+        let session = manager.get_mut(connection_id)?;
+        let name = session.database_name(database)?.to_owned();
+        if session.select_database(&name) {
+            return Ok(session.info());
         }
-    }
-    let existing = {
-        let sessions = sessions.lock().await;
-        sessions
-            .get(&connection_id)
-            .cloned()
-            .map_err(|_| AppError::validation("Connection is not connected"))?
+        let mut target = session.stored.clone();
+        if target.database_type != DatabaseType::Sqlite {
+            target.database.clone_from(&name);
+        }
+        (name, target)
     };
-    if existing.stored.database_type == DatabaseType::Sqlite && database != "main" {
-        return Err(AppError::validation("SQLite 当前仅支持 main 数据库。"));
-    }
-    let secret = connection_password(&storage, &existing.stored).await?;
-    let mut target = existing.stored.clone();
-    target.database = database.clone();
+    let secret = password(&target)?;
     let pool = db::build_pool(&target, secret.as_deref(), target.readonly).await?;
-    let mut sessions = sessions.lock().await;
-    let session = sessions
-        .sessions
-        .get_mut(&connection_id)
-        .ok_or_else(|| AppError::validation("Connection is not connected"))?;
-    let old_pool = std::mem::replace(&mut session.pool, pool);
-    session.active_database = database.clone();
-    old_pool.close().await;
-    Ok(SessionInfo {
-        connection_id: session.stored.id.clone(),
-        database: session.active_database.clone(),
-        active_database: session.active_database.clone(),
-        database_type: session.stored.database_type,
-        connected_at: session.connected_at,
-    })
+    let mut manager = sessions.lock().await;
+    let session = manager.get_mut(connection_id)?;
+    session.insert_database(name, pool);
+    Ok(session.info())
+}
+
+#[tauri::command]
+pub async fn disconnect_database(
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
+    connection_id: String,
+    database: String,
+) -> AppResult<SessionInfo> {
+    disconnect_database_session(&sessions, &connection_id, &database).await
+}
+
+async fn disconnect_database_session(
+    sessions: &tokio::sync::Mutex<SessionManager>,
+    connection_id: &str,
+    database: &str,
+) -> AppResult<SessionInfo> {
+    let _operation = lock_connection(sessions, connection_id).await;
+    let (pool, info) = {
+        let mut manager = sessions.lock().await;
+        let session = manager.get_mut(connection_id)?;
+        let name = session.database_name(database)?.to_owned();
+        let pool = session.remove_database(&name);
+        let info = session.info();
+        manager.cancel_scoped_queries(connection_id, Some(&name));
+        (pool, info)
+    };
+    if let Some(pool) = pool {
+        pool.close().await;
+    }
+    Ok(info)
 }
 
 #[tauri::command]
 pub async fn list_schemas(
-    storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     connection_id: String,
+    database: Option<String>,
 ) -> AppResult<Vec<SchemaInfo>> {
-    let _ = storage;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
-    db::list_schemas(
-        &session.pool,
-        session.stored.database_type,
-        &session.active_database,
-    )
-    .await
+    let access = sessions
+        .lock()
+        .await
+        .get(&connection_id)?
+        .database(database.as_deref())?;
+    db::list_schemas(&access.pool, access.database_type, &access.database).await
 }
 
 #[tauri::command]
@@ -341,11 +398,11 @@ pub async fn list_tables(
     schema: Option<String>,
 ) -> AppResult<Vec<TableSummary>> {
     let _ = storage;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
+    let access = database_access(&sessions, &connection_id, &database).await?;
     db::list_tables(
-        &session.pool,
-        session.stored.database_type,
-        &database,
+        &access.pool,
+        access.database_type,
+        &access.database,
         schema.as_deref(),
     )
     .await
@@ -361,11 +418,11 @@ pub async fn get_table_metadata(
     table: String,
 ) -> AppResult<TableMetadata> {
     let _ = storage;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
+    let access = database_access(&sessions, &connection_id, &database).await?;
     db::get_table_metadata(
-        &session.pool,
-        session.stored.database_type,
-        &database,
+        &access.pool,
+        access.database_type,
+        &access.database,
         schema.as_deref(),
         &table,
     )
@@ -381,11 +438,11 @@ pub async fn get_er_model(
     schema: Option<String>,
 ) -> AppResult<ErModel> {
     let _ = storage;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
+    let access = database_access(&sessions, &connection_id, &database).await?;
     db::get_er_model(
-        &session.pool,
-        session.stored.database_type,
-        &database,
+        &access.pool,
+        access.database_type,
+        &access.database,
         schema.as_deref(),
     )
     .await
@@ -400,11 +457,11 @@ pub async fn get_overview(
     schema: Option<String>,
 ) -> AppResult<DatabaseOverview> {
     let _ = storage;
-    let session = sessions.lock().await.get(&connection_id)?.clone();
+    let access = database_access(&sessions, &connection_id, &database).await?;
     db::get_overview(
-        &session.pool,
-        session.stored.database_type,
-        &database,
+        &access.pool,
+        access.database_type,
+        &access.database,
         schema.as_deref(),
     )
     .await
@@ -417,11 +474,11 @@ pub async fn get_object_counts(
     database: String,
     schema: Option<String>,
 ) -> AppResult<DatabaseObjectCounts> {
-    let session = sessions.lock().await.get(&connection_id)?.clone();
+    let access = database_access(&sessions, &connection_id, &database).await?;
     db::get_object_counts(
-        &session.pool,
-        session.stored.database_type,
-        &database,
+        &access.pool,
+        access.database_type,
+        &access.database,
         schema.as_deref(),
     )
     .await
@@ -434,12 +491,12 @@ pub async fn get_table_data(
     request: TableDataRequest,
 ) -> AppResult<TableDataResult> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::get_table_data(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -451,12 +508,12 @@ pub async fn insert_row(
     request: RowMutationRequest,
 ) -> AppResult<u64> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::insert_row(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -468,12 +525,12 @@ pub async fn update_row(
     request: UpdateRowRequest,
 ) -> AppResult<u64> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::update_row(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -485,12 +542,12 @@ pub async fn delete_rows(
     request: DeleteRowsRequest,
 ) -> AppResult<u64> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::delete_rows(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -501,27 +558,38 @@ pub async fn execute_sql(
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     request: SqlRequest,
 ) -> AppResult<SqlResult> {
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
-    let cancellation = request.query_id.as_ref().map(|_| tokio_util::sync::CancellationToken::new());
-    if let (Some(query_id), Some(token)) = (request.query_id.as_ref(), cancellation.as_ref()) {
-        sessions.lock().await.register_query(query_id.clone(), token.clone());
-    }
+    let query_id = request
+        .query_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let access = {
+        let mut manager = sessions.lock().await;
+        let access = manager
+            .get(&request.connection_id)?
+            .database(Some(&request.database))?;
+        manager.register_query(
+            query_id.clone(),
+            request.connection_id.clone(),
+            access.database.clone(),
+            cancellation.clone(),
+        );
+        access
+    };
     let result = db::execute_sql_cancellable(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
-        cancellation,
+        access.readonly,
+        Some(cancellation),
     )
     .await;
-    if let Some(query_id) = request.query_id.as_deref() {
-        sessions.lock().await.remove_query(query_id);
-    }
+    sessions.lock().await.remove_query(&query_id);
     let now = chrono::Utc::now().to_rfc3339();
     let entry = SqlHistoryEntry {
         id: uuid::Uuid::new_v4().to_string(),
         connection_id: request.connection_id,
-        connection_name: Some(session.stored.name.clone()),
+        connection_name: Some(access.connection_name),
         database: request.database.clone(),
         sql: request.sql.clone(),
         status: if result.is_ok() { "success" } else { "error" }.into(),
@@ -552,12 +620,12 @@ pub async fn create_table(
     request: CreateTableRequest,
 ) -> AppResult<()> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::create_table(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -569,12 +637,12 @@ pub async fn add_column(
     request: AddColumnRequest,
 ) -> AppResult<()> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::add_column(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -586,12 +654,12 @@ pub async fn create_index(
     request: CreateIndexRequest,
 ) -> AppResult<()> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::create_index(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -603,12 +671,12 @@ pub async fn drop_object(
     request: DropObjectRequest,
 ) -> AppResult<()> {
     let _ = storage;
-    let session = sessions.lock().await.get(&request.connection_id)?.clone();
+    let access = database_access(&sessions, &request.connection_id, &request.database).await?;
     db::drop_object(
-        &session.pool,
-        session.stored.database_type,
+        &access.pool,
+        access.database_type,
         &request,
-        session.stored.readonly,
+        access.readonly,
     )
     .await
 }
@@ -620,12 +688,13 @@ pub async fn export_data(
     request: ExportRequest,
 ) -> AppResult<ExportResult> {
     let _ = storage;
-    let session = sessions
-        .lock()
-        .await
-        .get(&request.data.connection_id)?
-        .clone();
-    db::export_table(&session.pool, session.stored.database_type, &request).await
+    let access = database_access(
+        &sessions,
+        &request.data.connection_id,
+        &request.data.database,
+    )
+    .await?;
+    db::export_table(&access.pool, access.database_type, &request).await
 }
 
 #[tauri::command]
@@ -708,4 +777,210 @@ pub async fn get_setting(storage: State<'_, Storage>, key: String) -> AppResult<
 #[tauri::command]
 pub async fn set_setting(storage: State<'_, Storage>, key: String, value: Value) -> AppResult<()> {
     storage.set_setting(&key, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::Mutex;
+
+    fn stored_connection(database_type: DatabaseType, database: String) -> StoredConnection {
+        StoredConnection {
+            id: "independent-databases".into(),
+            name: "Isolated database fixture".into(),
+            group_name: None,
+            database_type,
+            host: None,
+            port: None,
+            database,
+            username: None,
+            ssl_mode: None,
+            connect_timeout_secs: Some(5),
+            readonly: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_catalog_stays_available_after_disconnecting_main() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let stored = stored_connection(
+            DatabaseType::Sqlite,
+            file.path().to_string_lossy().into_owned(),
+        );
+        let session = db::ActiveSession::connect(stored.clone(), None, false)
+            .await
+            .unwrap();
+        assert!(session.info().connected_databases.is_empty());
+        assert_eq!(session.catalog[0].name, "main");
+        let sessions = Mutex::new(SessionManager::default());
+        sessions.lock().await.insert(session);
+
+        let opened = select_database_session(&sessions, &stored.id, "main", connection_password)
+            .await
+            .unwrap();
+        assert_eq!(opened.active_database, "main");
+        assert_eq!(opened.connected_databases, ["main"]);
+        assert!(database_access(&sessions, &stored.id, &stored.database)
+            .await
+            .is_ok());
+
+        let closed = disconnect_database_session(&sessions, &stored.id, "main")
+            .await
+            .unwrap();
+        assert!(closed.active_database.is_empty());
+        assert!(closed.connected_databases.is_empty());
+        assert!(database_access(&sessions, &stored.id, "main")
+            .await
+            .is_err());
+        assert_eq!(
+            sessions.lock().await.get(&stored.id).unwrap().catalog[0].name,
+            "main"
+        );
+
+        sessions.lock().await.get_mut(&stored.id).unwrap().catalog[0].name = "cached".into();
+        let refreshed = refresh_database_catalog(&sessions, &stored.id)
+            .await
+            .unwrap();
+        assert_eq!(refreshed[0].name, "main");
+        assert!(database_access(&sessions, &stored.id, "main")
+            .await
+            .is_err());
+
+        sessions
+            .lock()
+            .await
+            .get_mut(&stored.id)
+            .unwrap()
+            .stored
+            .database = file
+            .path()
+            .join("missing.sqlite")
+            .to_string_lossy()
+            .into_owned();
+        let fallback = refresh_database_catalog(&sessions, &stored.id)
+            .await
+            .unwrap();
+        assert_eq!(fallback[0].name, "main");
+    }
+
+    async fn fixture_rows(
+        sessions: &Mutex<SessionManager>,
+        connection_id: &str,
+        database: &str,
+    ) -> AppResult<(u64, Vec<u64>)> {
+        let access = database_access(sessions, connection_id, database).await?;
+        let request = SqlRequest {
+            connection_id: connection_id.into(),
+            database: database.into(),
+            schema: None,
+            sql: "SELECT CONNECTION_ID() AS physical_session, id FROM advertisements ORDER BY id"
+                .into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: None,
+            query_id: None,
+        };
+        let result = db::execute_sql(
+            &access.pool,
+            access.database_type,
+            &request,
+            access.readonly,
+        )
+        .await?;
+        let session_id = result.rows[0]["physical_session"].as_u64().unwrap();
+        let rows = result
+            .rows
+            .iter()
+            .map(|row| row["id"].as_u64().unwrap())
+            .collect();
+        Ok((session_id, rows))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated two-database MySQL fixture"]
+    async fn mysql_database_connections_are_independent() {
+        let first = "ybox_type_fixture";
+        let second = "ybox_type_fixture_switch";
+        let mut stored = stored_connection(DatabaseType::Mysql, first.into());
+        stored.host = Some("127.0.0.1".into());
+        stored.port = Some(
+            std::env::var("YBOX_MYSQL_TEST_PORT")
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        stored.username = Some(std::env::var("YBOX_MYSQL_TEST_USERNAME").unwrap());
+        stored.ssl_mode = Some("required".into());
+        let password = std::env::var("YBOX_MYSQL_TEST_PASSWORD").unwrap();
+        let credentials = |_: &StoredConnection| Ok(Some(password.clone()));
+        let session = db::ActiveSession::connect(stored.clone(), Some(&password), true)
+            .await
+            .unwrap();
+        assert_eq!(session.info().connected_databases, [first]);
+        let sessions = Mutex::new(SessionManager::default());
+        sessions.lock().await.insert(session);
+
+        let opened = select_database_session(&sessions, &stored.id, second, credentials)
+            .await
+            .unwrap();
+        assert_eq!(opened.active_database, second);
+        assert_eq!(opened.connected_databases, [first, second]);
+        let first_access = database_access(&sessions, &stored.id, first).await.unwrap();
+        let (first_rows, second_rows) = tokio::try_join!(
+            fixture_rows(&sessions, &stored.id, first),
+            fixture_rows(&sessions, &stored.id, second)
+        )
+        .unwrap();
+        assert_eq!(first_rows.1, [1, 2]);
+        assert_eq!(second_rows.1, [9]);
+        assert_ne!(first_rows.0, second_rows.0);
+
+        let selected = select_database_session(&sessions, &stored.id, first, |_| {
+            panic!("selecting an open database should reuse its pool")
+        })
+        .await
+        .unwrap();
+        assert_eq!(selected.active_database, first);
+        assert_eq!(
+            fixture_rows(&sessions, &stored.id, first).await.unwrap(),
+            first_rows
+        );
+        let closed = disconnect_database_session(&sessions, &stored.id, first)
+            .await
+            .unwrap();
+        assert_eq!(closed.active_database, second);
+        assert_eq!(closed.connected_databases, [second]);
+        let db::DatabasePool::Mysql(first_pool) = first_access.pool else {
+            panic!("expected MySQL pool")
+        };
+        assert!(first_pool.is_closed());
+        assert!(database_access(&sessions, &stored.id, first).await.is_err());
+        assert_eq!(
+            fixture_rows(&sessions, &stored.id, second).await.unwrap(),
+            second_rows
+        );
+
+        let reopened = select_database_session(&sessions, &stored.id, first, credentials)
+            .await
+            .unwrap();
+        assert_eq!(reopened.connected_databases, [first, second]);
+        assert_ne!(
+            fixture_rows(&sessions, &stored.id, first).await.unwrap().0,
+            first_rows.0
+        );
+        disconnect_database_session(&sessions, &stored.id, first)
+            .await
+            .unwrap();
+        let closed = disconnect_database_session(&sessions, &stored.id, second)
+            .await
+            .unwrap();
+        assert!(closed.active_database.is_empty());
+        assert!(closed.connected_databases.is_empty());
+        let manager = sessions.lock().await;
+        let catalog = &manager.get(&stored.id).unwrap().catalog;
+        assert!(catalog.iter().any(|item| item.name == first));
+        assert!(catalog.iter().any(|item| item.name == second));
+    }
 }

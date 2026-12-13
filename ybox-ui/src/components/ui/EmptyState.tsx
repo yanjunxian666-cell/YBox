@@ -16,8 +16,8 @@ export function EmptyState({
   className?: string;
 }) {
   return (
-    <div className={cn("flex h-full flex-col items-center justify-center gap-3 p-8 text-center", className)}>
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-panel text-muted-foreground">
+    <div className={cn("flex h-full flex-col items-center justify-center gap-4 p-8 text-center", className)}>
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border/80 bg-gradient-to-br from-primary-soft to-panel text-primary shadow-sm">
         <Icon className="h-5 w-5" />
       </div>
       <div>

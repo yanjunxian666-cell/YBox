@@ -1,18 +1,31 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useWorkspace } from "../stores/workspace";
 
-export function useTheme() {
+const darkModeQuery = "(prefers-color-scheme: dark)";
+
+function subscribeToSystemTheme(onChange: () => void) {
+  const media = window.matchMedia(darkModeQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function systemPrefersDarkMode() {
+  return window.matchMedia(darkModeQuery).matches;
+}
+
+export function useResolvedTheme() {
   const theme = useWorkspace((state) => state.theme);
+  const systemDark = useSyncExternalStore(subscribeToSystemTheme, systemPrefersDarkMode);
+  return theme === "dark" || (theme === "system" && systemDark) ? "dark" : "light";
+}
+
+export function useTheme() {
+  const theme = useResolvedTheme();
+  const accent = useWorkspace((state) => state.accent);
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
-      document.documentElement.classList.toggle("dark", resolved === "dark");
-      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", resolved === "dark" ? "#15171b" : "#f7f8fa");
-    };
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [theme]);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.dataset.accent = accent;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#141416" : "#fafafa");
+  }, [theme, accent]);
 }
 

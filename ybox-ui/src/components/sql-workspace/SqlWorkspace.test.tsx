@@ -1,0 +1,48 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { SqlWorkspace } from "./SqlWorkspace";
+
+vi.mock("monaco-editor", () => ({}));
+vi.mock("./SqlCodeEditor", () => ({
+  SqlCodeEditor: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+    <textarea aria-label="SQL" value={value} onChange={(event) => onChange(event.target.value)} />
+  ),
+}));
+vi.mock("../../services/tauri", () => ({
+  api: {
+    getErModel: vi.fn(async () => ({ tables: [] })),
+    listDatabases: vi.fn(async () => []),
+    listSchemas: vi.fn(async () => []),
+  },
+}));
+
+afterEach(() => localStorage.clear());
+
+it("flushes the last draft on a database switch or disconnect without overwriting another draft", () => {
+  const primaryKey = "ybox.sql-draft.fixture.primary.default.tab.query";
+  const analyticsKey = "ybox.sql-draft.fixture.analytics.default.tab.query";
+  localStorage.setItem(primaryKey, "SELECT 1");
+  localStorage.setItem(analyticsKey, "SELECT 2");
+  const queryClient = new QueryClient();
+  const workspace = (database: string) => (
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <SqlWorkspace connectionId="fixture" database={database} active={false} workspaceTabId="query" />
+      </QueryClientProvider>
+    </StrictMode>
+  );
+
+  const editor = render(workspace("primary"));
+  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 1");
+  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "SELECT 10" } });
+  editor.rerender(workspace("analytics"));
+
+  expect(localStorage.getItem(primaryKey)).toBe("SELECT 10");
+  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 2");
+  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "" } });
+  editor.unmount();
+
+  expect(localStorage.getItem(analyticsKey)).toBe("");
+});

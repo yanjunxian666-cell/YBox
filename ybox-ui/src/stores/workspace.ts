@@ -3,6 +3,9 @@ import { persist } from "zustand/middleware";
 import type { WorkspaceSnapshot } from "../types/domain";
 
 export type TabKind = WorkspaceSnapshot["tabs"][number]["kind"];
+export type Accent = "neutral" | "slate" | "indigo" | "blue" | "teal" | "green" | "amber" | "orange" | "red" | "pink" | "purple";
+export type WorkspacePane = "sidebar" | "inspector" | "assistant";
+export type WorkspacePaneWidths = Partial<Record<WorkspacePane, number>>;
 
 export interface WorkspaceTab {
   id: string;
@@ -24,7 +27,11 @@ interface WorkspaceState {
   activeTabId: string | null;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
+  paneWidths: WorkspacePaneWidths;
   theme: "light" | "dark" | "system";
+  accent: Accent;
+  navigationPosition: "side" | "top";
+  navigationCollapsed: boolean;
   pageSize: number;
   queryTimeout: number;
   defaultReadonly: boolean;
@@ -38,10 +45,14 @@ interface WorkspaceState {
   setSchema: (schema: string) => void;
   setSidebarOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
+  setPaneWidths: (paneWidths: WorkspacePaneWidths) => void;
   setTheme: (theme: "light" | "dark" | "system") => void;
+  setAccent: (accent: Accent) => void;
+  setNavigationPosition: (navigationPosition: "side" | "top") => void;
+  setNavigationCollapsed: (navigationCollapsed: boolean) => void;
   setSettings: (settings: Partial<Pick<WorkspaceState, "pageSize" | "queryTimeout" | "defaultReadonly">>) => void;
   resetWorkspace: () => void;
-  clearInitialSql: (connectionId: string, database: string, schema?: string) => void;
+  clearInitialSql: (tabId: string) => void;
 }
 
 let tabSequence = 0;
@@ -60,7 +71,11 @@ export const useWorkspace = create<WorkspaceState>()(
       activeTabId: "welcome",
       sidebarOpen: true,
       inspectorOpen: false,
+      paneWidths: {},
       theme: "light",
+      accent: "neutral",
+      navigationPosition: "side",
+      navigationCollapsed: false,
       pageSize: 100,
       queryTimeout: 30,
       defaultReadonly: false,
@@ -110,7 +125,11 @@ export const useWorkspace = create<WorkspaceState>()(
       setSchema: (schema) => set({ schema }),
       setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
       setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+      setPaneWidths: (paneWidths) => set({ paneWidths }),
       setTheme: (theme) => set({ theme }),
+      setAccent: (accent) => set({ accent }),
+      setNavigationPosition: (navigationPosition) => set({ navigationPosition }),
+      setNavigationCollapsed: (navigationCollapsed) => set({ navigationCollapsed }),
       setSettings: (settings) => set(settings),
       resetWorkspace: () =>
         set({
@@ -120,13 +139,10 @@ export const useWorkspace = create<WorkspaceState>()(
           tabs: initialTabs,
           activeTabId: "welcome",
         }),
-      clearInitialSql: (connectionId, database, targetSchema) =>
+      clearInitialSql: (tabId) =>
         set((state) => ({
           tabs: state.tabs.map((tab) =>
-            tab.kind === "sql" &&
-            tab.connectionId === connectionId &&
-            tab.database === database &&
-            tab.schema === targetSchema
+            tab.kind === "sql" && tab.id === tabId && tab.initialSql
               ? { ...tab, initialSql: undefined }
               : tab,
           ),
@@ -136,6 +152,10 @@ export const useWorkspace = create<WorkspaceState>()(
       name: "ybox-workspace",
       partialize: (state) => ({
         theme: state.theme,
+        accent: state.accent,
+        navigationPosition: state.navigationPosition,
+        navigationCollapsed: state.navigationCollapsed,
+        paneWidths: state.paneWidths,
         pageSize: state.pageSize,
         queryTimeout: state.queryTimeout,
         defaultReadonly: state.defaultReadonly,

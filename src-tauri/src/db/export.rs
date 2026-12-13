@@ -1,10 +1,9 @@
-use crate::db::{get_table_data, DatabaseType};
+use crate::db::{get_table_data, DatabasePool, DatabaseType};
 use crate::error::AppResult;
 use crate::models::*;
-use sqlx::AnyPool;
 
 pub async fn export_table(
-    pool: &AnyPool,
+    pool: &DatabasePool,
     database_type: DatabaseType,
     request: &ExportRequest,
     readonly: bool,

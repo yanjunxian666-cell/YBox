@@ -1,69 +1,178 @@
-import { useState } from "react";
-import { Check, Database, Info, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Zap } from "lucide-react";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { useWorkspace } from "../stores/workspace";
+import { useWorkspace, type Accent } from "../stores/workspace";
 import { api, isTauri } from "../services/tauri";
 import { cn } from "../lib/utils";
-import { Badge } from "../components/ui/Badge";
+import { AssistantSettings } from "../components/assistant";
 import { Button } from "../components/ui/Button";
 import { Input, Select } from "../components/ui/Input";
 
-export function SettingsPage() {
-  const theme = useWorkspace((state) => state.theme);
-  const setTheme = useWorkspace((state) => state.setTheme);
-  const settings = {
-    pageSize: useWorkspace((state) => state.pageSize),
-    queryTimeout: useWorkspace((state) => state.queryTimeout),
-    defaultReadonly: useWorkspace((state) => state.defaultReadonly),
-  };
-  const setSettings = useWorkspace((state) => state.setSettings);
-  const [tab, setTab] = useState<"appearance" | "database" | "security" | "about">("appearance");
+const accentOptions: { value: Accent; title: string; color: string }[] = [
+  { value: "neutral", title: "墨黑", color: "#171717" },
+  { value: "slate", title: "石板灰", color: "#475569" },
+  { value: "indigo", title: "靛蓝", color: "#4f46e5" },
+  { value: "blue", title: "蓝色", color: "#2459cd" },
+  { value: "teal", title: "青色", color: "#087971" },
+  { value: "green", title: "绿色", color: "#18733c" },
+  { value: "amber", title: "琥珀", color: "#965a09" },
+  { value: "orange", title: "橙色", color: "#b74312" },
+  { value: "red", title: "红色", color: "#b32b35" },
+  { value: "pink", title: "玫红", color: "#a82561" },
+  { value: "purple", title: "紫色", color: "#7138b6" },
+];
 
-  const saveDatabaseSettings = async () => {
-    try {
-      await api.setSetting("database_preferences", settings);
-      toast.success("数据库偏好已保存");
-    } catch (error) {
-      toast.error("保存失败", { description: error instanceof Error ? error.message : String(error) });
-    }
-  };
+interface DesktopPreferences {
+  tray_enabled: boolean;
+  minimize_to_tray: boolean;
+  launch_at_login: boolean;
+}
 
+interface DesktopDetails {
+  preferences: DesktopPreferences;
+  autostart_available: boolean;
+  version: string;
+}
+
+const desktopKey = ["desktop-preferences"];
+
+function SettingsCard({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="h-full overflow-y-auto bg-background">
-      <div className="mx-auto max-w-[900px] p-6">
-        <div className="mb-5"><h1 className="text-xl font-semibold tracking-tight">设置</h1><p className="mt-1 text-xs text-muted-foreground">管理 YBox 的外观、数据库行为和本地工作区。</p></div>
-        <div className="grid grid-cols-[180px_1fr] gap-5">
-          <nav className="space-y-1">
-            {([
-              ["appearance", "外观", Monitor],
-              ["database", "数据库", Database],
-              ["security", "安全", ShieldCheck],
-              ["about", "关于", Info],
-            ] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setTab(key)} className={cn("flex w-full items-center gap-2 rounded-md px-3 py-2 text-xs", tab === key ? "bg-primary-soft font-medium text-primary" : "text-muted-foreground hover:bg-muted")}><Icon className="h-3.5 w-3.5" />{label}</button>)}
-          </nav>
-          <section className="rounded-lg border border-border bg-panel p-5">
-            {tab === "appearance" && <div className="space-y-6">
-              <div><h2 className="text-sm font-semibold">主题模式</h2><p className="mt-1 text-xs text-muted-foreground">选择适合当前环境的界面主题。</p><div className="mt-3 grid grid-cols-3 gap-3">{([
-                ["light", "浅色", Sun], ["dark", "深色", Moon], ["system", "跟随系统", Monitor],
-              ] as const).map(([value, label, Icon]) => <button key={value} onClick={() => setTheme(value)} className={cn("relative rounded-lg border p-4 text-left", theme === value ? "border-primary bg-primary-soft" : "border-border hover:bg-muted")}><Icon className={cn("mb-2 h-5 w-5", theme === value ? "text-primary" : "text-muted-foreground")} /><span className="block text-xs font-medium">{label}</span>{theme === value && <Check className="absolute right-3 top-3 h-3.5 w-3.5 text-primary" />}</button>)}</div></div>
-              <div className="border-t border-border pt-5"><h2 className="text-sm font-semibold">工作区</h2><p className="mt-1 text-xs text-muted-foreground">主题、分页和超时偏好会自动保存在本机。</p><div className="mt-3 flex items-center justify-between rounded-md border border-border p-3"><div><p className="text-xs font-medium">恢复工作区</p><p className="mt-0.5 text-[11px] text-muted-foreground">应用启动时恢复上次打开的标签页。</p></div><Badge className="border-success/20 bg-success-soft text-success">已启用</Badge></div></div>
-            </div>}
-            {tab === "database" && <div className="space-y-5">
-              <div><h2 className="text-sm font-semibold">查询与数据浏览</h2><p className="mt-1 text-xs text-muted-foreground">这些默认值用于新打开的数据表和 SQL 查询。</p></div>
-              <label className="grid grid-cols-[160px_1fr] items-center gap-3"><span className="text-xs">默认每页记录数</span><Select value={settings.pageSize} onChange={(event) => setSettings({ pageSize: Number(event.target.value) })} className="max-w-[160px]">{[25, 50, 100, 200, 500, 1000].map((size) => <option key={size} value={size}>{size}</option>)}</Select></label>
-              <label className="grid grid-cols-[160px_1fr] items-center gap-3"><span className="text-xs">SQL 默认超时（秒）</span><Input type="number" min={1} max={300} value={settings.queryTimeout} onChange={(event) => setSettings({ queryTimeout: Number(event.target.value) })} className="max-w-[160px]" /></label>
-              <label className="grid grid-cols-[160px_1fr] items-center gap-3"><span className="text-xs">新连接默认只读</span><input type="checkbox" checked={settings.defaultReadonly} onChange={(event) => setSettings({ defaultReadonly: event.target.checked })} className="accent-[var(--primary)]" /></label>
-              <div className="flex justify-end border-t border-border pt-4"><Button variant="default" onClick={saveDatabaseSettings} disabled={!isTauri()}>保存数据库偏好</Button></div>
-            </div>}
-            {tab === "security" && <div className="space-y-5">
-              <div className="flex gap-3 rounded-lg border border-success/20 bg-success-soft p-4"><ShieldCheck className="h-5 w-5 shrink-0 text-success" /><div><h2 className="text-sm font-semibold text-success">凭据安全存储已启用</h2><p className="mt-1 text-xs leading-5 opacity-80">数据库密码通过 Windows Credential Manager / macOS Keychain 保存，不会返回给前端，也不会写入普通配置文件或日志。</p></div></div>
-              <div className="space-y-3 text-xs"><div className="flex items-center justify-between border-b border-border pb-3"><span>高风险操作确认</span><Badge className="border-success/20 bg-success-soft text-success">始终启用</Badge></div><div className="flex items-center justify-between border-b border-border pb-3"><span>参数化数据操作</span><Badge className="border-success/20 bg-success-soft text-success">始终启用</Badge></div><div className="flex items-center justify-between"><span>只读连接保护</span><Badge className="border-success/20 bg-success-soft text-success">后端强制执行</Badge></div></div>
-            </div>}
-            {tab === "about" && <div className="space-y-5"><div className="flex items-center gap-4"><div className="flex h-14 w-14 items-center justify-center rounded-xl bg-[#20252e] text-2xl font-bold text-white">Y</div><div><h2 className="text-lg font-semibold">YBox</h2><p className="text-xs text-muted-foreground">Database Visualization & Management</p><Badge className="mt-2">版本 0.1.0</Badge></div></div><p className="border-t border-border pt-4 text-xs leading-6 text-muted-foreground">现代化专业数据库可视化管理工具。支持 MySQL、PostgreSQL 和 SQLite，提供结构浏览、ER 关系图、数据管理、SQL 工作区和数据导出。</p><div className="rounded-md bg-muted p-3 font-mono text-[10px] text-muted-foreground">Visualize Your Data. Simplify Your Work.</div></div>}
-          </section>
-        </div>
+    <section className="min-w-0 rounded-xl border border-border bg-panel p-4">
+      <h2 className="pb-1 text-[15px] font-semibold">{title}</h2>
+      <div className="divide-y divide-border">{children}</div>
+    </section>
+  );
+}
+
+function SettingsRow({ label, description, children }: { label: string; description?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 last:pb-1">
+      <div className="min-w-0">
+        <p className="text-xs font-medium">{label}</p>
+        {description && <p className="mt-1 text-[11px] leading-5 text-muted-foreground">{description}</p>}
       </div>
+      {children}
     </div>
   );
 }
 
+function Segments<T extends string>({ label, value, options, onChange }: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<readonly [T, string]>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex shrink-0 divide-x divide-border overflow-hidden rounded-lg border border-border">
+      {options.map(([id, title]) => <button type="button" key={id} aria-pressed={value === id} onClick={() => onChange(id)} className={cn(
+        "h-8 px-3 text-xs transition-colors",
+        value === id ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+      )}>{title}</button>)}
+    </div>
+  );
+}
+
+function Switch({ label, enabled, disabled, onChange }: { label: string; enabled: boolean; disabled: boolean; onChange: (enabled: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={enabled} aria-label={label} disabled={disabled} onClick={() => onChange(!enabled)} className={cn(
+      "flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-45",
+      enabled ? "bg-primary" : "bg-border-strong",
+    )}>
+      <span className={cn("size-4 rounded-full bg-white shadow-sm transition-transform", enabled && "translate-x-4")} />
+    </button>
+  );
+}
+
+export function SettingsPage() {
+  const { theme, setTheme, accent, setAccent, navigationPosition, setNavigationPosition, pageSize, queryTimeout, defaultReadonly, setSettings } = useWorkspace();
+  const client = useQueryClient();
+  const native = isTauri();
+  const desktop = useQuery({
+    queryKey: desktopKey,
+    queryFn: () => invoke<DesktopDetails>("get_desktop_preferences"),
+    enabled: native,
+  });
+  const saveDesktop = useMutation({
+    mutationFn: (preferences: DesktopPreferences) => invoke<DesktopPreferences>("save_desktop_preferences", { preferences }),
+    onSuccess: (preferences) => client.setQueryData(desktopKey, (previous: DesktopDetails | undefined) => previous && { ...previous, preferences }),
+    onError: (error) => toast.error("保存桌面设置失败", { description: String(error) }),
+  });
+  const preferences = desktop.data?.preferences;
+  const setDesktopPreference = (key: keyof DesktopPreferences, value: boolean) => {
+    if (preferences) saveDesktop.mutate({ ...preferences, [key]: value });
+  };
+  const disabled = !preferences || saveDesktop.isPending;
+
+  return (
+    <div className="@container h-full overflow-y-auto bg-panel">
+      <div className="mx-auto max-w-[1240px] space-y-4 px-4 py-4 @min-[850px]:px-6">
+        <div className="grid items-start gap-4 @min-[590px]:grid-cols-2">
+          <SettingsCard title="外观">
+            <SettingsRow label="主题模式" description="切换浅色、深色或跟随系统。">
+              <Segments label="主题模式" value={theme} options={[["light", "浅色"], ["dark", "深色"], ["system", "跟随系统"]]} onChange={setTheme} />
+            </SettingsRow>
+            <SettingsRow label="主题配色" description="应用于按钮和选中项。">
+              <div role="group" aria-label="主题配色" className="flex max-w-[300px] flex-wrap gap-1.5">
+                {accentOptions.map(({ value, color, title }) => (
+                  <button key={value} type="button" aria-label={title} title={title} aria-pressed={accent === value}
+                    className={cn("size-[22px] rounded-full border-2 border-panel", accent === value && "ring-2 ring-foreground")}
+                    style={{ backgroundColor: color }} onClick={() => setAccent(value)} />
+                ))}
+              </div>
+            </SettingsRow>
+            <SettingsRow label="导航布局" description="选择顶部导航或左侧导航。">
+              <Segments label="导航布局" value={navigationPosition} options={[["top", "顶部"], ["side", "侧边"]]} onChange={setNavigationPosition} />
+            </SettingsRow>
+          </SettingsCard>
+          <SettingsCard title="系统托盘">
+            <SettingsRow label="启用系统托盘" description="在系统托盘或菜单栏显示 YBox。">
+              <Switch label="启用系统托盘" enabled={Boolean(preferences?.tray_enabled)} disabled={disabled} onChange={(value) => setDesktopPreference("tray_enabled", value)} />
+            </SettingsRow>
+            <SettingsRow label="关闭时最小化到托盘" description="关闭窗口后可从托盘重新打开。">
+              <Switch label="关闭时最小化到托盘" enabled={Boolean(preferences?.minimize_to_tray)} disabled={disabled || !preferences?.tray_enabled} onChange={(value) => setDesktopPreference("minimize_to_tray", value)} />
+            </SettingsRow>
+            <SettingsRow label="登录时启动" description={desktop.data?.autostart_available || !native ? "登录操作系统时启动 YBox。" : "此选项目前适用于 Windows。"}>
+              <Switch label="登录时启动" enabled={Boolean(preferences?.launch_at_login)} disabled={disabled || !desktop.data?.autostart_available} onChange={(value) => setDesktopPreference("launch_at_login", value)} />
+            </SettingsRow>
+            {!native && <p className="mt-2 pt-2 text-[11px] text-muted-foreground">系统托盘与开机选项在桌面版可用。</p>}
+            {desktop.error && <p role="alert" className="mt-2 pt-2 text-[11px] text-danger">{String(desktop.error)}</p>}
+          </SettingsCard>
+        </div>
+        <AssistantSettings />
+        <SettingsCard title="数据库偏好">
+          <SettingsRow label="默认每页行数">
+            <Select aria-label="默认每页行数" value={pageSize} onChange={(event) => setSettings({ pageSize: Number(event.target.value) })}>
+              {[25, 50, 100, 200, 500].map((value) => <option key={value} value={value}>{value} 行</option>)}
+            </Select>
+          </SettingsRow>
+          <SettingsRow label="默认查询超时" description="单位为秒。">
+            <Input type="number" aria-label="默认查询超时" min={1} max={3600} value={queryTimeout} className="w-24"
+              onChange={(event) => {
+                if (event.target.validity.valid && event.target.valueAsNumber >= 1) setSettings({ queryTimeout: event.target.valueAsNumber });
+              }} />
+          </SettingsRow>
+          <SettingsRow label="新连接默认只读">
+            <Switch label="新连接默认只读" enabled={defaultReadonly} disabled={false} onChange={(value) => setSettings({ defaultReadonly: value })} />
+          </SettingsRow>
+          {native && <div className="flex justify-end pt-3">
+            <Button onClick={() => void api.setSetting("database_preferences", { pageSize, queryTimeout, defaultReadonly }).then(
+              () => toast.success("数据库偏好已保存"), (error) => toast.error("保存失败", { description: String(error) }),
+            )}>保存数据库偏好</Button>
+          </div>}
+        </SettingsCard>
+        <SettingsCard title="关于 YBox">
+          <div className="flex items-center gap-3 pt-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-foreground text-background"><Zap className="size-4.5" /></span>
+            <div>
+              <p className="text-sm font-semibold">YBox{desktop.data?.version && <span className="ml-2 text-xs font-normal text-muted-foreground">v{desktop.data.version}</span>}</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">本地开发工作台，连接凭据与 AI 密钥通过系统凭据管理器存储。</p>
+            </div>
+          </div>
+        </SettingsCard>
+      </div>
+    </div>
+  );
+}

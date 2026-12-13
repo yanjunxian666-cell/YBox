@@ -1,28 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
-import { Circle, Command, Database, ShieldCheck } from "lucide-react";
+import { Database } from "lucide-react";
 import { api } from "../../services/tauri";
 import { useWorkspace } from "../../stores/workspace";
+import { cn } from "../../lib/utils";
 
 export function StatusBar() {
-  const connectionId = useWorkspace((state) => state.activeConnectionId);
-  const database = useWorkspace((state) => state.database);
-  const schema = useWorkspace((state) => state.schema);
-  const tabs = useWorkspace((state) => state.tabs);
+  const { activeConnectionId, database, schema } = useWorkspace();
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000 });
-  const connected = sessions.some((session) => session.connection_id === connectionId);
-  const activeTabId = useWorkspace((state) => state.activeTabId);
-  const activeTab = tabs.find((tab) => tab.id === activeTabId);
+  const session = sessions.find((item) => item.connection_id === activeConnectionId);
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-panel px-3 text-[10px] text-muted-foreground">
-      <span className="flex items-center gap-1.5"><Circle className={`h-2 w-2 ${connected ? "fill-success text-success" : "fill-muted-foreground text-muted-foreground"}`} />{connected ? "已连接" : "未连接"}</span>
-      <span className="flex items-center gap-1"><Database className="h-2.5 w-2.5" />{database || "无数据库"}</span>
-      {schema && <span>Schema: {schema}</span>}
-      {activeTab?.table && <span className="max-w-[180px] truncate">表: {activeTab.table}</span>}
-      <span className="flex-1" />
-      <span className="flex items-center gap-1"><ShieldCheck className="h-2.5 w-2.5" />凭据由系统保护</span>
-      <span className="hidden items-center gap-1 lg:flex"><Command className="h-2.5 w-2.5" />YBox 0.1.0</span>
+    <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-border bg-panel-subtle px-4 text-[11px] text-muted-foreground">
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span className={cn("h-1.5 w-1.5 rounded-full", session ? "bg-success" : "bg-muted-foreground/70")} aria-hidden="true" />
+        {session ? "已连接" : "未连接"}
+      </span>
+      {session && database && (
+        <span className="flex min-w-0 items-center gap-1.5 border-l border-border pl-3">
+          <Database className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{database}{schema ? ` / ${schema}` : ""}</span>
+        </span>
+      )}
+      {session && <span className="ml-auto shrink-0 uppercase">{session.database_type}</span>}
     </footer>
   );
 }
-

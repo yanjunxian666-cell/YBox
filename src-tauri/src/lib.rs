@@ -1,7 +1,12 @@
+mod assistant;
 mod commands;
 mod db;
+mod desktop;
 mod error;
+mod http_tools;
+mod local_benchmark;
 mod models;
+mod operations;
 pub(crate) use error::AppResult;
 mod security;
 mod storage;
@@ -22,8 +27,14 @@ pub fn run() {
             let storage = Storage::open(directory.join("ybox.db")).expect("local storage opens");
             app.manage(storage);
             app.manage(tokio::sync::Mutex::new(SessionManager::default()));
+            app.manage(desktop::DesktopState::default());
+            app.manage(operations::TunnelManager::default());
+            if let Err(error) = desktop::restore_tray(app.handle()) {
+                eprintln!("Could not restore the YBox tray icon: {error}");
+            }
             Ok(())
         })
+        .on_window_event(desktop::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             commands::list_connections,
             commands::save_connection,
@@ -46,6 +57,7 @@ pub fn run() {
             commands::execute_sql,
             commands::cancel_query,
             commands::select_database,
+            commands::disconnect_database,
             commands::create_table,
             commands::add_column,
             commands::create_index,
@@ -64,6 +76,24 @@ pub fn run() {
             commands::delete_er_layout,
             commands::get_setting,
             commands::set_setting,
+            desktop::get_desktop_preferences,
+            desktop::save_desktop_preferences,
+            desktop::inspect_local_services,
+            http_tools::send_http_request,
+            local_benchmark::run_local_benchmark,
+            assistant::get_ai_config,
+            assistant::save_ai_config,
+            assistant::test_ai_connection,
+            assistant::send_ai_chat,
+            operations::open_remote_session,
+            operations::upload_site_file,
+            operations::list_docker_containers,
+            operations::read_docker_logs,
+            operations::check_website,
+            operations::inspect_certificate,
+            operations::start_ssh_tunnel,
+            operations::list_ssh_tunnels,
+            operations::stop_ssh_tunnel,
         ])
         .build(tauri::generate_context!())
         .expect("YBox starts")

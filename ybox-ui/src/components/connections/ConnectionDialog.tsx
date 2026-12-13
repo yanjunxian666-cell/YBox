@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import * as Tabs from "@radix-ui/react-tabs";
 import {
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
-  Eye,
-  EyeOff,
   FolderInput,
   KeyRound,
+  Link2,
   LoaderCircle,
   Monitor,
   Network,
@@ -26,15 +27,11 @@ import type {
 } from "../../types/domain";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/Button";
-import { Input, Select } from "../ui/Input";
+import { Input, PasswordInput, Select } from "../ui/Input";
 import { Modal } from "../ui/Modal";
-import { databaseMeta, findConnectionType } from "./connection-catalog";
+import { databaseMeta } from "./connection-catalog";
 import { parseConnectionUri } from "./connection-uri";
-import {
-  ConnectionTypeIcon,
-  ConnectionTypePicker,
-  TypeChangeButton,
-} from "./ConnectionTypePicker";
+import { ConnectionTypePicker } from "./ConnectionTypePicker";
 import "./connection-wizard.css";
 
 interface SshForm {
@@ -85,11 +82,15 @@ export function ConnectionDialog({
   onOpenChange,
   connection,
   defaultGroupName,
+  initialType,
+  onConnected,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   connection?: SavedConnection | null;
   defaultGroupName?: string;
+  initialType?: DatabaseType;
+  onConnected?: () => void;
 }) {
   const queryClient = useQueryClient();
   const setConnection = useWorkspace((state) => state.setConnection);
@@ -99,8 +100,6 @@ export function ConnectionDialog({
   const [form, setForm] = useState<ConnectionInput>(emptyForm("mysql"));
   const [ssh, setSsh] = useState<SshForm>(emptySsh);
   const [tab, setTab] = useState<"general" | "ssh">("general");
-  const [showPassword, setShowPassword] = useState(false);
-  const [showSshPassword, setShowSshPassword] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [uriOpen, setUriOpen] = useState(false);
   const [uri, setUri] = useState("");
@@ -119,8 +118,6 @@ export function ConnectionDialog({
     setUriError("");
     setUriOpen(false);
     setShowAdvanced(false);
-    setShowPassword(false);
-    setShowSshPassword(false);
     if (connection) {
       const meta = databaseMeta[connection.database_type];
       setSelectedType(connection.database_type);
@@ -141,35 +138,22 @@ export function ConnectionDialog({
       setStep("details");
       setTab("general");
     } else {
+      const databaseType = initialType ?? "mysql";
       setForm({
-        ...emptyForm("mysql"),
+        ...emptyForm(databaseType),
         group_name: defaultGroupName ?? "",
         readonly: defaultReadonly,
       });
-      setSelectedType("mysql");
-      setStep("type");
+      setSelectedType(databaseType);
+      setStep(initialType ? "details" : "type");
       setTab("general");
     }
-  }, [open, connection, defaultGroupName, defaultReadonly]);
+  }, [open, connection, defaultGroupName, defaultReadonly, initialType]);
 
   const update = <Key extends keyof ConnectionInput>(key: Key, value: ConnectionInput[Key]) => {
     setForm((current) => ({ ...current, [key]: value }));
     setTestResult(null);
     setError("");
-  };
-
-  const selectType = (databaseType: DatabaseType) => {
-    setSelectedType(databaseType);
-    setTestResult(null);
-    setError("");
-    setForm((current) => ({
-      ...emptyForm(databaseType),
-      id: current.id,
-      name: current.name,
-      group_name: current.group_name,
-      readonly: current.readonly,
-      database: databaseType === current.database_type ? current.database : "",
-    }));
   };
 
   const beginDetails = (databaseType = selectedType) => {
@@ -246,6 +230,7 @@ export function ConnectionDialog({
         setConnection(session.connection_id, session.database, "");
         await queryClient.invalidateQueries({ queryKey: ["sessions"] });
         await queryClient.invalidateQueries({ queryKey: ["databases", session.connection_id] });
+        onConnected?.();
       } catch (reason) {
         toast.info("连接已保存，但自动连接失败", {
           description: reason instanceof Error ? reason.message : String(reason),
@@ -261,7 +246,6 @@ export function ConnectionDialog({
   };
 
   const isSqlite = form.database_type === "sqlite";
-  const typeEntry = findConnectionType(form.database_type)!;
   const typeLabel = databaseMeta[form.database_type].label;
   const valid = requiredFieldsValid(form);
   const sshBlocked = ssh.enabled;
@@ -274,110 +258,99 @@ export function ConnectionDialog({
       title={step === "type" ? "新建连接" : `${connection ? "编辑" : "新建"} ${typeLabel} 连接`}
       description={
         step === "type"
-          ? "选择一个连接类型"
+          ? "选择要连接的数据库类型。"
           : sshBlocked
             ? "SSH 隧道尚未实现，关闭隧道后才能保存或测试连接。"
-            : "连接信息保存在本机，密码由系统安全存储保护。"
+            : "连接配置保存在当前设备，密码通过系统凭据管理器存储。"
       }
-      className="max-w-[680px]"
+      className="ybox-connection-dialog max-w-[660px]"
       footer={
         step === "type" ? (
-          <>
+          <div className="ybox-connection-footer">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-            <Button
-              variant="default"
-              onClick={() => beginDetails()}
-              className="bg-[#20252e] text-white hover:bg-[#303640] dark:bg-primary dark:text-primary-foreground"
-            >
-              下一步 <ChevronRight className="h-3.5 w-3.5" />
+            <Button variant="default" onClick={() => beginDetails()}>
+              下一步
+              <ChevronRight className="h-3.5 w-3.5" />
             </Button>
-          </>
+          </div>
         ) : (
-          <>
+          <div className="ybox-connection-footer">
             <Button variant="ghost" onClick={() => connection ? onOpenChange(false) : setStep("type")} disabled={saving}>
+              {!connection && <ChevronLeft className="h-3.5 w-3.5" />}
               {connection ? "取消" : "上一步"}
             </Button>
-            <Button onClick={test} disabled={actionDisabled}>
-              {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <PlugZap className="h-3.5 w-3.5" />}
-              测试连接
-            </Button>
-            <Button
-              variant="default"
-              onClick={submit}
-              disabled={actionDisabled}
-              className="bg-[#20252e] text-white hover:bg-[#303640] dark:bg-primary dark:text-primary-foreground"
-            >
-              {saving && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
-              {saving ? "保存中…" : "保存"}
-            </Button>
-          </>
+            <div className="ybox-connection-footer__actions">
+              <Button
+                onClick={test}
+                disabled={actionDisabled}
+                title={sshBlocked ? "关闭 SSH 隧道后才能测试连接" : undefined}
+              >
+                {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <PlugZap className="h-3.5 w-3.5" />}
+                测试连接
+              </Button>
+              <Button
+                variant="default"
+                onClick={submit}
+                disabled={actionDisabled}
+                title={sshBlocked ? "关闭 SSH 隧道后才能保存连接" : undefined}
+              >
+                {saving && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                {saving ? "保存中…" : connection ? "保存修改" : "保存并连接"}
+              </Button>
+            </div>
+          </div>
         )
       }
     >
       {step === "type" ? (
-        <div className="space-y-4">
+        <div className="ybox-connection-step-panel">
           <ConnectionTypePicker onSelect={setSelectedType} selected={selectedType} />
-          <div className="ybox-connection-uri">
+          <div className={cn("ybox-connection-uri", uriOpen && "is-open")}>
             <button
               type="button"
               onClick={() => setUriOpen((value) => !value)}
-              className="inline-flex items-center gap-1.5 text-primary hover:underline"
+              className="ybox-connection-uri__trigger"
+              aria-expanded={uriOpen}
             >
-              <Waypoints className="h-3.5 w-3.5" />
-              通过 URI 新建连接...
-              <ChevronRight className={cn("h-3 w-3 transition-transform", uriOpen && "rotate-90")} />
+              <span className="ybox-connection-uri__icon"><Link2 className="h-4 w-4" /></span>
+              <span className="ybox-connection-uri__text">
+                <span className="ybox-connection-uri__title">通过 URI 导入连接</span>
+                <span className="ybox-connection-uri__hint">支持 mysql://、postgres://、sqlite://</span>
+              </span>
+              <ChevronRight className="ybox-connection-uri__chevron h-3.5 w-3.5" />
             </button>
-            <span>支持 mysql://、postgres://、sqlite://</span>
-          </div>
-          {uriOpen && (
-            <div className="space-y-2 rounded-lg border border-border bg-panel-subtle p-3">
-              <Input
-                value={uri}
-                onChange={(event) => { setUri(event.target.value); setUriError(""); }}
-                placeholder="mysql://user:password@localhost:3306/database"
-                className="font-mono text-[11px]"
-                onKeyDown={(event) => { if (event.key === "Enter") submitUri(); }}
-                autoFocus
-              />
-              {uriError && <p className="text-xs text-danger">{uriError}</p>}
-              <div className="flex justify-end">
-                <Button size="sm" onClick={submitUri} disabled={!uri.trim()}>解析 URI</Button>
+            {uriOpen && (
+              <div className="ybox-connection-uri__panel">
+                <div className="flex min-w-0 gap-2">
+                  <Input
+                    aria-label="连接 URI"
+                    value={uri}
+                    onChange={(event) => { setUri(event.target.value); setUriError(""); }}
+                    placeholder="mysql://user:password@localhost:3306/database"
+                    className="h-9 min-w-0 font-mono text-xs"
+                    onKeyDown={(event) => { if (event.key === "Enter") submitUri(); }}
+                    autoFocus
+                  />
+                  <Button className="h-9" variant="default" onClick={submitUri} disabled={!uri.trim()}>解析 URI</Button>
+                </div>
+                {uriError && <p role="alert" className="text-xs text-danger">{uriError}</p>}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <ConnectionTypeIcon entry={typeEntry} size="sm" />
-            <span className="text-xs text-muted-foreground">{typeLabel}</span>
-            <span className="text-muted-foreground">·</span>
-            <TypeChangeButton databaseType={form.database_type} onChange={selectType} />
-          </div>
+        <div className="ybox-connection-step-panel">
+          <Tabs.Root className="ybox-connection-step-panel" value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
+            <Tabs.List className="ybox-connection-tabs" aria-label="连接设置">
+              <Tabs.Trigger className="ybox-connection-tab" value="general">常规</Tabs.Trigger>
+              <Tabs.Trigger className="ybox-connection-tab" value="ssh">
+                SSH <span className="ybox-connection-tab__badge">预览</span>
+              </Tabs.Trigger>
+            </Tabs.List>
 
-          <div className="flex h-9 items-center gap-1 border-b border-border">
-            {([
-              ["general", "常规"],
-              ["ssh", "SSH"],
-            ] as const).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => setTab(value)}
-                className={cn(
-                  "relative h-full px-3 text-xs transition-colors",
-                  tab === value ? "font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:bg-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {tab === "general" ? (
-            <div className="space-y-3.5">
-              <div className="ybox-connection-field">
-                <label htmlFor="connection-name">名称</label>
+            <Tabs.Content value="general" className="ybox-connection-form ybox-connection-form--grid">
+              <div className="ybox-connection-field ybox-connection-field--full">
+                <label htmlFor="connection-name">连接名称</label>
                 <Input
                   id="connection-name"
                   value={form.name}
@@ -388,8 +361,8 @@ export function ConnectionDialog({
               </div>
 
               {isSqlite ? (
-                <div className="ybox-connection-field items-start">
-                  <label htmlFor="sqlite-file" className="pt-2">数据库文件</label>
+                <div className="ybox-connection-field ybox-connection-field--full">
+                  <label htmlFor="sqlite-file">数据库文件</label>
                   <div className="space-y-2">
                     <div className="flex gap-2">
                       <Input
@@ -397,33 +370,35 @@ export function ConnectionDialog({
                         value={form.database}
                         onChange={(event) => update("database", event.target.value)}
                         placeholder="选择 .db / .sqlite 文件"
-                        className="font-mono text-[11px]"
+                        className="min-w-0 font-mono"
                       />
-                      <Button onClick={chooseSqlite}><FolderInput className="h-3.5 w-3.5" />浏览</Button>
+                      <Button onClick={chooseSqlite} className="h-9"><FolderInput className="h-4 w-4" />浏览</Button>
                     </div>
-                    <p className="text-[11px] text-muted-foreground">选择本机已有的 SQLite 数据库文件。</p>
+                    <p className="ybox-connection-helper">选择本机已有的 SQLite 数据库文件。</p>
                   </div>
                 </div>
               ) : (
                 <>
-                  <div className="ybox-connection-field">
-                    <label htmlFor="connection-host">主机</label>
-                    <div className="flex items-center gap-2">
+                  <div className="ybox-connection-address ybox-connection-field--full">
+                    <div className="ybox-connection-field">
+                      <label htmlFor="connection-host">主机</label>
                       <Input
                         id="connection-host"
                         value={form.host ?? ""}
                         onChange={(event) => update("host", event.target.value)}
                         placeholder="127.0.0.1"
                       />
-                      <span className="text-muted-foreground">:</span>
+                    </div>
+                    <div className="ybox-connection-field">
+                      <label htmlFor="connection-port">端口</label>
                       <Input
-                        aria-label="端口"
+                        id="connection-port"
                         value={form.port ?? ""}
                         onChange={(event) => update("port", event.target.value ? Number(event.target.value) : undefined)}
                         type="number"
                         min={1}
                         max={65535}
-                        className="w-24 text-center font-mono"
+                        className="font-mono"
                       />
                     </div>
                   </div>
@@ -438,49 +413,34 @@ export function ConnectionDialog({
                   </div>
                   <div className="ybox-connection-field">
                     <label htmlFor="connection-password">密码</label>
-                    <div className="relative">
-                      <KeyRound className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-                      <Input
-                        id="connection-password"
-                        type={showPassword ? "text" : "password"}
-                        value={form.password ?? ""}
-                        onChange={(event) => update("password", event.target.value)}
-                        placeholder={connection?.has_password ? "已保存，留空保持不变" : "输入密码"}
-                        className="pl-8 pr-9"
-                        autoComplete="new-password"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((value) => !value)}
-                        className="absolute right-2 top-1.5 rounded p-1 text-muted-foreground hover:text-foreground"
-                        aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                      >
-                        {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      id="connection-password"
+                      icon={<KeyRound className="h-3.5 w-3.5" />}
+                      value={form.password ?? ""}
+                      onChange={(event) => update("password", event.target.value)}
+                      placeholder={connection?.has_password ? "已保存，留空保持不变" : "输入密码"}
+                      autoComplete="new-password"
+                    />
                   </div>
-                  <div className="ybox-connection-field">
-                    <label htmlFor="connection-database">默认库</label>
-                    <div>
-                      <Input
-                        id="connection-database"
-                        value={form.database}
-                        onChange={(event) => update("database", event.target.value)}
-                        placeholder="可选，留空则连接后选择数据库"
-                      />
-                      <p className="mt-1 text-[10px] text-muted-foreground">可选。连接成功后可在左侧切换数据库。</p>
-                    </div>
+                  <div className="ybox-connection-field ybox-connection-field--full">
+                    <label htmlFor="connection-database">默认数据库 <span className="ybox-connection-optional">可选</span></label>
+                    <Input
+                      id="connection-database"
+                      value={form.database}
+                      onChange={(event) => update("database", event.target.value)}
+                      placeholder="留空可在连接后从侧栏选择数据库"
+                    />
                   </div>
                 </>
               )}
 
               <details
-                className="ybox-connection-advanced border-t border-border pt-3"
+                className="ybox-connection-advanced ybox-connection-field--full"
                 open={showAdvanced}
                 onToggle={(event) => setShowAdvanced(event.currentTarget.open)}
               >
                 <summary><ChevronRight className="h-3 w-3 transition-transform" />高级选项</summary>
-                <div className="mt-4 space-y-3.5">
+                <div className="ybox-connection-form ybox-connection-form--grid">
                   <div className="ybox-connection-field">
                     <label htmlFor="connection-group">连接分组</label>
                     <Input
@@ -522,25 +482,22 @@ export function ConnectionDialog({
                       <span className="text-xs text-muted-foreground">秒</span>
                     </div>
                   </div>
-                  <div className="ybox-connection-field">
-                    <span>只读连接</span>
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="ybox-connection-field ybox-connection-field--full">
+                    <label className="ybox-connection-check">
                       <input
                         type="checkbox"
                         checked={form.readonly ?? false}
                         onChange={(event) => update("readonly", event.target.checked)}
-                        className="accent-[var(--primary)]"
                       />
-                      禁止执行修改性和高风险 SQL
+                      只读连接，禁止执行修改性和高风险 SQL
                     </label>
                   </div>
                 </div>
               </details>
-            </div>
-          ) : (
-            <div className="space-y-3.5">
+            </Tabs.Content>
+            <Tabs.Content value="ssh" className="ybox-connection-form">
               <div className="ybox-connection-path" aria-label="连接路径：本机、SSH 隧道、数据库">
-                <div className="ybox-connection-path__node">
+                <div className="ybox-connection-path__node is-active">
                   <span className="ybox-connection-path__node-icon"><Monitor className="h-5 w-5" /></span>
                   <span>本机</span>
                 </div>
@@ -556,32 +513,34 @@ export function ConnectionDialog({
                 </div>
               </div>
 
-              <div className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs leading-5 text-warning">
-                <span className="flex items-center gap-1.5 font-medium"><ShieldAlert className="h-3.5 w-3.5" />SSH 隧道尚未实现</span>
-                当前版本只保留配置界面预览。启用后不能测试或保存连接，请使用直连或自行配置系统端口转发。
+              <div className="ybox-connection-notice ybox-connection-notice--warning">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="ybox-connection-notice__body">
+                  <div className="ybox-connection-notice__title">SSH 隧道尚未实现</div>
+                  <p>当前版本只保留配置界面预览。启用后不能测试或保存连接，请使用直连或自行配置系统端口转发。</p>
+                </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs font-medium">
+              <label className="ybox-connection-check ybox-connection-check--emphasis">
                 <input
                   type="checkbox"
                   checked={ssh.enabled}
                   onChange={(event) => setSsh((current) => ({ ...current, enabled: event.target.checked }))}
-                  className="accent-[var(--primary)]"
                 />
                 使用 SSH 隧道
               </label>
 
-              <div className={cn("space-y-3.5", !ssh.enabled && "pointer-events-none opacity-55")}>
+              <fieldset disabled={!ssh.enabled} className="ybox-connection-form ybox-connection-form--grid ybox-connection-form--nested disabled:opacity-55">
                 <div className="ybox-connection-field">
                   <label htmlFor="ssh-host">主机</label>
-                  <div className="flex items-center gap-2">
+                  <div className="ybox-connection-inline">
                     <Input
                       id="ssh-host"
                       value={ssh.host}
                       onChange={(event) => setSsh((current) => ({ ...current, host: event.target.value }))}
                       placeholder="SSH 服务器 IP 或域名"
                     />
-                    <span className="text-muted-foreground">:</span>
+                    <span className="ybox-connection-port-sep">:</span>
                     <Input
                       aria-label="SSH 端口"
                       type="number"
@@ -616,67 +575,61 @@ export function ConnectionDialog({
                 {ssh.authMethod === "password" && (
                   <div className="ybox-connection-field">
                     <label htmlFor="ssh-password">密码</label>
-                    <div className="relative">
-                      <Input
-                        id="ssh-password"
-                        type={showSshPassword ? "text" : "password"}
-                        value={ssh.password}
-                        onChange={(event) => setSsh((current) => ({ ...current, password: event.target.value }))}
-                        placeholder="请输入 SSH 密码"
-                        className="pr-9"
-                        autoComplete="new-password"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowSshPassword((value) => !value)}
-                        className="absolute right-2 top-1.5 rounded p-1 text-muted-foreground hover:text-foreground"
-                        aria-label={showSshPassword ? "隐藏 SSH 密码" : "显示 SSH 密码"}
-                      >
-                        {showSshPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      id="ssh-password"
+                      icon={<KeyRound className="h-3.5 w-3.5" />}
+                      value={ssh.password}
+                      onChange={(event) => setSsh((current) => ({ ...current, password: event.target.value }))}
+                      placeholder="请输入 SSH 密码"
+                      visibilityLabel="SSH 密码"
+                      autoComplete="new-password"
+                    />
                   </div>
                 )}
-                <div className="ybox-connection-field">
-                  <span />
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={ssh.savePassword}
-                      onChange={(event) => setSsh((current) => ({ ...current, savePassword: event.target.checked }))}
-                      className="accent-[var(--primary)]"
-                    />
-                    保存密码
-                  </label>
-                </div>
+                <label className="ybox-connection-check ybox-connection-field--full">
+                  <input
+                    type="checkbox"
+                    checked={ssh.savePassword}
+                    onChange={(event) => setSsh((current) => ({ ...current, savePassword: event.target.checked }))}
+                  />
+                  保存密码
+                </label>
+              </fieldset>
+            </Tabs.Content>
+          </Tabs.Root>
+
+          {!isTauri() && (
+            <div className="ybox-connection-notice ybox-connection-notice--warning">
+              <Monitor className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="ybox-connection-notice__body">
+                浏览器预览无法连接数据库。请运行 <code className="font-mono">npm run tauri dev</code>。
               </div>
             </div>
           )}
-
-          {!isTauri() && (
-            <div className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning">
-              浏览器预览无法连接数据库。请运行 <code className="font-mono">npm run tauri dev</code>。
+          {error && (
+            <div role="alert" className="ybox-connection-notice ybox-connection-notice--danger">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="ybox-connection-notice__body">{error}</div>
             </div>
           )}
-          {error && <div className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">{error}</div>}
           {testResult && (
             <div
               role="status"
               className={cn(
-                "flex items-start gap-2 rounded-md border px-3 py-2 text-xs",
+                "ybox-connection-notice",
                 testResult.success
-                  ? "border-success/30 bg-success-soft text-success"
-                  : "border-danger/30 bg-danger-soft text-danger",
+                  ? "ybox-connection-notice--success"
+                  : "ybox-connection-notice--danger",
               )}
             >
-              {testResult.success ? <CheckCircle2 className="mt-0.5 h-3.5 w-3.5" /> : <XCircle className="mt-0.5 h-3.5 w-3.5" />}
-              <div>
-                <div className="font-medium">
+              {testResult.success ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+              <div className="ybox-connection-notice__body">
+                <div className="ybox-connection-notice__title">
                   {testResult.success
                     ? `连接成功，${typeLabel} 版本: ${testResult.version ?? "未知"}`
                     : "连接失败"}
                 </div>
-                <div className="mt-0.5 opacity-90">{testResult.message}</div>
+                <p>{testResult.message}</p>
               </div>
             </div>
           )}

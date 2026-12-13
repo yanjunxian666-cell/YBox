@@ -1,6 +1,6 @@
 .er-diagram {
-  --er-canvas-bg: #f8fafc;
-  --er-canvas-dot: #d8dde6;
+  --er-canvas-bg: var(--background);
+  --er-canvas-dot: var(--grid-dot);
   --er-panel: var(--panel);
   --er-panel-subtle: var(--panel-subtle);
   --er-text: var(--foreground);
@@ -9,14 +9,14 @@
   --er-border-strong: var(--border-strong);
   --er-accent: var(--primary);
   --er-accent-soft: var(--primary-soft);
-  --er-key: #b7791f;
-  --er-key-soft: #fff7e6;
+  --er-key: var(--warning);
+  --er-key-soft: var(--warning-soft);
   --er-fk: #7c3aed;
   --er-fk-soft: #f5f0ff;
-  --er-edge: #a7afbd;
-  --er-minimap-node: #b8c2d6;
+  --er-edge: #aa9e94;
+  --er-minimap-node: #c6b5a7;
   --er-minimap-view: #93c5b7;
-  --er-minimap-mask: rgba(241, 245, 249, 0.65);
+  --er-minimap-mask: color-mix(in srgb, var(--background) 65%, transparent);
   --er-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 18px rgba(16, 24, 40, 0.06);
   display: flex;
   flex-direction: column;
@@ -27,19 +27,15 @@
   color: var(--er-text);
   background: var(--er-canvas-bg);
   font-family: inherit;
+  container-type: inline-size;
 }
 
 .dark .er-diagram {
-  --er-canvas-bg: #14171b;
-  --er-canvas-dot: #363b44;
-  --er-key: #f3bd57;
-  --er-key-soft: #352c19;
   --er-fk: #b49aff;
   --er-fk-soft: #2b2342;
-  --er-edge: #626b7b;
-  --er-minimap-node: #536078;
+  --er-edge: #8a7769;
+  --er-minimap-node: #756255;
   --er-minimap-view: #48796b;
-  --er-minimap-mask: rgba(15, 18, 22, 0.66);
   --er-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
@@ -56,7 +52,7 @@
   justify-content: space-between;
   gap: 18px;
   min-height: 66px;
-  padding: 10px 16px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--er-border);
   background: var(--er-panel);
 }
@@ -82,7 +78,7 @@
 
 .er-diagram__toolbar-title h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 650;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -1360,7 +1356,7 @@
   }
 }
 
-@media (max-width: 1280px) {
+@container (max-width: 1000px) {
   .er-diagram__summary {
     display: none;
   }
@@ -1374,7 +1370,7 @@
   }
 }
 
-@media (max-width: 960px) {
+@container (max-width: 780px) {
   .er-sidebar {
     position: absolute;
     top: 0;
@@ -1399,7 +1395,7 @@
   }
 }
 
-@media (max-width: 720px) {
+@container (max-width: 580px) {
   .er-diagram__toolbar {
     align-items: flex-start;
     gap: 10px;

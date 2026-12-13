@@ -3,8 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
   Clipboard,
-  Columns3,
-  Database,
   KeyRound,
   Link2,
   ListPlus,
@@ -12,6 +10,8 @@ import {
   Network,
   Plus,
   RefreshCw,
+  Rows3,
+  Search,
   Table2,
   TerminalSquare,
   Trash2,
@@ -51,6 +51,7 @@ export function TableStructure({
 }) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<StructureTab>("columns");
+  const [columnSearch, setColumnSearch] = useState("");
   const [columnDialog, setColumnDialog] = useState(false);
   const [indexDialog, setIndexDialog] = useState(false);
   const [dropTarget, setDropTarget] = useState<{ type: "table" | "column" | "index"; name: string } | null>(null);
@@ -59,10 +60,18 @@ export function TableStructure({
     queryFn: () => api.getTableMetadata(connectionId, database, table, schema || undefined),
   });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database, schema, table] });
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database, schema, table] }),
+    queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, database, schema, table] }),
+    queryClient.invalidateQueries({ queryKey: ["table-data", { connection_id: connectionId, database, schema, table }] }),
+  ]);
   const copy = async (value: string, label: string) => {
-    await navigator.clipboard.writeText(value);
-    toast.success(`${label}已复制`);
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label}已复制`);
+    } catch {
+      toast.error("无法访问剪贴板");
+    }
   };
 
   const drop = useMutation({
@@ -99,61 +108,93 @@ export function TableStructure({
 
   const data = metadata.data;
   const foreignKeys = data.foreign_keys;
+  const columnTerm = columnSearch.trim().toLocaleLowerCase();
+  const displayedColumns = data.columns.map((column, index) => ({
+    column,
+    index,
+    type: column.length ? `${column.data_type}(${column.length}${column.scale != null ? `,${column.scale}` : ""})` : column.data_type,
+  })).filter(({ column, type }) => [column.name, type, column.comment].some((value) => value?.toLocaleLowerCase().includes(columnTerm)));
 
   return (
-    <div className="flex h-full min-w-0 flex-col bg-background">
-      <div className="border-b border-border bg-panel px-5 pb-0 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"><Database className="h-3 w-3" />{database}{schema && schema !== database ? ` / ${schema}` : ""}<ChevronRight className="h-3 w-3" /><span>{data.kind}</span></div>
-            <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight"><Table2 className="h-5 w-5 text-primary" />{data.name}</h1>
-            {data.comment && <p className="mt-1 max-w-2xl text-xs text-muted-foreground">{data.comment}</p>}
+    <div className="@container flex h-full min-h-0 min-w-0 flex-col bg-background">
+      <header className="shrink-0 px-3 py-3 @min-[860px]:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
+              <Table2 className="size-[18px]" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                {connection?.name && (
+                  <>
+                    <span className="max-w-32 truncate">{connection.name}</span>
+                    <ChevronRight className="size-3 shrink-0 opacity-60" />
+                  </>
+                )}
+                <span className="truncate">{database}</span>
+                {schema && schema !== database && (
+                  <>
+                    <ChevronRight className="size-3 shrink-0 opacity-60" />
+                    <span className="truncate">{schema}</span>
+                  </>
+                )}
+                <ChevronRight className="size-3 shrink-0 opacity-60" />
+                <span className="shrink-0">{data.kind.toLocaleLowerCase().includes("view") ? "视图结构" : "表结构"}</span>
+              </div>
+              <h1 className="mt-0.5 truncate text-lg font-semibold leading-tight tracking-tight" title={data.name}>{data.name}</h1>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => metadata.refetch()} disabled={metadata.isFetching}><RefreshCw className={cn("h-3.5 w-3.5", metadata.isFetching && "animate-spin")} />刷新</Button>
-            <Button onClick={onOpenData} disabled={!data.capabilities.insert && data.kind === "table"}><Table2 className="h-3.5 w-3.5" />浏览数据</Button>
-            <Button onClick={onOpenEr}><Network className="h-3.5 w-3.5" />ER 图</Button>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button onClick={() => metadata.refetch()} disabled={metadata.isFetching} size="icon" aria-label="刷新表结构" title="刷新表结构"><RefreshCw className={cn("size-3.5", metadata.isFetching && "animate-spin")} /></Button>
+            <Button onClick={onOpenEr}><Network className="size-3.5" />ER 图</Button>
+            <Button variant="default" onClick={onOpenData}><Rows3 className="size-3.5" />浏览数据</Button>
           </div>
         </div>
-        <div className="mt-4 flex items-center gap-1 overflow-x-auto">
+        {data.comment && <p className="mt-2 max-w-2xl text-xs leading-5 text-muted-foreground">{data.comment}</p>}
+        <div aria-label="表结构视图" role="group" className="mt-3 flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-border bg-panel p-1">
           {([
             ["columns", "字段", data.columns.length],
             ["indexes", "索引", data.indexes.length],
             ["foreign_keys", "外键", data.foreign_keys.length],
             ["ddl", "SQL 定义", undefined],
           ] as const).map(([key, label, count]) => (
-            <button key={key} onClick={() => setTab(key)} className={cn("relative flex items-center gap-1.5 px-3 py-2 text-xs", tab === key ? "font-medium text-primary after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded after:bg-primary" : "text-muted-foreground hover:text-foreground")}>
-              {label}{count !== undefined && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums">{count}</span>}
+            <button type="button" key={key} onClick={() => setTab(key)} aria-pressed={tab === key} className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium", tab === key ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-panel-subtle hover:text-foreground")}>
+              {label}{count !== undefined && <span className={cn("rounded-md px-1.5 py-0.5 text-[10px] tabular-nums", tab === key ? "bg-primary/10" : "bg-muted")}>{count}</span>}
             </button>
           ))}
         </div>
-      </div>
+      </header>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3 @min-[860px]:px-5">
         {tab === "columns" && (
-          <section className="overflow-hidden rounded-lg border border-border bg-panel">
-            <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold"><Columns3 className="h-4 w-4 text-muted-foreground" />字段列表<Badge>{data.columns.length}</Badge></div>
-              <Button size="sm" onClick={() => setColumnDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><Plus className="h-3.5 w-3.5" />新增字段</Button>
+          <section aria-label="字段定义" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-panel">
+            <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+              <div className="relative min-w-40 flex-1 @min-[500px]:max-w-64">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+                <Input type="search" aria-label="搜索字段定义" placeholder="按名称、类型或注释搜索" value={columnSearch} onChange={(event) => setColumnSearch(event.target.value)} className="h-7 pl-8" />
+              </div>
+              {columnTerm && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{displayedColumns.length}/{data.columns.length} 个字段</span>}
+              <Button size="sm" className="ml-auto" onClick={() => setColumnDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><Plus className="size-3.5" />新增字段</Button>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[800px] border-collapse text-xs">
-                <thead className="bg-panel-subtle text-[10px] uppercase tracking-wide text-muted-foreground">
-                  <tr><th className="px-4 py-2 text-left font-medium">#</th><th className="px-3 py-2 text-left font-medium">字段名</th><th className="px-3 py-2 text-left font-medium">类型</th><th className="px-3 py-2 text-left font-medium">可空</th><th className="px-3 py-2 text-left font-medium">键</th><th className="px-3 py-2 text-left font-medium">默认值</th><th className="px-3 py-2 text-left font-medium">注释</th><th className="w-16 px-3 py-2" /></tr>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <table className="w-full min-w-[560px] border-separate border-spacing-0 text-xs">
+                <thead className="sticky top-0 z-10 bg-panel-subtle text-left text-muted-foreground [&_th]:border-b [&_th]:border-border">
+                  <tr><th scope="col" className="w-10 px-3 py-2 font-medium">#</th><th scope="col" className="px-2 py-2 font-medium">字段名</th><th scope="col" className="px-2 py-2 font-medium">类型</th><th scope="col" className="w-12 px-2 py-2 font-medium">可空</th><th scope="col" className="w-11 px-2 py-2 font-medium">键</th><th scope="col" className="px-2 py-2 font-medium">默认值</th><th scope="col" className="px-2 py-2 font-medium">注释</th><th scope="col" className="w-9"><span className="sr-only">操作</span></th></tr>
                 </thead>
                 <tbody>
-                  {data.columns.map((column, index) => (
-                    <tr key={column.name} className="border-t border-border hover:bg-panel-subtle">
-                      <td className="px-4 py-2.5 tabular-nums text-muted-foreground">{index + 1}</td>
-                      <td className="px-3 py-2.5"><button onClick={() => copy(column.name, "字段名")} className="flex items-center gap-1.5 font-mono font-medium hover:text-primary" title="复制字段名">{column.primary_key && <KeyRound className="h-3 w-3 text-warning" />}{column.name}<Clipboard className="h-3 w-3 opacity-0 group-hover:opacity-50" /></button></td>
-                      <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{column.data_type}{column.length ? `(${column.length}${column.scale != null ? `,${column.scale}` : ""})` : ""}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-[9px] text-primary">AUTO</span>}</td>
-                      <td className="px-3 py-2.5"><span className={column.nullable ? "text-muted-foreground" : "font-medium"}>{column.nullable ? "YES" : "NO"}</span></td>
-                      <td className="px-3 py-2.5">{column.primary_key ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : foreignKeys.some((key) => key.columns.includes(column.name)) ? <Badge className="border-primary/20 bg-primary-soft text-primary">FK</Badge> : <span className="text-muted-foreground">—</span>}</td>
-                      <td className="max-w-[140px] truncate px-3 py-2.5 font-mono text-[10px] text-muted-foreground" title={column.default_value}>{column.default_value ?? "NULL"}</td>
-                      <td className="max-w-[220px] truncate px-3 py-2.5 text-muted-foreground" title={column.comment}>{column.comment || "—"}</td>
-                      <td className="px-3 py-2.5 text-right"><button onClick={() => setDropTarget({ type: "column", name: column.name })} disabled={!data.capabilities.alter || connection?.readonly} className="rounded p-1 text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:opacity-30" title="删除字段"><Trash2 className="h-3.5 w-3.5" /></button></td>
+                  {displayedColumns.map(({ column, index, type }) => (
+                    <tr key={column.name} className="group even:bg-panel-subtle/60 hover:bg-primary-soft/55 [&_td]:border-b [&_td]:border-border">
+                      <td className="px-3 py-2 tabular-nums text-muted-foreground">{index + 1}</td>
+                      <td className="px-2 py-2"><button onClick={() => void copy(column.name, "字段名")} className="flex items-center gap-1.5 font-mono font-medium hover:text-primary" title="复制字段名">{column.primary_key && <KeyRound className="size-3 shrink-0 text-warning" />}<span className="max-w-40 truncate">{column.name}</span><Clipboard className="size-3 shrink-0 opacity-0 group-hover:opacity-50" /></button></td>
+                      <td className="px-2 py-2 font-mono text-[11px] text-muted-foreground">{type}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-[9px] text-primary">AUTO</span>}</td>
+                      <td className="px-2 py-2"><span className={column.nullable ? "text-muted-foreground" : "font-medium"}>{column.nullable ? "YES" : "NO"}</span></td>
+                      <td className="px-2 py-2">{column.primary_key ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : foreignKeys.some((key) => key.columns.includes(column.name)) ? <Badge className="border-primary/20 bg-primary-soft text-primary">FK</Badge> : <span className="text-muted-foreground">—</span>}</td>
+                      <td className="max-w-28 truncate px-2 py-2 font-mono text-[10px] text-muted-foreground" title={column.default_value}>{column.default_value ?? "NULL"}</td>
+                      <td className="max-w-44 truncate px-2 py-2 text-muted-foreground" title={column.comment}>{column.comment || "—"}</td>
+                      <td className="px-2 py-2 text-right"><button onClick={() => setDropTarget({ type: "column", name: column.name })} disabled={!data.capabilities.alter || connection?.readonly} className="rounded p-1 text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:opacity-30" aria-label={`删除字段 ${column.name}`} title="删除字段"><Trash2 className="size-3.5" /></button></td>
                     </tr>
                   ))}
+                  {displayedColumns.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">{columnTerm ? "没有匹配的字段" : "没有字段"}</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -161,19 +202,49 @@ export function TableStructure({
         )}
 
         {tab === "indexes" && (
-          <section className="overflow-hidden rounded-lg border border-border bg-panel">
-            <div className="flex items-center justify-between border-b border-border px-4 py-2.5"><div className="flex items-center gap-2 text-xs font-semibold"><KeyRound className="h-4 w-4 text-muted-foreground" />索引</div><Button size="sm" onClick={() => setIndexDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><ListPlus className="h-3.5 w-3.5" />创建索引</Button></div>
-            <table className="w-full text-xs"><thead className="bg-panel-subtle text-[10px] uppercase text-muted-foreground"><tr><th className="px-4 py-2 text-left font-medium">名称</th><th className="px-3 py-2 text-left font-medium">字段</th><th className="px-3 py-2 text-left font-medium">类型</th><th className="px-3 py-2 text-left font-medium">唯一</th><th className="px-3 py-2 text-left font-medium">主键</th><th className="w-12" /></tr></thead><tbody>
-              {data.indexes.map((index) => <tr key={index.name} className="border-t border-border hover:bg-panel-subtle"><td className="px-4 py-2.5 font-mono font-medium">{index.name}</td><td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{index.columns.join(", ")}</td><td className="px-3 py-2.5"><Badge>{index.index_type || "BTREE"}</Badge></td><td className="px-3 py-2.5">{index.unique ? "YES" : "NO"}</td><td className="px-3 py-2.5">{index.primary ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : "—"}</td><td className="px-3 py-2.5 text-right"><button onClick={() => setDropTarget({ type: "index", name: index.name })} disabled={index.primary || connection?.readonly} className="rounded p-1 text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:opacity-30"><Trash2 className="h-3.5 w-3.5" /></button></td></tr>)}
-              {data.indexes.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">没有索引</td></tr>}
-            </tbody></table>
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-panel">
+            <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-1.5">
+              <h2 className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="size-4 text-muted-foreground" />索引</h2>
+              <Button size="sm" onClick={() => setIndexDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><ListPlus className="size-3.5" />创建索引</Button>
+            </div>
+            <div className="min-h-0 overflow-auto">
+              <table className="w-full min-w-[520px] text-xs">
+                <thead className="sticky top-0 z-10 bg-panel-subtle text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2 text-left font-medium">名称</th>
+                    <th className="px-3 py-2 text-left font-medium">字段</th>
+                    <th className="px-3 py-2 text-left font-medium">类型</th>
+                    <th className="px-3 py-2 text-left font-medium">唯一</th>
+                    <th className="px-3 py-2 text-left font-medium">主键</th>
+                    <th className="w-12"><span className="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.indexes.map((index) => (
+                    <tr key={index.name} className="border-t border-border even:bg-panel-subtle/60 hover:bg-primary-soft/55">
+                      <td className="px-4 py-2.5 font-mono font-medium">{index.name}</td>
+                      <td className="px-3 py-2.5 font-mono text-muted-foreground">{index.columns.join(", ")}</td>
+                      <td className="px-3 py-2.5"><Badge>{index.index_type || "BTREE"}</Badge></td>
+                      <td className="px-3 py-2.5">{index.unique ? "YES" : "NO"}</td>
+                      <td className="px-3 py-2.5">{index.primary ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : "—"}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button onClick={() => setDropTarget({ type: "index", name: index.name })} disabled={index.primary || connection?.readonly} className="rounded-md p-1 text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:opacity-30" aria-label={`删除索引 ${index.name}`} title="删除索引">
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {data.indexes.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">没有索引</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </section>
         )}
 
         {tab === "foreign_keys" && (
-          <section className="space-y-3">
+          <section className="min-h-0 space-y-3 overflow-auto">
             {data.foreign_keys.map((key) => (
-              <div key={key.name} className="rounded-lg border border-border bg-panel p-4">
+              <div key={key.name} className="rounded-xl border border-border bg-panel p-4">
                 <div className="flex items-center gap-2"><Link2 className="h-4 w-4 text-primary" /><span className="font-mono text-xs font-semibold">{key.name}</span></div>
                 <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-xs"><span className="rounded bg-muted px-2 py-1">{table}({key.columns.join(", ")})</span><span className="text-muted-foreground">→</span><span className="rounded bg-primary-soft px-2 py-1 text-primary">{key.referenced_table}({key.referenced_columns.join(", ")})</span></div>
                 <div className="mt-3 flex gap-4 text-[11px] text-muted-foreground"><span>ON UPDATE: {key.on_update || "—"}</span><span>ON DELETE: {key.on_delete || "—"}</span></div>
@@ -184,9 +255,9 @@ export function TableStructure({
         )}
 
         {tab === "ddl" && (
-          <section className="overflow-hidden rounded-lg border border-border bg-panel">
-            <div className="flex items-center justify-between border-b border-border px-4 py-2.5"><span className="flex items-center gap-2 text-xs font-semibold"><TerminalSquare className="h-4 w-4 text-muted-foreground" />CREATE TABLE</span><div className="flex gap-2"><Button size="sm" onClick={() => data.ddl && copy(data.ddl, "DDL")} disabled={!data.ddl}><Clipboard className="h-3.5 w-3.5" />复制</Button><Button size="sm" onClick={() => data.ddl && onOpenSql(data.ddl)} disabled={!data.ddl}><TerminalSquare className="h-3.5 w-3.5" />在 SQL 中打开</Button></div></div>
-            <pre className="overflow-x-auto p-4 font-mono text-xs leading-6 text-foreground">{data.ddl || "当前数据库驱动未提供 DDL。"}</pre>
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-panel">
+            <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-panel-subtle px-4 py-1.5"><h2 className="flex items-center gap-2 text-sm font-semibold"><TerminalSquare className="size-4 text-muted-foreground" />SQL 定义</h2><div className="flex gap-2"><Button size="sm" onClick={() => data.ddl && void copy(data.ddl, "DDL")} disabled={!data.ddl}><Clipboard className="size-3.5" />复制</Button><Button size="sm" onClick={() => data.ddl && onOpenSql(data.ddl)} disabled={!data.ddl}><TerminalSquare className="size-3.5" />在 SQL 中打开</Button></div></div>
+            <pre className="min-h-0 overflow-auto p-4 font-mono text-xs leading-6 text-foreground">{data.ddl || "当前数据库驱动未提供 DDL。"}</pre>
           </section>
         )}
       </div>

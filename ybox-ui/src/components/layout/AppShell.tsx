@@ -1,27 +1,67 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Database, Play, Plus } from "lucide-react";
+import { Database } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
-import { useWorkspace, type WorkspaceTab } from "../../stores/workspace";
-import type { SavedConnection, WorkspaceSnapshot } from "../../types/domain";
+import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "../../stores/workspace";
+import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "../../types/domain";
 import { useTheme } from "../../hooks/useTheme";
 import { toast } from "sonner";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
 import { ErDiagram } from "../er-diagram";
 import { TableStructure } from "../database/TableStructure";
 import { CreateTableDialog } from "../database/CreateTableDialog";
-import { Button } from "../ui/Button";
-import { ActivityRail } from "./ActivityRail";
 import { Inspector } from "./Inspector";
 import { SearchDialog } from "./SearchDialog";
 import { Sidebar } from "./Sidebar";
 import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
+import { Topbar } from "./Topbar";
+import { Welcome } from "./Welcome";
 import { OverviewPage } from "../../pages/OverviewPage";
 import { SettingsPage } from "../../pages/SettingsPage";
 import { SqlWorkspaceTab } from "./SqlWorkspaceTab";
 import { DataBrowserPage } from "../../pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
+import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
+import { HomePage } from "../../pages/HomePage";
+import { OperationsPage } from "../../pages/OperationsPage";
+import { TestingPage } from "../../pages/TestingPage";
+import { ServicesPage } from "../../pages/ServicesPage";
+import { ToolboxPage } from "../../pages/ToolboxPage";
+import { AssistantPanel } from "../assistant";
+import { cn, quoteIdent } from "../../lib/utils";
+import { Button } from "../ui/Button";
+import { EmptyState } from "../ui/EmptyState";
+import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
+
+const paneLayouts = {
+  sidebar: { id: "workspace-sidebar", label: "调整数据库资源栏宽度", initial: 245, min: 172, max: 560 },
+  inspector: { id: "workspace-inspector", label: "调整属性面板宽度", initial: 260, min: 164, max: 540 },
+  assistant: { id: "workspace-assistant", label: "调整 AI 面板宽度", initial: 380, min: 248, max: 860 },
+};
+
+function measurePanes(frameWidth: number, visible: WorkspacePane[], preferred: WorkspacePaneWidths) {
+  const budget = Math.max(0, frameWidth - Math.min(320, Math.round(frameWidth * 0.34)) - visible.length * 6);
+  const minimumTotal = visible.reduce((total, pane) => total + paneLayouts[pane].min, 0);
+  const minimumRatio = minimumTotal > budget ? budget / minimumTotal : 1;
+  const panes = visible.map((pane) => {
+    const config = paneLayouts[pane];
+    const min = Math.floor(config.min * minimumRatio);
+    const preferredWidth = preferred[pane];
+    const width = typeof preferredWidth === "number" && Number.isFinite(preferredWidth) ? preferredWidth : config.initial;
+    const desired = Math.min(config.max, Math.max(min, width));
+    return { pane, min, desired };
+  });
+  const minimumUsed = panes.reduce((total, entry) => total + entry.min, 0);
+  const desiredExtra = panes.reduce((total, entry) => total + entry.desired - entry.min, 0);
+  const ratio = desiredExtra ? Math.min(1, (budget - minimumUsed) / desiredExtra) : 0;
+  const sizes = panes.map((entry) => ({ ...entry, width: Math.floor(entry.min + (entry.desired - entry.min) * ratio) }));
+  return { sizes, spare: budget - sizes.reduce((total, entry) => total + entry.width, 0) };
+}
+
+function getActiveDatabase(session?: SessionInfo) {
+  return session?.active_database ?? session?.database ?? "";
+}
 
 export function AppShell() {
   useTheme();
@@ -34,178 +74,392 @@ export function AppShell() {
   const activeTabId = state.activeTabId;
   const [connectionDialog, setConnectionDialog] = useState(false);
   const [editingConnection, setEditingConnection] = useState<SavedConnection | null>(null);
-  const [connectionGroup, setConnectionGroup] = useState<string | undefined>();
+  const [initialConnectionType, setInitialConnectionType] = useState<DatabaseType>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [section, setSection] = useState<SuiteSection>("home");
+  const [visited, setVisited] = useState<ReadonlySet<SuiteSection>>(() => new Set(["home"]));
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const workspaceFrame = useRef<HTMLDivElement>(null);
+  const [frameWidth, setFrameWidth] = useState(1180);
+  const [dragWidths, setDragWidths] = useState<WorkspacePaneWidths | null>(null);
+  const [dockerNavigation, setDockerNavigation] = useState(0);
+  const [switchingScope, setSwitchingScope] = useState(false);
+  const previousConnection = useRef<string | null>(null);
 
-  const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections });
+  const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
+  const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, enabled: isTauri() });
   const connection = connections.find((item) => item.id === activeConnectionId);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const databaseReady = Boolean(database && sessions.some((session) =>
+    session.connection_id === activeConnectionId && session.connected_databases.includes(database),
+  ));
+  const activeTabDatabase = activeTab?.database;
+  const activeTabDatabaseConnected = Boolean(activeTabDatabase && sessions.some((session) =>
+    session.connection_id === activeTab.connectionId && session.connected_databases.includes(activeTabDatabase),
+  ));
+  const isInScope = (tab: WorkspaceTab) => !tab.connectionId || (databaseReady && tab.connectionId === activeConnectionId && tab.database === database);
+  const canUseInspector = activeTab && isInScope(activeTab) && (activeTab.kind === "structure" || activeTab.kind === "data");
+  const developmentOpen = section === "development";
+  const inspectorOpen = Boolean(state.inspectorOpen && canUseInspector);
+  const frameVisible = developmentOpen || assistantOpen;
+  const visiblePanes: WorkspacePane[] = [];
+  if (developmentOpen && state.sidebarOpen) visiblePanes.push("sidebar");
+  if (developmentOpen && inspectorOpen) visiblePanes.push("inspector");
+  if (assistantOpen) visiblePanes.push("assistant");
+  const { sizes: paneSizes, spare: paneSpare } = measurePanes(frameWidth, visiblePanes, dragWidths ?? state.paneWidths);
+  const paneWidth = (pane: WorkspacePane) => paneSizes.find((entry) => entry.pane === pane)?.width ?? paneLayouts[pane].initial;
 
-  const openNewConnection = useCallback((group?: string) => {
-    setEditingConnection(null);
-    setConnectionGroup(group);
+  useEffect(() => {
+    const frame = workspaceFrame.current;
+    if (!frame) return;
+    setFrameWidth(frame.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setFrameWidth(Math.floor(entry.contentRect.width)));
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
+
+  const renderResizeHandle = (pane: WorkspacePane) => {
+    const sizing = paneSizes.find((entry) => entry.pane === pane);
+    if (!sizing) return null;
+    const config = paneLayouts[pane];
+    return <WorkspaceResizeHandle
+      controls={config.id}
+      label={config.label}
+      width={sizing.width}
+      min={sizing.min}
+      max={Math.min(config.max, sizing.width + paneSpare)}
+      initial={config.initial}
+      right={pane !== "sidebar"}
+      onCancel={() => setDragWidths(null)}
+      onResize={(width, commit) => {
+        const widths: WorkspacePaneWidths = { ...state.paneWidths };
+        // Use the displayed widths when the window has already constrained the saved layout.
+        for (const visible of paneSizes) widths[visible.pane] = visible.width;
+        widths[pane] = width;
+        if (commit) {
+          state.setPaneWidths(widths);
+          setDragWidths(null);
+        } else {
+          setDragWidths(widths);
+        }
+      }}
+    />;
+  };
+
+  const selectSection = useCallback((next: SuiteSection) => {
+    setVisited((current) => current.has(next) ? current : new Set([...current, next]));
+    setSection(next);
+  }, []);
+
+  const openDevelopment = useCallback(() => {
+    selectSection("development");
+  }, [selectSection]);
+
+  const editConnection = useCallback((item: SavedConnection) => {
+    setEditingConnection(item);
+    setInitialConnectionType(undefined);
     setConnectionDialog(true);
   }, []);
 
-  const openTable = useCallback((table: string, targetSchema?: string) => {
-    if (!activeConnectionId || !database) {
-      toast.info("请先连接数据库");
-      return;
-    }
-    const id = useWorkspace.getState().openTab({
-      kind: "structure",
-      title: table,
-      table,
-      schema: targetSchema ?? schema,
-      database,
-      connectionId: activeConnectionId,
-    });
-    useWorkspace.getState().setActiveTab(id);
-    void api.addRecentTable({
-      connection_id: activeConnectionId,
-      connection_name: connection?.name ?? database,
-      database,
-      schema: targetSchema ?? schema,
-      table,
-      visited_at: new Date().toISOString(),
-    }).then(() => queryClient.invalidateQueries({ queryKey: ["recentTables"] })).catch(() => undefined);
-  }, [activeConnectionId, connection?.name, database, queryClient, schema]);
+  const openNewConnection = useCallback((type?: DatabaseType) => {
+    setEditingConnection(null);
+    setInitialConnectionType(type);
+    setConnectionDialog(true);
+  }, []);
 
-  const openData = useCallback((table: string, targetSchema?: string) => {
-    if (!activeConnectionId || !database) {
+  const openObject = useCallback((kind: "data" | "structure", table: string, targetSchema?: string) => {
+    const workspace = useWorkspace.getState();
+    const { activeConnectionId: connectionId, database, schema } = workspace;
+    if (!connectionId || !database) {
       toast.info("请先连接数据库");
       return;
     }
-    const id = useWorkspace.getState().openTab({
-      kind: "data",
-      title: `${table} · 数据`,
+    workspace.openTab({
+      kind,
+      title: kind === "data" ? `${table} · 数据` : table,
       table,
       schema: targetSchema ?? schema,
       database,
-      connectionId: activeConnectionId,
+      connectionId,
     });
-    useWorkspace.getState().setActiveTab(id);
+    const connectionName = queryClient.getQueryData<SavedConnection[]>(["connections"])?.find((item) => item.id === connectionId)?.name;
     void api.addRecentTable({
-      connection_id: activeConnectionId,
-      connection_name: connection?.name ?? database,
+      connection_id: connectionId,
+      connection_name: connectionName ?? database,
       database,
       schema: targetSchema ?? schema,
       table,
       visited_at: new Date().toISOString(),
     }).then(() => queryClient.invalidateQueries({ queryKey: ["recentTables"] })).catch(() => undefined);
-  }, [activeConnectionId, connection?.name, database, queryClient, schema]);
+  }, [queryClient]);
+
+  const openTable = useCallback((table: string, targetSchema?: string) => openObject("structure", table, targetSchema), [openObject]);
+  const openData = useCallback((table: string, targetSchema?: string) => openObject("data", table, targetSchema), [openObject]);
 
   const openEr = useCallback(() => {
+    const workspace = useWorkspace.getState();
+    const { activeConnectionId, database, schema } = workspace;
     if (!activeConnectionId || !database) return toast.info("请先连接数据库");
-    const id = useWorkspace.getState().openTab({ kind: "er", title: "ER 关系图", database, schema, connectionId: activeConnectionId });
-    useWorkspace.getState().setActiveTab(id);
-  }, [activeConnectionId, database, schema]);
+    workspace.openTab({ kind: "er", title: "ER 关系图", database, schema, connectionId: activeConnectionId });
+  }, []);
 
   const openSql = useCallback((initialSql?: string) => {
+    const workspace = useWorkspace.getState();
+    const { activeConnectionId, database, schema } = workspace;
     if (!activeConnectionId || !database) return toast.info("请先连接数据库");
     const sqlId = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const id = useWorkspace.getState().openTab({
+    const queryNumbers = workspace.tabs
+      .filter((tab) => tab.kind === "sql")
+      .map((tab) => Number(/^查询 (\d+)$/.exec(tab.title)?.[1] ?? 0));
+    const id = workspace.openTab({
       kind: "sql",
-      title: connection?.name ?? (initialSql ? "来自历史的查询" : `查询 ${tabs.filter((tab) => tab.kind === "sql").length + 1}`),
+      title: `查询 ${Math.max(0, ...queryNumbers) + 1}`,
       database,
       schema,
       connectionId: activeConnectionId,
       sqlId,
       initialSql,
     });
-    useWorkspace.getState().setActiveTab(id);
-    const workspace = useWorkspace.getState();
+    workspace.setActiveTab(id);
     const placeholder = workspace.tabs.find((tab) => tab.id === "welcome" && !tab.connectionId);
     if (placeholder && placeholder.id !== id) workspace.closeTab(placeholder.id);
-  }, [activeConnectionId, connection?.name, database, schema, tabs]);
+  }, []);
 
-  const changeSqlDatabase = useCallback(async (targetDatabase: string) => {
-    if (!activeConnectionId || targetDatabase === database) return;
-    try {
-      await api.selectDatabase(activeConnectionId, targetDatabase);
-      state.setDatabase(targetDatabase, "");
-      const currentTab = useWorkspace.getState().tabs.find((tab) => tab.id === useWorkspace.getState().activeTabId);
-      if (currentTab?.kind === "sql") {
-        useWorkspace.getState().updateTab(currentTab.id, { database: targetDatabase, schema: "" });
+  const rememberSession = useCallback(async (session: SessionInfo) => {
+    await queryClient.cancelQueries({ queryKey: ["sessions"], exact: true });
+    queryClient.setQueryData<SessionInfo[]>(["sessions"], (current = []) => [
+      ...current.filter((item) => item.connection_id !== session.connection_id),
+      session,
+    ]);
+  }, [queryClient]);
+
+  const openDatabaseSession = useCallback(async (connectionId: string, targetDatabase?: string) => {
+    const liveSessions = await api.listSessions();
+    let session = liveSessions.find((item) => item.connection_id === connectionId) ?? await api.connect(connectionId, false);
+    await rememberSession(session);
+    const target = targetDatabase && session.database_type === "sqlite" ? "main" : targetDatabase;
+    if (target && (getActiveDatabase(session) !== target || !session.connected_databases.includes(target))) {
+      const reconnecting = !session.connected_databases.includes(target);
+      session = await api.selectDatabase(connectionId, target);
+      await rememberSession(session);
+      if (reconnecting) {
+        const queryKeys = ["tables", "overview", "sql-model", "schemas", "object-counts", "tableMetadata"]
+          .map((key) => [key, connectionId, target]);
+        void Promise.all([
+          ...queryKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+          queryClient.invalidateQueries({ queryKey: ["table-data", { connection_id: connectionId, database: target }] }),
+        ]);
       }
-      await queryClient.invalidateQueries({ queryKey: ["tables", activeConnectionId] });
-      await queryClient.invalidateQueries({ queryKey: ["overview", activeConnectionId] });
-      await queryClient.invalidateQueries({ queryKey: ["er", activeConnectionId] });
-      await queryClient.invalidateQueries({ queryKey: ["sql-model", activeConnectionId] });
-      toast.success(`已切换数据库：${targetDatabase}`);
+    }
+    return session;
+  }, [queryClient, rememberSession]);
+
+  const ensureSession = useCallback(async (connectionId: string, targetDatabase: string) => {
+    const session = await openDatabaseSession(connectionId, targetDatabase);
+    const selectedDatabase = getActiveDatabase(session);
+    useWorkspace.getState().setConnection(connectionId, selectedDatabase, "");
+    selectSection("development");
+    return selectedDatabase;
+  }, [openDatabaseSession, selectSection]);
+
+  const openRecentTable = useCallback(async (recent: RecentTable) => {
+    try {
+      const selectedDatabase = await ensureSession(recent.connection_id, recent.database);
+      const workspace = useWorkspace.getState();
+      const id = workspace.openTab({
+        kind: "data",
+        title: `${recent.table} · 数据`,
+        table: recent.table,
+        schema: recent.schema,
+        database: selectedDatabase,
+        connectionId: recent.connection_id,
+      });
+      workspace.setActiveTab(id);
+      void api.addRecentTable({ ...recent, database: selectedDatabase, visited_at: new Date().toISOString() })
+        .then(() => queryClient.invalidateQueries({ queryKey: ["recentTables"] }))
+        .catch(() => undefined);
+    } catch (reason) {
+      toast.error("无法打开最近使用的表", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [ensureSession, queryClient]);
+
+  const openSqlEntry = useCallback(async (entry: SqlHistoryEntry) => {
+    try {
+      const selectedDatabase = await ensureSession(entry.connection_id, entry.database);
+      const workspace = useWorkspace.getState();
+      const queryNumbers = workspace.tabs
+        .filter((tab) => tab.kind === "sql")
+        .map((tab) => Number(/^查询 (\d+)$/.exec(tab.title)?.[1] ?? 0));
+      const id = workspace.openTab({
+        kind: "sql",
+        title: `查询 ${Math.max(0, ...queryNumbers) + 1}`,
+        database: selectedDatabase,
+        schema: "",
+        connectionId: entry.connection_id,
+        sqlId: `history-${entry.id}-${Date.now()}`,
+        initialSql: entry.sql,
+      });
+      workspace.setActiveTab(id);
+      const placeholder = workspace.tabs.find((tab) => tab.id === "welcome" && !tab.connectionId);
+      if (placeholder && placeholder.id !== id) workspace.closeTab(placeholder.id);
+    } catch (reason) {
+      toast.error("无法打开历史查询", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [ensureSession]);
+
+  const openNewQuery = useCallback(() => {
+    if (!activeConnectionId) {
+      openNewConnection();
+      return;
+    }
+    if (!databaseReady) {
+      selectSection("development");
+      toast.info("请在左侧连接要查询的数据库");
+      return;
+    }
+    openSql();
+    selectSection("development");
+  }, [activeConnectionId, databaseReady, openNewConnection, openSql, selectSection]);
+
+  const changeSqlDatabase = useCallback(async (tab: WorkspaceTab, targetDatabase: string) => {
+    const connectionId = tab.connectionId;
+    if (!connectionId || targetDatabase === tab.database) return;
+    try {
+      const session = await api.selectDatabase(connectionId, targetDatabase);
+      const selectedDatabase = getActiveDatabase(session);
+      await rememberSession(session);
+      const workspace = useWorkspace.getState();
+      useWorkspace.setState({
+        ...(workspace.activeConnectionId === connectionId ? { database: selectedDatabase, schema: "" } : {}),
+        tabs: workspace.tabs.map((entry) => entry.id === tab.id ? { ...entry, database: selectedDatabase, schema: "" } : entry),
+      });
+      await Promise.all(["tables", "overview", "er", "sql-model", "schemas"].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key, connectionId, selectedDatabase] }),
+      ));
+      toast.success(`已切换数据库：${selectedDatabase}`);
     } catch (reason) {
       toast.error("切换数据库失败", { description: reason instanceof Error ? reason.message : String(reason) });
       throw reason;
     }
-  }, [activeConnectionId, database, queryClient, state]);
+  }, [queryClient, rememberSession]);
+
+  const activateTabScope = async (tab: WorkspaceTab) => {
+    if (switchingScope || !tab.connectionId || !tab.database) return;
+    setSwitchingScope(true);
+    const connectionId = tab.connectionId;
+    const before = useWorkspace.getState();
+    try {
+      const session = await openDatabaseSession(connectionId, tab.database);
+      const selectedDatabase = getActiveDatabase(session);
+      const current = useWorkspace.getState();
+      if (current.activeConnectionId === before.activeConnectionId && current.database === before.database && current.activeTabId === before.activeTabId) {
+        previousConnection.current = connectionId;
+        if (tab.database !== selectedDatabase) current.updateTab(tab.id, { database: selectedDatabase });
+        current.setConnection(connectionId, selectedDatabase, tab.schema);
+      }
+    } catch (reason) {
+      toast.error("无法打开标签所在的数据库", { description: reason instanceof Error ? reason.message : String(reason) });
+    } finally {
+      setSwitchingScope(false);
+    }
+  };
 
   const openOverview = useCallback(() => {
-    if (!activeConnectionId || !database) return toast.info("请先连接数据库");
-    const id = useWorkspace.getState().openTab({ kind: "overview", title: "概览", database, schema, connectionId: activeConnectionId });
-    useWorkspace.getState().setActiveTab(id);
-  }, [activeConnectionId, database, schema]);
+    const workspace = useWorkspace.getState();
+    const { activeConnectionId, database, schema } = workspace;
+    if (!activeConnectionId || !database) {
+      workspace.openTab({ id: "welcome", kind: "overview", title: "概览" });
+      return;
+    }
+    workspace.openTab({ kind: "overview", title: "概览", database, schema, connectionId: activeConnectionId });
+  }, []);
 
   useEffect(() => {
-    if (!activeConnectionId || !database || !activeTab || activeTab.kind === "settings") return;
-    if (activeTab.connectionId === activeConnectionId) return;
-    openSql();
-  }, [activeConnectionId, activeTab, database, openSql]);
-
-  const openSettings = useCallback(() => {
-    const id = useWorkspace.getState().openTab({ kind: "settings", title: "设置" });
-    useWorkspace.getState().setActiveTab(id);
-  }, []);
+    if (!activeConnectionId) {
+      previousConnection.current = null;
+      return;
+    }
+    if (!databaseReady || previousConnection.current === activeConnectionId) return;
+    previousConnection.current = activeConnectionId;
+    if (activeTab?.connectionId === activeConnectionId && activeTab.database === database) return;
+    const existing = tabs.find((tab) => tab.connectionId === activeConnectionId && tab.database === database);
+    if (existing) useWorkspace.getState().setActiveTab(existing.id);
+    else openSql();
+  }, [activeConnectionId, activeTab, database, databaseReady, openSql, tabs]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        openDevelopment();
         setSearchOpen(true);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [openDevelopment]);
 
   useEffect(() => {
     if (!isTauri()) return;
+    let cancelled = false;
+    const initialWorkspace = useWorkspace.getState();
+    if (initialWorkspace.activeConnectionId || initialWorkspace.activeTabId !== "welcome") {
+      setWorkspaceReady(true);
+      return;
+    }
+    const canRestore = () => {
+      const current = useWorkspace.getState();
+      return !cancelled && current.activeConnectionId === initialWorkspace.activeConnectionId
+        && current.database === initialWorkspace.database && current.tabs === initialWorkspace.tabs
+        && current.activeTabId === initialWorkspace.activeTabId;
+    };
     void api.getWorkspace().then(async (workspace) => {
-      if (!workspace) return;
-      if (workspace.active_connection_id) {
+      if (!workspace || !canRestore()) return;
+      const savedConnectionId = workspace.active_connection_id;
+      let session: SessionInfo | undefined;
+      if (savedConnectionId) {
         try {
-          const session = await api.connect(workspace.active_connection_id);
-          if (workspace.database && workspace.database !== session.database) {
-            await api.selectDatabase(workspace.active_connection_id, workspace.database);
-          }
-          await queryClient.invalidateQueries({ queryKey: ["sessions"] });
-          await queryClient.invalidateQueries({ queryKey: ["databases", workspace.active_connection_id] });
-          await queryClient.invalidateQueries({ queryKey: ["schemas", workspace.active_connection_id] });
+          session = await openDatabaseSession(savedConnectionId, workspace.database);
         } catch {
-          toast.info("工作区已恢复，请重新连接数据库");
+          session = queryClient.getQueryData<SessionInfo[]>(["sessions"])?.find((item) => item.connection_id === savedConnectionId);
         }
       }
-      const restoredTabs: WorkspaceTab[] = workspace.tabs.map((tab, index) => ({
-        ...tab,
-        schema: tab.schema ?? workspace.schema,
-        database: tab.database ?? workspace.database,
-        connectionId: tab.connection_id ?? workspace.active_connection_id,
-        sqlId: tab.kind === "sql" ? `restored-sql-${index}` : undefined,
-      }));
-      const validTabs = restoredTabs.filter((tab) => tab.kind === "settings" || (tab.connectionId && tab.database));
-      if (validTabs.length) {
-        useWorkspace.setState({
-          activeConnectionId: workspace.active_connection_id ?? null,
-          database: workspace.database ?? "",
-          schema: workspace.schema ?? "",
+      if (!canRestore()) return;
+      const selectedDatabase = getActiveDatabase(session);
+      const restoredSchema = selectedDatabase && workspace.database
+        && (selectedDatabase === workspace.database || session?.database_type === "sqlite") ? workspace.schema ?? "" : "";
+      const restoredTabs: WorkspaceTab[] = workspace.tabs.map((tab, index) => {
+        const connectionId = tab.connection_id ?? savedConnectionId;
+        const tabDatabase = tab.database ?? workspace.database;
+        return {
+          ...tab,
+          schema: tab.schema ?? workspace.schema,
+          database: tabDatabase && session?.database_type === "sqlite" && session.connection_id === connectionId ? "main" : tabDatabase,
+          connectionId,
+          sqlId: tab.kind === "sql" ? `restored-sql-${index}` : undefined,
+        };
+      });
+      const validTabs = restoredTabs.filter((tab) => tab.kind !== "settings" && tab.connectionId && tab.database);
+      if (!session && !validTabs.length) return;
+      if (validTabs.length) previousConnection.current = session?.connection_id ?? null;
+      useWorkspace.setState({
+        activeConnectionId: session?.connection_id ?? null,
+        database: selectedDatabase,
+        schema: restoredSchema,
+        ...(validTabs.length ? {
           tabs: validTabs,
-          activeTabId: validTabs.some((tab) => tab.id === workspace.active_tab_id) ? workspace.active_tab_id! : validTabs[0].id,
-        });
-        toast.success("已恢复上次工作区");
-      }
-    }).catch(() => undefined).finally(() => setWorkspaceReady(true));
-  }, [queryClient]);
+          activeTabId: validTabs.find((tab) => tab.id === workspace.active_tab_id)?.id ?? validTabs[0].id,
+        } : {}),
+      });
+      if (validTabs.length) toast.success("已恢复上次工作区");
+    }).catch(() => undefined).finally(() => {
+      if (!cancelled) setWorkspaceReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [openDatabaseSession, queryClient]);
 
   useEffect(() => {
     if (!isTauri() || !workspaceReady || !tabs.length) return;
@@ -222,125 +476,189 @@ export function AppShell() {
     return () => window.clearTimeout(timeout);
   }, [activeConnectionId, activeTabId, database, schema, tabs, workspaceReady]);
 
-  const renderTab = (tab: WorkspaceTab) => {
+  const renderTab = (tab: WorkspaceTab, active: boolean) => {
     if (!tab.connectionId || !tab.database) {
       if (tab.kind === "settings") return <SettingsPage />;
-      return <Welcome onNewConnection={() => openNewConnection()} onOpenSettings={openSettings} />;
+      return <Welcome onNewConnection={openNewConnection} />;
     }
+    const tabConnection = connections.find((item) => item.id === tab.connectionId);
     switch (tab.kind) {
       case "overview":
         return <OverviewPage connectionId={tab.connectionId} database={tab.database} schema={tab.schema} connection={connections.find((item) => item.id === tab.connectionId)} onOpenTable={openTable} onOpenData={openData} onOpenEr={openEr} onOpenSql={openSql} />;
       case "structure":
         return <TableStructure connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={connections.find((item) => item.id === tab.connectionId)} onOpenData={() => openData(tab.table!, tab.schema)} onOpenEr={openEr} onOpenSql={openSql} />;
       case "data":
-        return <DataBrowserPage connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={connections.find((item) => item.id === tab.connectionId)} onOpenStructure={() => openTable(tab.table!, tab.schema)} />;
+        return <DataBrowserPage connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={tabConnection} onOpenStructure={() => openTable(tab.table!, tab.schema)} onOpenQuery={() => {
+          const type = tabConnection?.database_type;
+          const qualifier = type === "mysql" ? tab.database : type === "postgres" ? tab.schema || "public" : tab.schema;
+          const target = [qualifier, tab.table].filter((part): part is string => Boolean(part)).map((part) => quoteIdent(part, type)).join(".");
+          openSql(`SELECT * FROM ${target} LIMIT 100;`);
+        }} />;
       case "er":
         return <ErDiagram connectionId={tab.connectionId} database={tab.database} schema={tab.schema} onOpenTable={(table) => openData(table.name, table.schema)} />;
       case "sql":
         return (
           <SqlWorkspaceTab
-            key={tab.id}
+            workspaceTabId={tab.id}
+            active={active && section === "development"}
             connectionId={tab.connectionId}
             database={tab.database}
             schema={tab.schema}
             initialSql={tab.initialSql}
-            connectionName={connections.find((item) => item.id === tab.connectionId)?.name}
-            connectionType={connections.find((item) => item.id === tab.connectionId)?.database_type}
-            onDatabaseChange={changeSqlDatabase}
-            onNewQuery={() => openSql()}
+            connectionName={tabConnection?.name}
+            connectionType={tabConnection?.database_type}
+            onDatabaseChange={(target) => changeSqlDatabase(tab, target)}
           />
         );
       case "settings":
         return <SettingsPage />;
       default:
-        return <Welcome onNewConnection={() => openNewConnection()} onOpenSettings={openSettings} />;
+        return <Welcome onNewConnection={openNewConnection} />;
     }
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
-      <div className="flex min-h-0 flex-1">
-        <ActivityRail
-          theme={state.theme}
-          sidebarOpen={state.sidebarOpen}
-          onToggleSidebar={() => state.setSidebarOpen(!state.sidebarOpen)}
-          onOverview={openOverview}
-          onSql={() => openSql()}
-          onEr={openEr}
-          onSettings={openSettings}
-          onSearch={() => setSearchOpen(true)}
-          onToggleTheme={() => state.setTheme(state.theme === "dark" ? "light" : "dark")}
-          onToggleInspector={() => state.setInspectorOpen(!state.inspectorOpen)}
-          activeSection={activeTab?.kind}
-        />
-        <Sidebar
-          connectionId={activeConnectionId}
-          database={database}
-          schema={schema}
-          connection={connection}
-          onNewConnection={() => openNewConnection()}
-          onCreateTable={() => setCreateTableOpen(true)}
-          onEditConnection={(item) => { setEditingConnection(item); setConnectionDialog(true); }}
-          onOpenTable={openTable}
-          onOpenData={openData}
-          onOpenEr={openEr}
-          onOpenSql={openSql}
-        />
-        <main className="flex min-w-0 flex-1 flex-col">
-          {(activeConnectionId || activeTab?.kind !== "overview") && <TabBar onNewTab={openOverview} />}
-          <div className="relative min-h-0 flex-1">
-            {activeTab && (
-              <div key={activeTab.id} className="h-full">
-                <ErrorBoundary label={activeTab.title}>{renderTab(activeTab)}</ErrorBoundary>
+    <div className={cn("flex h-full min-h-0 overflow-hidden bg-background text-foreground", state.navigationPosition === "top" && "flex-col")}>
+      <SuiteNavigation
+        position={state.navigationPosition}
+        section={section}
+        onChange={(next) => {
+          selectSection(next);
+        }}
+        assistantOpen={assistantOpen}
+        onToggleAssistant={() => setAssistantOpen((open) => !open)}
+        collapsed={state.navigationCollapsed}
+        onToggleCollapsed={() => state.setNavigationCollapsed(!state.navigationCollapsed)}
+      />
+      <div className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", frameVisible && "p-3 min-[1260px]:px-4")}>
+        <div ref={workspaceFrame} className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", frameVisible && "rounded-xl border border-border bg-panel shadow-sm")}>
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+            <SuitePane visible={section === "home"} framed={false} label="首页">
+              <HomePage
+                onNewConnection={() => openNewConnection()}
+                onEditConnection={editConnection}
+                onOpenConnection={openDevelopment}
+                onOpenRecentTable={(recent) => void openRecentTable(recent)}
+                onOpenSqlEntry={(entry) => void openSqlEntry(entry)}
+                onNewQuery={openNewQuery}
+                onOpenTesting={() => selectSection("testing")}
+                onOpenOperations={() => selectSection("operations")}
+                onOpenToolbox={() => selectSection("toolbox")}
+              />
+            </SuitePane>
+            {visited.has("development") && <SuitePane visible={developmentOpen} framed={false} label="开发">
+              <div className="flex min-h-0 flex-1">
+                <Sidebar
+                  width={paneWidth("sidebar")}
+                  connectionId={activeConnectionId}
+                  database={database}
+                  schema={schema}
+                  connection={connection}
+                  onNewConnection={() => openNewConnection()}
+                  onCreateTable={() => setCreateTableOpen(true)}
+                  onEditConnection={editConnection}
+                  onOpenTable={openTable}
+                  onOpenData={openData}
+                  onOpenSql={openSql}
+                  onOverview={openOverview}
+                  onOpenEr={openEr}
+                />
+                {developmentOpen && renderResizeHandle("sidebar")}
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <Topbar
+                    databaseReady={databaseReady}
+                    connectionName={connection?.name}
+                    database={database}
+                    schema={schema}
+                    onSearch={() => setSearchOpen(true)}
+                    onOverview={openOverview}
+                    onSql={() => openSql()}
+                    onEr={openEr}
+                    showInspectorToggle={canUseInspector}
+                  />
+                  {(activeConnectionId || activeTab?.connectionId || tabs.length > 1 || activeTab?.kind !== "overview") && <TabBar />}
+                  <div className="relative min-h-0 flex-1">
+                    {tabs.map((tab) => isInScope(tab) && (
+                      <DatabaseTabPanel key={tab.id} visible={tab.id === activeTab?.id} title={tab.title}>
+                        {renderTab(tab, tab.id === activeTab?.id)}
+                      </DatabaseTabPanel>
+                    ))}
+                    {activeTab && !isInScope(activeTab) && (
+                      <EmptyState
+                        icon={Database}
+                        title={activeTabDatabaseConnected ? "此标签属于另一个数据库" : "此标签的数据库已断开"}
+                        description={[connections.find((item) => item.id === activeTab.connectionId)?.name, activeTab.database, activeTab.schema].filter(Boolean).join(" / ")}
+                        action={activeTabDatabase && (
+                          <Button variant="default" onClick={() => void activateTabScope(activeTab)} disabled={switchingScope}>
+                            {switchingScope ? "正在打开…" : activeTabDatabaseConnected ? "切换到此数据库" : "连接此数据库"}
+                          </Button>
+                        )}
+                      />
+                    )}
+                  </div>
+                </div>
+                {inspectorOpen && <>
+                  {developmentOpen && renderResizeHandle("inspector")}
+                  <Inspector width={paneWidth("inspector")} />
+                </>}
               </div>
-            )}
-          </div>
-        </main>
-        {state.inspectorOpen && (activeTab?.kind === "structure" || activeTab?.kind === "data") && <Inspector />}
+              {activeTab?.kind !== "data" && <StatusBar />}
+            </SuitePane>}
+            {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
+              <OperationsPage key={dockerNavigation} initialTab={dockerNavigation ? "docker" : undefined} visible={section === "operations"} />
+            </SuitePane>}
+            {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试"><TestingPage visible={section === "testing"} /></SuitePane>}
+            {visited.has("services") && <SuitePane visible={section === "services"} framed={!frameVisible} label="软件服务">
+              <ServicesPage onOpenDocker={() => {
+                setDockerNavigation((current) => current + 1);
+                selectSection("operations");
+              }} />
+            </SuitePane>}
+            {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱"><ToolboxPage /></SuitePane>}
+            {visited.has("settings") && <SuitePane visible={section === "settings"} framed={false} label="设置"><SettingsPage /></SuitePane>}
+          </main>
+          {renderResizeHandle("assistant")}
+          <aside
+            id="workspace-assistant"
+            aria-label="AI 助手"
+            hidden={!assistantOpen}
+            style={{ width: paneWidth("assistant") }}
+            className="min-h-0 shrink-0 overflow-hidden bg-panel"
+          >
+            <AssistantPanel onConfigure={() => selectSection("settings")} onClose={() => setAssistantOpen(false)} />
+          </aside>
+        </div>
       </div>
-      <StatusBar />
-      <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} defaultGroupName={connectionGroup} />
-      <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} onOpenTable={openTable} onOpenSql={openSql} />
-      {activeConnectionId && database && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
-        openTable(table, schema);
+      <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} initialType={initialConnectionType} onConnected={openDevelopment} />
+      <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} onOpenData={openData} onOpenSql={openSql} />
+      {activeConnectionId && databaseReady && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
+        openData(table, schema);
         void queryClient.invalidateQueries({ queryKey: ["tables", activeConnectionId] });
       }} />}
     </div>
   );
 }
 
-function Welcome({ onNewConnection, onOpenSettings }: { onNewConnection: () => void; onOpenSettings: () => void }) {
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-panel px-2 whitespace-nowrap">
-        <span className="flex h-8 min-w-36 items-center gap-2 rounded-md border border-border px-2.5 text-xs text-muted-foreground">
-          <Database className="h-3.5 w-3.5 text-warning" />选择数据库
-          <span className="ml-auto text-[9px]">▾</span>
-        </span>
-        <button disabled className="flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background opacity-60"><Play className="h-3.5 w-3.5 fill-current" />执行</button>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><span className="h-3 w-3 rounded-sm border border-current" />停止</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><Plus className="h-3.5 w-3.5" />新建查询</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50"><Play className="h-3.5 w-3.5" />执行计划</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">≡ 格式化</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">▤ 查询记录</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">↻ 刷新</span>
-        <span className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground opacity-50">⌫ 清空</span>
-      </div>
-      <div className="flex min-h-0 flex-[.55] flex-col border-b border-border bg-panel p-3">
-        <div className="mb-1 text-[10px] text-muted-foreground">SQL / 自然语言</div>
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border">
-          <p className="text-xs text-muted-foreground">点击左侧连接，开始编辑 SQL</p>
-          <div className="flex gap-2">
-            <Button variant="default" onClick={onNewConnection}><Plus className="h-4 w-4" />新建连接</Button>
-            <Button onClick={onOpenSettings}>设置</Button>
-          </div>
-        </div>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col bg-panel-subtle p-3">
-        <div className="flex h-7 items-center justify-between text-xs"><span className="font-medium">结果</span><span className="text-[10px] text-muted-foreground opacity-60">导出</span></div>
-        <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed border-border text-[11px] text-muted-foreground">暂无查询结果</div>
-      </div>
-    </div>
-  );
+function DatabaseTabPanel({ visible, title, children }: { visible: boolean; title: string; children: ReactNode }) {
+  const [opened, setOpened] = useState(visible);
+  useEffect(() => {
+    if (visible) setOpened(true);
+  }, [visible]);
+  if (!visible && !opened) return null;
+  return <div className={cn("h-full", !visible && "hidden")}><ErrorBoundary label={title}>{children}</ErrorBoundary></div>;
 }
 
+function SuitePane({ visible, label, framed = true, children }: {
+  visible: boolean;
+  label: string;
+  framed?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-label={label} className={cn("h-full min-w-0 flex-col overflow-hidden", visible ? "flex" : "hidden", framed && "p-3 min-[1260px]:px-4")}>
+      <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden bg-panel", framed && "rounded-xl border border-border shadow-sm")}>
+        <ErrorBoundary label={label}>{children}</ErrorBoundary>
+      </div>
+    </section>
+  );
+}

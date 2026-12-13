@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronLeft, ChevronRight, Copy, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { SqlResult } from "../../types/domain";
@@ -56,17 +56,17 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
 
   if (result.columns.length === 0) {
     return (
-      <div className="flex min-h-32 items-center justify-center rounded-lg border border-dashed border-border text-sm text-muted-foreground">
+      <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted-foreground">
         语句执行成功，没有返回结果集
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-panel">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-3 py-2">
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-2.5 py-1">
+        <div className="relative min-w-0 max-w-64 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
             value={search}
             onChange={(event) => {
@@ -74,26 +74,29 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
               setPage(0);
             }}
             placeholder="筛选当前结果…"
-            className="h-8 w-full rounded-md border border-input bg-background pl-8 pr-3 text-xs outline-none transition-colors placeholder:text-muted-foreground focus:border-ring"
+            aria-label="筛选当前结果"
+            className="h-7 w-full rounded-md border border-border bg-panel pl-8 pr-3 text-xs outline-none transition-colors placeholder:text-muted-foreground/80 hover:border-border-strong focus:border-primary/60 focus:ring-2 focus:ring-primary/10"
           />
         </div>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {filteredRows.length.toLocaleString()} 行
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          {search.trim() && filteredRows.length !== result.rows.length
+            ? `${filteredRows.length.toLocaleString()} / ${result.rows.length.toLocaleString()} 行`
+            : `${result.rows.length.toLocaleString()} 行`}
           {result.truncated ? " · 已达结果上限" : ""}
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
+        <table className="w-full border-separate border-spacing-0 text-left text-xs">
+          <thead className="sticky top-0 z-10 bg-panel-subtle">
             <tr>
-              <th className="w-12 border-b border-r border-border px-2 py-2 text-right font-normal text-muted-foreground">
+              <th className="w-12 border-b border-r border-border/80 px-2 py-2 text-right font-normal text-muted-foreground">
                 #
               </th>
               {result.columns.map((column) => (
-                <th key={column} className="min-w-32 border-b border-r border-border px-3 py-2 last:border-r-0">
+                <th key={column} aria-sort={sort?.column === column ? (sort.direction === "asc" ? "ascending" : "descending") : undefined} className="min-w-32 border-b border-r border-border/80 px-3 py-2 last:border-r-0">
                   <button
                     type="button"
-                    className="flex items-center gap-1.5 font-medium hover:text-foreground"
+                    className={cn("flex items-center gap-1.5 font-semibold hover:text-primary", sort?.column === column && "text-primary")}
                     onClick={() =>
                       setSort((current) =>
                         current?.column === column
@@ -108,7 +111,7 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
                     {sort?.column === column ? (
                       sort.direction === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
                     ) : (
-                      <ArrowUpDown className="h-3 w-3 text-muted-foreground/60" />
+                      <ArrowUpDown className="size-3 text-muted-foreground/65" />
                     )}
                   </button>
                 </th>
@@ -117,8 +120,8 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
           </thead>
           <tbody>
             {visibleRows.map((row, rowIndex) => (
-              <tr key={currentPage * pageSize + rowIndex} className="group hover:bg-muted/40">
-                <td className="border-b border-r border-border px-2 py-1.5 text-right font-mono text-[10px] text-muted-foreground">
+              <tr key={currentPage * pageSize + rowIndex} className="group even:bg-panel-subtle/60 hover:bg-primary-soft/55">
+                <td className="border-b border-r border-border/80 px-2 py-1.5 text-right font-mono text-[10px] text-muted-foreground">
                   {currentPage * pageSize + rowIndex + 1}
                 </td>
                 {result.columns.map((column) => {
@@ -128,7 +131,7 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
                   return (
                     <td
                       key={column}
-                      className="max-w-md border-b border-r border-border px-3 py-1.5 last:border-r-0"
+                      className="max-w-md border-b border-r border-border/80 px-3 py-1.5 last:border-r-0"
                       title={displayCell(value)}
                     >
                       <button
@@ -161,25 +164,27 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
           </tbody>
         </table>
       </div>
-      <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
         <button
           type="button"
-          className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+          className="grid size-7 place-items-center rounded-md border border-border bg-panel hover:bg-muted hover:text-foreground disabled:opacity-40"
           disabled={currentPage === 0}
           onClick={() => setPage(currentPage - 1)}
+          aria-label="上一页"
         >
-          上一页
+          <ChevronLeft className="size-3.5" />
         </button>
-        <span className="tabular-nums">
+        <span className="min-w-10 text-center tabular-nums">
           {currentPage + 1} / {pageCount}
         </span>
         <button
           type="button"
-          className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+          className="grid size-7 place-items-center rounded-md border border-border bg-panel hover:bg-muted hover:text-foreground disabled:opacity-40"
           disabled={currentPage >= pageCount - 1}
           onClick={() => setPage(currentPage + 1)}
+          aria-label="下一页"
         >
-          下一页
+          <ChevronRight className="size-3.5" />
         </button>
       </div>
     </div>

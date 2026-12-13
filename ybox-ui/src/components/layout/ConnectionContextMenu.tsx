@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
   LoaderCircle,
+  MoreHorizontal,
   Pencil,
   Plug,
   Plus,
@@ -87,9 +88,9 @@ export function ConnectionContextMenu({
             type="button"
             aria-label={`${connection.name} 操作`}
             title="连接操作"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[state=open]:bg-muted"
           >
-            <span className="text-base leading-none">⋯</span>
+            <MoreHorizontal className="h-4 w-4" />
           </button>
         </Dropdown.Trigger>
         <Dropdown.Portal>

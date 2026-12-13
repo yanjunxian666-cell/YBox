@@ -252,10 +252,10 @@ fn validate_table(table: &str) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::db::{
-        create_table, delete_rows, get_table_data, insert_row, query, update_row, TableCapabilities,
+        create_table, delete_rows, get_table_data, insert_row, query, update_row, DatabasePool,
+        TableCapabilities,
     };
     use crate::models::ColumnDefinition;
-    use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::BTreeMap;
 
     async fn pool() -> AnyPool {
@@ -309,9 +309,10 @@ mod tests {
             .columns
             .is_empty());
 
+        let database_pool = DatabasePool::Any(pool.clone());
         for name in ["Ada", "Grace", "Linus"] {
             insert_row(
-                &pool,
+                &database_pool,
                 DatabaseType::Sqlite,
                 &RowMutationRequest {
                     connection_id: "test".into(),
@@ -326,21 +327,21 @@ mod tests {
             .unwrap();
         }
         let mut data_request = request("test", "users", 1);
-        let data = get_table_data(&pool, DatabaseType::Sqlite, &data_request, false)
+        let data = get_table_data(&database_pool, DatabaseType::Sqlite, &data_request, false)
             .await
             .unwrap();
         assert_eq!(data.total, Some(3));
         assert_eq!(data.rows.len(), 2);
         assert_eq!(data.rows[0].values["id"], serde_json::json!(1));
         data_request.search = Some("gra".into());
-        let data = get_table_data(&pool, DatabaseType::Sqlite, &data_request, false)
+        let data = get_table_data(&database_pool, DatabaseType::Sqlite, &data_request, false)
             .await
             .unwrap();
         assert_eq!(data.total, Some(1));
         assert_eq!(data.rows[0].values["name"], serde_json::json!("Grace"));
 
         let affected = update_row(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &UpdateRowRequest {
                 connection_id: "test".into(),
@@ -356,7 +357,7 @@ mod tests {
         .unwrap();
         assert_eq!(affected, 1);
         assert!(update_row(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &UpdateRowRequest {
                 connection_id: "test".into(),
@@ -371,7 +372,7 @@ mod tests {
         .await
         .is_err());
         assert!(delete_rows(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &DeleteRowsRequest {
                 connection_id: "test".into(),
@@ -385,7 +386,7 @@ mod tests {
         .await
         .is_err());
         let affected = delete_rows(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &DeleteRowsRequest {
                 connection_id: "test".into(),
@@ -410,7 +411,7 @@ mod tests {
             confirm_unsafe: None,
             query_id: None,
         };
-        let result = query::execute_sql(&pool, DatabaseType::Sqlite, &read_request, true)
+        let result = query::execute_sql(&database_pool, DatabaseType::Sqlite, &read_request, true)
             .await
             .unwrap();
         assert_eq!(result.rows.len(), 2);
@@ -420,12 +421,12 @@ mod tests {
             ..read_request.clone()
         };
         assert!(
-            query::execute_sql(&pool, DatabaseType::Sqlite, &write_request, true)
+            query::execute_sql(&database_pool, DatabaseType::Sqlite, &write_request, true)
                 .await
                 .is_err()
         );
         assert!(query::execute_sql(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &SqlRequest {
                 confirm_unsafe: None,
@@ -438,7 +439,7 @@ mod tests {
         .is_err());
 
         create_table(
-            &pool,
+            &database_pool,
             DatabaseType::Sqlite,
             &CreateTableRequest {
                 connection_id: "test".into(),
@@ -491,7 +492,8 @@ mod tests {
         .await
         .unwrap();
 
-        let tables = crate::db::list_tables(&pool, DatabaseType::Sqlite, "main", None)
+        let database_pool = DatabasePool::Any(pool.clone());
+        let tables = crate::db::list_tables(&database_pool, DatabaseType::Sqlite, "main", None)
             .await
             .unwrap();
         let counts = get_object_counts(&pool, &tables).await.unwrap();

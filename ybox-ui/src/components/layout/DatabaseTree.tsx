@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
   AlarmClock,
   BookOpenText,
-  Braces,
   ChevronDown,
   ChevronRight,
+  Columns3,
   Database,
   Eye,
+  FileCode2,
+  LayoutGrid,
   LoaderCircle,
+  MoreHorizontal,
+  Network,
+  Power,
+  RefreshCw,
   Search,
   Table2,
   Zap,
@@ -16,8 +23,10 @@ import {
 import { toast } from "sonner";
 import { api } from "../../services/tauri";
 import { useWorkspace } from "../../stores/workspace";
-import type { SavedConnection, TableSummary } from "../../types/domain";
+import type { SavedConnection, SessionInfo, TableSummary } from "../../types/domain";
 import { cn, formatBytes } from "../../lib/utils";
+
+const databaseMenuItem = "flex cursor-default select-none items-center gap-2 rounded px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-muted data-[disabled]:opacity-45";
 
 const systemDatabases = new Set([
   "information_schema",
@@ -67,6 +76,9 @@ export function DatabaseTree({
   filter,
   onOpenTable,
   onOpenData,
+  onOpenSql,
+  onOverview,
+  onOpenEr,
 }: {
   connectionId: string;
   database: string;
@@ -75,14 +87,22 @@ export function DatabaseTree({
   filter: string;
   onOpenTable: (table: string, schema?: string) => void;
   onOpenData: (table: string, schema?: string) => void;
+  onOpenSql: () => void;
+  onOverview: () => void;
+  onOpenEr: () => void;
 }) {
   const queryClient = useQueryClient();
-  const setDatabase = useWorkspace((state) => state.setDatabase);
   const setSchema = useWorkspace((state) => state.setSchema);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [switchingDatabase, setSwitchingDatabase] = useState<string | null>(null);
-  const autoSelectedConnectionRef = useRef<string | null>(null);
+  const activeTab = useWorkspace((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
+  const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
+  const [pendingDatabase, setPendingDatabase] = useState<string | null>(null);
+  const pendingChange = useRef(false);
+  const databaseType = connection?.database_type ?? "mysql";
 
+  const sessionsQuery = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions });
+  const session = sessionsQuery.data?.find((entry) => entry.connection_id === connectionId);
+  const connectedDatabases = new Set(session?.connected_databases ?? []);
+  const activeConnected = connectedDatabases.has(database);
   const databasesQuery = useQuery({
     queryKey: ["databases", connectionId],
     queryFn: () => api.listDatabases(connectionId),
@@ -90,9 +110,9 @@ export function DatabaseTree({
     staleTime: 15_000,
   });
   const schemasQuery = useQuery({
-    queryKey: ["schemas", connectionId],
-    queryFn: () => api.listSchemas(connectionId),
-    enabled: Boolean(connectionId),
+    queryKey: ["schemas", connectionId, database],
+    queryFn: () => api.listSchemas(connectionId, database),
+    enabled: databaseType === "postgres" && activeConnected,
     staleTime: 30_000,
   });
   const historyQuery = useQuery({
@@ -114,61 +134,69 @@ export function DatabaseTree({
     return counts;
   }, [connectionId, historyQuery.data]);
 
-  const commitDatabaseSelection = (name: string, nextSchema: string) => {
-    setDatabase(name, nextSchema);
-    const workspace = useWorkspace.getState();
-    const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId);
-    if (activeTab?.kind === "sql") {
-      workspace.updateTab(activeTab.id, { database: name, schema: nextSchema });
+  const setDatabaseExpanded = (name: string, open: boolean) => {
+    setExpanded((current) => current.get(name) === open ? current : new Map(current).set(name, open));
+  };
+
+  const refreshDatabase = (name: string) => Promise.all([
+    ...["tables", "overview", "er", "sql-model", "schemas", "object-counts", "tableMetadata"].map((key) =>
+      queryClient.invalidateQueries({ queryKey: [key, connectionId, name] }),
+    ),
+    queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, name] }),
+  ]);
+
+  const changeConnection = async (name: string, disconnect = false) => {
+    const before = useWorkspace.getState();
+    if (before.activeConnectionId !== connectionId || pendingChange.current) return false;
+    const connected = connectedDatabases.has(name);
+    if (!disconnect && connected && before.database === name) {
+      setDatabaseExpanded(name, true);
+      return true;
+    }
+
+    pendingChange.current = true;
+    setPendingDatabase(name);
+    try {
+      const updated = disconnect
+        ? await api.disconnectDatabase(connectionId, name)
+        : await api.selectDatabase(connectionId, name);
+      await queryClient.cancelQueries({ queryKey: ["sessions"], exact: true });
+      queryClient.setQueryData<SessionInfo[]>(["sessions"], (previous = []) => [
+        ...previous.filter((entry) => entry.connection_id !== connectionId),
+        updated,
+      ]);
+      const workspace = useWorkspace.getState();
+      if (workspace.activeConnectionId !== connectionId) return false;
+      if (!disconnect || workspace.database === name) {
+        workspace.setDatabase(updated.active_database ?? updated.database);
+      }
+      if (disconnect) {
+        setExpanded((current) => {
+          const next = new Map(current);
+          next.delete(name);
+          return next;
+        });
+      } else {
+        setDatabaseExpanded(name, true);
+      }
+      if (!disconnect && !connected) {
+        void refreshDatabase(name);
+      }
+      return true;
+    } catch (reason) {
+      toast.error(disconnect ? `无法断开 ${name}` : `无法连接 ${name}`, { description: reason instanceof Error ? reason.message : String(reason) });
+      return false;
+    } finally {
+      pendingChange.current = false;
+      setPendingDatabase(null);
     }
   };
 
   useEffect(() => {
-    if (connection?.database_type === "sqlite" && database && database !== "main") {
-      if (autoSelectedConnectionRef.current === connectionId) return;
-      autoSelectedConnectionRef.current = connectionId;
-      setSwitchingDatabase("main");
-      void api.selectDatabase(connectionId, "main").then(() => {
-        commitDatabaseSelection("main", "");
-        setExpanded((current) => ({ ...current, main: true }));
-        void queryClient.invalidateQueries({ queryKey: ["tables", connectionId] });
-        void queryClient.invalidateQueries({ queryKey: ["overview", connectionId] });
-        void queryClient.invalidateQueries({ queryKey: ["er", connectionId] });
-        void queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId] });
-      }).catch((reason) => {
-        if (autoSelectedConnectionRef.current === connectionId) autoSelectedConnectionRef.current = null;
-        toast.error("无法选择 SQLite 数据库", { description: reason instanceof Error ? reason.message : String(reason) });
-      }).finally(() => setSwitchingDatabase(null));
-      return;
+    if (activeConnected) {
+      setExpanded((current) => current.has(database) ? current : new Map(current).set(database, true));
     }
-    if (!connectionId || database || databasesQuery.isLoading) return;
-    if (autoSelectedConnectionRef.current === connectionId) return;
-    const preferred = databases.find((item) => item.name === connection?.database);
-    const fallback = databases.find((item) => !isSystemDatabase(item.name)) ?? databases[0];
-    const selected = preferred ?? fallback;
-    if (!selected) return;
-    autoSelectedConnectionRef.current = connectionId;
-    setSwitchingDatabase(selected.name);
-    void api.selectDatabase(connectionId, selected.name).then(() => {
-      const nextSchema = connection?.database_type === "postgres" ? defaultSchema(schemas) : "";
-      commitDatabaseSelection(selected.name, nextSchema);
-      setExpanded((current) => ({ ...current, [selected.name]: true }));
-      void queryClient.invalidateQueries({ queryKey: ["tables", connectionId] });
-      void queryClient.invalidateQueries({ queryKey: ["overview", connectionId] });
-      void queryClient.invalidateQueries({ queryKey: ["er", connectionId] });
-      void queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId] });
-      void queryClient.invalidateQueries({ queryKey: ["schemas", connectionId] });
-    }).catch((reason) => {
-      if (autoSelectedConnectionRef.current === connectionId) autoSelectedConnectionRef.current = null;
-      toast.error("无法选择默认数据库", { description: reason instanceof Error ? reason.message : String(reason) });
-    }).finally(() => setSwitchingDatabase(null));
-  }, [connection?.database, connection?.database_type, connectionId, database, databases, databasesQuery.isLoading, schemas, setDatabase, queryClient]);
-
-  useEffect(() => {
-    if (database) {
-      setExpanded((current) => current[database] ? current : { ...current, [database]: true });
-    }
-  }, [database]);
+  }, [activeConnected, database]);
 
   useEffect(() => {
     if (connection?.database_type !== "postgres" || schema || schemas.length === 0) return;
@@ -177,9 +205,11 @@ export function DatabaseTree({
       setSchema(next);
       const workspace = useWorkspace.getState();
       const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId);
-      if (activeTab?.kind === "sql") workspace.updateTab(activeTab.id, { schema: next });
+      if (activeTab?.kind === "sql" && activeTab.connectionId === connectionId && activeTab.database === database && !activeTab.schema) {
+        workspace.updateTab(activeTab.id, { schema: next });
+      }
     }
-  }, [connection?.database_type, schema, schemas, setSchema]);
+  }, [connection?.database_type, connectionId, database, schema, schemas, setSchema]);
 
   const visibleDatabases = useMemo(() => {
     if (!normalizedFilter) return databases;
@@ -193,63 +223,8 @@ export function DatabaseTree({
     return databases.filter((item) => !isSystemDatabase(item.name)).slice(0, 1);
   }, [database, databases, normalizedFilter]);
 
-  const toggleDatabase = async (name: string) => {
-    if (!expanded[name] && connection?.database_type === "postgres" && name !== database) {
-      await selectDatabase(name);
-      setExpanded((current) => ({ ...current, [name]: true }));
-      return;
-    }
-    setExpanded((current) => ({ ...current, [name]: !current[name] }));
-  };
-
-  const selectDatabase = async (name: string) => {
-    if (name === database || switchingDatabase) return;
-    setSwitchingDatabase(name);
-    try {
-      await api.selectDatabase(connectionId, name);
-      const nextSchema = connection?.database_type === "postgres" ? "" : "";
-      commitDatabaseSelection(name, nextSchema);
-      setExpanded((current) => ({ ...current, [name]: true }));
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["tables", connectionId] }),
-        queryClient.invalidateQueries({ queryKey: ["overview", connectionId] }),
-        queryClient.invalidateQueries({ queryKey: ["er", connectionId] }),
-        queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId] }),
-        queryClient.invalidateQueries({ queryKey: ["schemas", connectionId] }),
-      ]);
-    } catch (reason) {
-      toast.error("切换数据库失败", { description: reason instanceof Error ? reason.message : String(reason) });
-    } finally {
-      setSwitchingDatabase(null);
-    }
-  };
-
-  const openInDatabase = async (name: string, open: () => void) => {
-    if (switchingDatabase) return;
-    if (name !== database) {
-      setSwitchingDatabase(name);
-      try {
-        await api.selectDatabase(connectionId, name);
-        commitDatabaseSelection(name, "");
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["tables", connectionId] }),
-          queryClient.invalidateQueries({ queryKey: ["overview", connectionId] }),
-          queryClient.invalidateQueries({ queryKey: ["er", connectionId] }),
-          queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId] }),
-          queryClient.invalidateQueries({ queryKey: ["schemas", connectionId] }),
-        ]);
-      } catch (reason) {
-        toast.error("切换数据库失败", { description: reason instanceof Error ? reason.message : String(reason) });
-        return;
-      } finally {
-        setSwitchingDatabase(null);
-      }
-    }
-    open();
-  };
-
   return (
-    <div className="px-1.5 pb-2">
+    <div className="mt-1 ml-3 pb-2 pl-1.5">
       {databasesQuery.isLoading && (
         <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
           <LoaderCircle className="h-3.5 w-3.5 animate-spin" />读取数据库…
@@ -263,34 +238,58 @@ export function DatabaseTree({
         </div>
       )}
 
+      {sessionsQuery.isError && !sessionsQuery.data && (
+        <div role="alert" className="mx-1 rounded-md bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+          无法读取连接状态
+          <button type="button" onClick={() => void sessionsQuery.refetch()} className="ml-2 font-medium underline">重试</button>
+        </div>
+      )}
+
       {!databasesQuery.isLoading && !databasesQuery.isError && databases.length === 0 && (
         <p className="px-3 py-3 text-[11px] text-muted-foreground">没有可访问的数据库</p>
       )}
 
       <div className="space-y-px">
-        {visibleDatabases.map((item) => (
-          <DatabaseNode
-            key={item.name}
-            connectionId={connectionId}
-            databaseType={connection?.database_type ?? "mysql"}
-            name={item.name}
-            sizeBytes={item.size_bytes}
-            system={isSystemDatabase(item.name)}
-            active={database === item.name}
-            switching={switchingDatabase === item.name}
-            expanded={Boolean(expanded[item.name]) || Boolean(normalizedFilter)}
-            filter={normalizedFilter}
-            schema={schema}
-            schemas={schemas}
-            onToggle={() => void toggleDatabase(item.name)}
-            onSelect={() => void selectDatabase(item.name)}
-            onOpenInDatabase={(open) => void openInDatabase(item.name, open)}
-            onSchemaChange={setSchema}
-            onOpenTable={onOpenTable}
-            onOpenData={onOpenData}
-            queryCount={historyQuery.data ? queryCounts.get(item.name) ?? 0 : undefined}
-          />
-        ))}
+        {visibleDatabases.map((item) => {
+          const connected = connectedDatabases.has(item.name);
+          const active = connected && database === item.name;
+          const open = connected && (expanded.get(item.name) ?? (active || Boolean(normalizedFilter)));
+          return (
+            <DatabaseNode
+              key={item.name}
+              connectionId={connectionId}
+              databaseType={databaseType}
+              name={item.name}
+              sizeBytes={item.size_bytes}
+              system={isSystemDatabase(item.name)}
+              connected={connected}
+              active={active}
+              pending={pendingDatabase === item.name}
+              connectionActionDisabled={!sessionsQuery.data || pendingDatabase !== null}
+              expanded={open}
+              filter={item.name.toLowerCase().includes(normalizedFilter) ? "" : normalizedFilter}
+              schema={active ? schema : ""}
+              activeObject={active && activeTab?.connectionId === connectionId && activeTab.database === item.name ? activeTab : undefined}
+              onToggle={() => setDatabaseExpanded(item.name, !open)}
+              onSelect={() => void changeConnection(item.name)}
+              onConnectionAction={() => void changeConnection(item.name, connected)}
+              onOpenInDatabase={async (openObject) => {
+                if (await changeConnection(item.name)) openObject();
+              }}
+              onSchemaChange={setSchema}
+              onOpenTable={onOpenTable}
+              onOpenData={onOpenData}
+              onOpenSql={onOpenSql}
+              onOverview={onOverview}
+              onOpenEr={onOpenEr}
+              onRefresh={() => {
+                void databasesQuery.refetch();
+                if (connected) void refreshDatabase(item.name);
+              }}
+              queryCount={historyQuery.data ? queryCounts.get(item.name) ?? 0 : undefined}
+            />
+          );
+        })}
       </div>
       {normalizedFilter && visibleDatabases.length === 0 && databases.length > 0 && (
         <p className="px-3 py-3 text-[11px] text-muted-foreground">没有匹配的数据库</p>
@@ -305,18 +304,25 @@ function DatabaseNode({
   name,
   sizeBytes,
   system,
+  connected,
   active,
-  switching,
+  pending,
+  connectionActionDisabled,
   expanded,
   filter,
   schema,
-  schemas,
+  activeObject,
   onToggle,
   onSelect,
+  onConnectionAction,
   onOpenInDatabase,
   onSchemaChange,
   onOpenTable,
   onOpenData,
+  onOpenSql,
+  onOverview,
+  onOpenEr,
+  onRefresh,
   queryCount,
 }: {
   connectionId: string;
@@ -324,34 +330,53 @@ function DatabaseNode({
   name: string;
   sizeBytes?: number;
   system: boolean;
+  connected: boolean;
   active: boolean;
-  switching: boolean;
+  pending: boolean;
+  connectionActionDisabled: boolean;
   expanded: boolean;
   filter: string;
   schema: string;
-  schemas: Array<{ name: string }>;
+  activeObject?: { table?: string; schema?: string };
   onToggle: () => void;
   onSelect: () => void;
+  onConnectionAction: () => void;
   onOpenInDatabase: (open: () => void) => void;
   onSchemaChange: (schema: string) => void;
   onOpenTable: (table: string, schema?: string) => void;
   onOpenData: (table: string, schema?: string) => void;
+  onOpenSql: () => void;
+  onOverview: () => void;
+  onOpenEr: () => void;
+  onRefresh: () => void;
   queryCount?: number;
 }) {
-  const [categories, setCategories] = useState({ tables: false, views: false });
-  const showSchemaSelector = databaseType === "postgres" && schemas.length > 1;
-  const effectiveSchema = databaseType === "postgres" ? schema || undefined : undefined;
+  const [tablesExpanded, setTablesExpanded] = useState(true);
+  const [viewsExpanded, setViewsExpanded] = useState<boolean>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const showViews = viewsExpanded ?? Boolean(filter);
+  const postgres = databaseType === "postgres";
+  const schemasQuery = useQuery({
+    queryKey: ["schemas", connectionId, name],
+    queryFn: () => api.listSchemas(connectionId, name),
+    enabled: postgres && expanded,
+    staleTime: 30_000,
+  });
+  const schemas = schemasQuery.data ?? [];
+  const showSchemaSelector = postgres && active && schemas.length > 1;
+  const effectiveSchema = postgres ? schema || defaultSchema(schemas) || undefined : undefined;
+  const loadObjects = expanded && (!postgres || !schemasQuery.isPending);
 
   const tablesQuery = useQuery({
     queryKey: ["tables", connectionId, name, effectiveSchema],
     queryFn: () => api.listTables(connectionId, name, effectiveSchema),
-    enabled: expanded,
+    enabled: loadObjects,
     staleTime: 15_000,
   });
   const countsQuery = useQuery({
     queryKey: ["object-counts", connectionId, name, effectiveSchema],
     queryFn: () => api.getObjectCounts(connectionId, name, effectiveSchema),
-    enabled: expanded,
+    enabled: loadObjects,
     staleTime: 30_000,
   });
 
@@ -367,31 +392,94 @@ function DatabaseNode({
 
   return (
     <div>
-      <div
-        className={cn(
-          "group flex items-center gap-1 rounded-md border border-transparent px-1 py-[3px] text-xs",
-          active ? "border-border bg-muted/80 text-foreground" : "hover:bg-muted/70",
-          system && !active && "text-muted-foreground",
-        )}
-      >
-        <button
-          type="button"
-          onClick={onToggle}
-          className="flex h-6 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label={`${expanded ? "收起" : "展开"} ${name}`}
+      <Dropdown.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <div
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenuOpen(true);
+          }}
+          className={cn(
+            "group flex min-h-8 items-center gap-0.5 rounded-md px-0.5 py-0.5 text-xs transition-colors",
+            active ? "bg-primary-soft text-primary" : "hover:bg-muted/70",
+            system && !active && "text-muted-foreground",
+            menuOpen && "ring-1 ring-inset ring-border-strong",
+          )}
         >
-          {switching ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        </button>
-        <button type="button" onClick={onSelect} onDoubleClick={onToggle} disabled={switching} className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-60" title={`${name} · 单击选择数据库`}>
-          <Database className={cn("h-3.5 w-3.5 shrink-0", system ? "text-muted-foreground" : "text-amber-500 dark:text-amber-400")} />
-          <span className="truncate font-medium leading-4">{name}</span>
-          {sizeBytes !== undefined && sizeBytes > 0 && <span className="ml-auto shrink-0 text-[9px] tabular-nums text-muted-foreground">{formatBytes(sizeBytes)}</span>}
-        </button>
-        {system && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[8px] uppercase text-muted-foreground">系统</span>}
-      </div>
+          <button
+            type="button"
+            onClick={onToggle}
+            disabled={!connected || pending}
+            className="grid h-7 w-5 shrink-0 place-items-center rounded text-muted-foreground enabled:hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-45"
+            aria-label={`${expanded ? "收起" : "展开"} ${name}`}
+            aria-expanded={expanded}
+          >
+            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onSelect}
+            disabled={connectionActionDisabled}
+            aria-current={active || undefined}
+            aria-label={name}
+            title={`${name} · ${connected ? "已连接" : "未连接"}${sizeBytes ? ` · ${formatBytes(sizeBytes)}` : ""}`}
+            className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <span className={cn(
+              "grid size-5 shrink-0 place-items-center rounded transition-colors",
+              connected ? "bg-success-soft text-success" : "bg-muted/60 text-muted-foreground",
+            )} aria-hidden="true">
+              <Database className="size-3.5" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-medium leading-4">{name}</span>
+            {system && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[8px] text-muted-foreground">系统</span>}
+          </button>
+          <button
+            type="button"
+            onClick={onConnectionAction}
+            disabled={connectionActionDisabled}
+            aria-label={`${connected ? "断开" : "连接"} ${name}`}
+            aria-busy={pending || undefined}
+            title={connected ? "断开此数据库" : "连接此数据库"}
+            className={cn(
+              "grid size-7 shrink-0 place-items-center rounded focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50",
+              connected ? "text-success enabled:hover:bg-danger-soft enabled:hover:text-danger" : "text-muted-foreground enabled:hover:bg-success-soft enabled:hover:text-success",
+            )}
+          >
+            {pending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Power className="size-3.5" />}
+          </button>
+          <Dropdown.Trigger asChild>
+            <button type="button" aria-label={`${name} 操作`} title="数据库操作" className="grid h-7 w-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground data-[state=open]:bg-muted focus-visible:outline-2 focus-visible:outline-primary">
+              <MoreHorizontal className="size-3.5" />
+            </button>
+          </Dropdown.Trigger>
+        </div>
+        <Dropdown.Portal>
+          <Dropdown.Content side="right" align="start" sideOffset={6} collisionPadding={8} aria-label={`${name} 操作`} className="z-[80] min-w-40 rounded-lg border border-border bg-panel p-1 text-foreground shadow-xl">
+            <Dropdown.Item onSelect={onConnectionAction} disabled={connectionActionDisabled} className={cn(databaseMenuItem, connected ? "text-danger" : "text-success")}>
+              <Power className="size-3.5" />{connected ? "断开连接" : "连接数据库"}
+            </Dropdown.Item>
+            {connected && <>
+              <Dropdown.Separator className="my-1 h-px bg-border" />
+              <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenSql)} disabled={connectionActionDisabled} className={databaseMenuItem}>
+                <FileCode2 className="size-3.5" />新建查询
+              </Dropdown.Item>
+              <Dropdown.Item onSelect={() => onOpenInDatabase(onOverview)} disabled={connectionActionDisabled} className={databaseMenuItem}>
+                <LayoutGrid className="size-3.5" />数据库概览
+              </Dropdown.Item>
+              <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenEr)} disabled={connectionActionDisabled} className={databaseMenuItem}>
+                <Network className="size-3.5" />ER 关系图
+              </Dropdown.Item>
+            </>}
+            <Dropdown.Separator className="my-1 h-px bg-border" />
+            <Dropdown.Item onSelect={onRefresh} className={databaseMenuItem}>
+              <RefreshCw className="size-3.5" />刷新
+            </Dropdown.Item>
+          </Dropdown.Content>
+        </Dropdown.Portal>
+      </Dropdown.Root>
 
       {expanded && (
-        <div className="ml-3 border-l border-border pl-1">
+        <div role="group" aria-label={`${name} 的对象`} className="mt-px mb-1 ml-4 space-y-px pl-2">
           {showSchemaSelector && (
             <select
               value={schema || defaultSchema(schemas)}
@@ -408,16 +496,22 @@ function DatabaseNode({
               <button type="button" onClick={() => void tablesQuery.refetch()} className="ml-1 underline">重试</button>
             </div>
           )}
+          {tablesQuery.isLoading || (postgres && schemasQuery.isLoading) ? (
+            <p role="status" className="flex items-center gap-1.5 px-1.5 py-1.5 text-[10px] text-muted-foreground">
+              <LoaderCircle className="size-3 animate-spin" />正在读取表…
+            </p>
+          ) : null}
           <ObjectCategory
             label="表"
             objects={tableObjects}
             count={tableCount}
             expandable={!tablesQuery.isError && (tableCount ?? 0) > 0}
-            expanded={categories.tables || Boolean(filter)}
-            onToggle={() => setCategories((current) => ({ ...current, tables: !current.tables }))}
-            onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || schema))}
+            expanded={tablesExpanded}
+            onToggle={() => setTablesExpanded((current) => !current)}
+            onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || effectiveSchema))}
             onOpenData={(table, targetSchema) => onOpenInDatabase(() => onOpenData(table, targetSchema))}
-            schema={schema}
+            schema={effectiveSchema ?? ""}
+            activeObject={activeObject}
             kind="table"
           />
           <ObjectCategory
@@ -425,11 +519,12 @@ function DatabaseNode({
             objects={viewObjects}
             count={viewCount}
             expandable={!tablesQuery.isError && (viewCount ?? 0) > 0}
-            expanded={categories.views || Boolean(filter)}
-            onToggle={() => setCategories((current) => ({ ...current, views: !current.views }))}
-            onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || schema))}
+            expanded={showViews}
+            onToggle={() => setViewsExpanded(!showViews)}
+            onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || effectiveSchema))}
             onOpenData={(table, targetSchema) => onOpenInDatabase(() => onOpenData(table, targetSchema))}
-            schema={schema}
+            schema={effectiveSchema ?? ""}
+            activeObject={activeObject}
             kind="view"
           />
           <ObjectStat
@@ -473,6 +568,7 @@ function ObjectCategory({
   onOpen,
   onOpenData,
   schema,
+  activeObject,
   kind,
 }: {
   label: string;
@@ -484,6 +580,7 @@ function ObjectCategory({
   onOpen: (table: TableSummary) => void;
   onOpenData: (table: string, schema?: string) => void;
   schema: string;
+  activeObject?: { table?: string; schema?: string };
   kind: "table" | "view";
 }) {
   const Icon = kind === "view" ? Eye : Table2;
@@ -494,7 +591,7 @@ function ObjectCategory({
         type="button"
         onClick={expandable ? onToggle : undefined}
         className={cn(
-          "flex h-6 w-full items-center gap-1.5 rounded px-1.5 text-[11px] text-muted-foreground",
+          "flex h-7 w-full items-center gap-1.5 rounded-md px-1 text-xs font-medium text-foreground",
           expandable && "hover:bg-muted hover:text-foreground",
         )}
         aria-expanded={expandable ? expanded : undefined}
@@ -502,34 +599,39 @@ function ObjectCategory({
         {expandable
           ? expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />
           : <span className="h-3 w-3 shrink-0" />}
-        <Icon className={cn("h-3 w-3 shrink-0", iconClass)} />
+        <Icon className={cn("size-3.5 shrink-0", iconClass)} />
         <span>{label}</span>
-        <span className="ml-auto text-[10px] tabular-nums">{formatCount(count)}</span>
+        <span className="text-[10px] font-normal tabular-nums text-muted-foreground">{formatCount(count)}</span>
       </button>
       {expandable && expanded && (
-        <div className="space-y-px">
-          {objects.map((table) => (
-            <div key={`${table.schema ?? ""}.${table.name}`} className="group flex items-center rounded px-1 py-0.5 hover:bg-muted">
-              <button
-                type="button"
-                onClick={() => onOpen(table)}
-                onDoubleClick={() => onOpenData(table.name, table.schema || schema)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-[2px] text-left text-[11px]"
-                title={`${table.name} · 单击结构 / 双击数据`}
-              >
-                <Icon className={cn("h-3 w-3 shrink-0", iconClass)} />
-                <span className="truncate">{table.name}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenData(table.name, table.schema || schema)}
-                className="hidden rounded p-1 text-muted-foreground hover:bg-panel hover:text-foreground group-hover:block"
-                title="浏览数据"
-              >
-                <Braces className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+        <div className="ml-5 space-y-px pl-4">
+          {objects.map((table) => {
+            const selected = activeObject?.table === table.name
+              && (!activeObject.schema || activeObject.schema === (table.schema || schema));
+            return (
+              <div key={`${table.schema ?? ""}.${table.name}`} className={cn("group relative flex min-h-7 items-center rounded-md px-1", selected ? "bg-primary-soft text-primary" : "hover:bg-muted")}>
+                <button
+                  type="button"
+                  onClick={() => onOpenData(table.name, table.schema || schema)}
+                  aria-current={selected || undefined}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-xs group-hover:pr-5 group-focus-within:pr-5"
+                  title={`${table.name} · 浏览数据`}
+                >
+                  <Icon className={cn("h-3 w-3 shrink-0", iconClass)} />
+                  <span className="truncate">{table.name}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpen(table)}
+                  className="pointer-events-none absolute right-0.5 rounded p-1 text-muted-foreground opacity-0 hover:bg-panel hover:text-foreground focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
+                  title="查看表结构"
+                  aria-label={`查看 ${table.name} 表结构`}
+                >
+                  <Columns3 className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
           {objects.length === 0 && <p className="px-7 py-1 text-[10px] text-muted-foreground">无{label}</p>}
         </div>
       )}
@@ -547,11 +649,11 @@ function ObjectStat({
   icon: React.ReactNode;
 }) {
   return (
-    <div className="flex h-6 items-center gap-1.5 rounded px-1.5 text-[11px] text-muted-foreground">
+    <div className="flex h-7 items-center gap-1.5 rounded px-1 text-xs text-muted-foreground">
       <span className="h-3 w-3 shrink-0" />
       <span className="flex h-3 w-3 shrink-0 items-center justify-center">{icon}</span>
       <span>{label}</span>
-      <span className="ml-auto text-[10px] tabular-nums">{formatCount(count)}</span>
+      <span className="text-[10px] tabular-nums">{formatCount(count)}</span>
     </div>
   );
 }

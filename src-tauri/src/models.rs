@@ -391,6 +391,7 @@ pub struct SessionInfo {
     pub connection_id: String,
     pub database: String,
     pub active_database: String,
+    pub connected_databases: Vec<String>,
     pub database_type: DatabaseType,
     pub connected_at: DateTime<Utc>,
 }

@@ -269,6 +269,7 @@ export interface SessionInfo {
   connection_id: string;
   database: string;
   active_database?: string;
+  connected_databases: string[];
   database_type: DatabaseType;
   connected_at: string;
 }

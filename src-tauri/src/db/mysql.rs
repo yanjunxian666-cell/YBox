@@ -1,16 +1,78 @@
 use super::qualified_table;
-use super::AnyPool;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
-use sqlx::any::AnyRow;
-use sqlx::Row;
+use sqlx::{mysql::MySqlRow, MySql, MySqlPool, Row, Type, ValueRef};
+
+pub async fn list_databases(pool: &MySqlPool) -> AppResult<Vec<DatabaseInfo>> {
+    let rows = sqlx::query(
+        "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(DatabaseInfo {
+                name: required_text(row, "name")?,
+                size_bytes: None,
+            })
+        })
+        .collect()
+}
+
+pub async fn list_schemas(pool: &MySqlPool, active_database: &str) -> AppResult<Vec<SchemaInfo>> {
+    let rows = sqlx::query(
+        "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=? ORDER BY SCHEMA_NAME",
+    )
+    .bind(active_database)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(SchemaInfo {
+                name: required_text(row, "name")?,
+                owner: None,
+            })
+        })
+        .collect()
+}
+
+pub async fn overview_metrics(
+    pool: &MySqlPool,
+    database: &str,
+) -> (Option<i64>, Option<i64>, Option<String>) {
+    let size_bytes = sqlx::query_scalar::<_, String>(
+        "SELECT CAST(COALESCE(SUM(CAST(DATA_LENGTH AS DECIMAL(65, 0)) + INDEX_LENGTH), 0) AS CHAR) FROM information_schema.TABLES WHERE TABLE_SCHEMA=?",
+    )
+    .bind(database)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .and_then(|size| size.parse().ok());
+    let active_connections = sqlx::query_scalar::<_, i64>(
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.PROCESSLIST",
+    )
+    .fetch_one(pool)
+    .await
+    .ok();
+    let charset = sqlx::query_scalar::<_, String>(
+        "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?",
+    )
+    .bind(database)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    (size_bytes, active_connections, charset)
+}
 
 pub async fn list_tables(
-    pool: &AnyPool,
+    pool: &MySqlPool,
     database: &str,
     schema: Option<&str>,
 ) -> AppResult<Vec<TableSummary>> {
-    let schema_name = schema.filter(|value| !value.trim().is_empty()).unwrap_or(database);
+    let schema_name = schema
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(database);
     let rows = sqlx::query("SELECT TABLE_NAME AS name,TABLE_TYPE AS kind,CONVERT(TABLE_COMMENT USING utf8mb4) AS comment,TABLE_ROWS AS estimated_rows,DATA_LENGTH + INDEX_LENGTH AS size_bytes FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME").bind(schema_name).fetch_all(pool).await?;
     rows.iter()
         .map(|row| {
@@ -19,20 +81,22 @@ pub async fn list_tables(
                 schema: Some(schema_name.into()),
                 kind: required_text(row, "kind")?.to_uppercase(),
                 comment: non_empty(optional_text(row, "comment")),
-                estimated_rows: row.try_get("estimated_rows")?,
-                size_bytes: row.try_get("size_bytes")?,
+                estimated_rows: optional_integer(row, "estimated_rows")?,
+                size_bytes: optional_integer(row, "size_bytes")?,
             })
         })
         .collect()
 }
 
 pub async fn get_table_metadata(
-    pool: &AnyPool,
+    pool: &MySqlPool,
     database: &str,
     schema: Option<&str>,
     table: &str,
 ) -> AppResult<TableMetadata> {
-    let schema_name = schema.filter(|value| !value.trim().is_empty()).unwrap_or(database);
+    let schema_name = schema
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(database);
     let column_rows = sqlx::query("SELECT COLUMN_NAME AS name,DATA_TYPE AS data_type,CHARACTER_MAXIMUM_LENGTH AS char_length,NUMERIC_PRECISION AS numeric_precision,NUMERIC_SCALE AS numeric_scale,IS_NULLABLE AS nullable,COLUMN_KEY AS column_key,EXTRA AS extra,CONVERT(COLUMN_DEFAULT USING utf8mb4) AS default_value,CONVERT(COLUMN_COMMENT USING utf8mb4) AS comment FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION").bind(schema_name).bind(table).fetch_all(pool).await?;
     let columns = column_rows
         .iter()
@@ -43,9 +107,9 @@ pub async fn get_table_metadata(
             Ok(ColumnInfo {
                 name: required_text(row, "name")?,
                 data_type: required_text(row, "data_type")?,
-                length: row.try_get("char_length")?,
-                precision: row.try_get("numeric_precision")?,
-                scale: row.try_get("numeric_scale")?,
+                length: optional_integer(row, "char_length")?,
+                precision: optional_integer(row, "numeric_precision")?,
+                scale: optional_integer(row, "numeric_scale")?,
                 nullable: nullable.eq_ignore_ascii_case("YES"),
                 primary_key: key == "PRI",
                 auto_increment: extra.to_uppercase().contains("AUTO_INCREMENT"),
@@ -65,7 +129,7 @@ pub async fn get_table_metadata(
                     .split(',')
                     .map(str::to_string)
                     .collect(),
-                unique: row.try_get::<i64, _>("non_unique")? == 0,
+                unique: optional_integer(row, "non_unique")? == Some(0),
                 primary: required_text(row, "name")? == "PRIMARY",
                 index_type: optional_text(row, "index_type"),
             })
@@ -100,7 +164,7 @@ pub async fn get_table_metadata(
     ))
     .fetch_optional(pool)
     .await?
-        .and_then(|row| optional_text(&row, "Create Table"));
+    .and_then(|row| optional_text(&row, "Create Table"));
     let table_rows = sqlx::query("SELECT CONVERT(TABLE_COMMENT USING utf8mb4) AS comment,TABLE_TYPE AS kind FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?").bind(schema_name).bind(table).fetch_optional(pool).await?;
     Ok(TableMetadata {
         name: table.into(),
@@ -131,7 +195,7 @@ pub async fn get_table_metadata(
 }
 
 pub async fn get_object_counts(
-    pool: &AnyPool,
+    pool: &MySqlPool,
     database: &str,
     tables: &[TableSummary],
 ) -> AppResult<DatabaseObjectCounts> {
@@ -144,28 +208,28 @@ pub async fn get_object_counts(
         .filter(|table| table.kind.to_lowercase().contains("view"))
         .count() as i64;
     let procedures = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=? AND ROUTINE_TYPE='PROCEDURE'",
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=? AND ROUTINE_TYPE='PROCEDURE'",
     )
     .bind(database)
     .fetch_one(pool)
     .await
     .ok();
     let functions = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=? AND ROUTINE_TYPE='FUNCTION'",
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=? AND ROUTINE_TYPE='FUNCTION'",
     )
     .bind(database)
     .fetch_one(pool)
     .await
     .ok();
     let triggers = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?",
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?",
     )
     .bind(database)
     .fetch_one(pool)
     .await
     .ok();
     let events = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=?",
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=?",
     )
     .bind(database)
     .fetch_one(pool)
@@ -185,17 +249,25 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
-fn optional_text(row: &AnyRow, column: &str) -> Option<String> {
-    if let Ok(value) = row.try_get::<Option<String>, _>(column) {
-        return value;
+fn optional_integer(row: &MySqlRow, column: &str) -> AppResult<Option<i64>> {
+    let raw = row.try_get_raw(column)?;
+    if raw.is_null() {
+        return Ok(None);
     }
-    row.try_get::<Option<Vec<u8>>, _>(column)
-        .ok()
-        .flatten()
-        .map(|value| String::from_utf8_lossy(&value).into_owned())
+    if <u64 as Type<MySql>>::compatible(&raw.type_info()) {
+        return Ok(i64::try_from(row.try_get::<u64, _>(column)?).ok());
+    }
+    Ok(Some(row.try_get::<i64, _>(column)?))
 }
 
-fn required_text(row: &AnyRow, column: &str) -> AppResult<String> {
+fn optional_text(row: &MySqlRow, column: &str) -> Option<String> {
+    row.try_get_unchecked::<Option<&[u8]>, _>(column)
+        .ok()
+        .flatten()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
+fn required_text(row: &MySqlRow, column: &str) -> AppResult<String> {
     optional_text(row, column).ok_or_else(|| {
         AppError::validation(format!("MySQL metadata field '{column}' is unavailable"))
     })

@@ -1,7 +1,8 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, Code2, Database, Network, Plus, Table2, X } from "lucide-react";
-import { api } from "../../services/tauri";
+import { BarChart3, Code2, Database, List, MoreHorizontal, Network, Settings2, Table2, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { api, isTauri } from "../../services/tauri";
 import type { DatabaseType } from "../../types/domain";
 import { useWorkspace } from "../../stores/workspace";
 import { cn } from "../../lib/utils";
@@ -12,43 +13,62 @@ const icons = {
   data: Table2,
   er: Network,
   sql: Code2,
-  settings: Table2,
+  settings: Settings2,
 };
 
-export function TabBar({ onNewTab }: { onNewTab: () => void }) {
+export function TabBar() {
   const tabs = useWorkspace((state) => state.tabs);
   const activeTabId = useWorkspace((state) => state.activeTabId);
   const setActiveTab = useWorkspace((state) => state.setActiveTab);
   const closeTab = useWorkspace((state) => state.closeTab);
   const closeOtherTabs = useWorkspace((state) => state.closeOtherTabs);
-  const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections });
+  const activeButton = useRef<HTMLButtonElement>(null);
+  const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
+
+  useEffect(() => {
+    activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabId]);
 
   return (
-    <div className="flex h-10 shrink-0 items-stretch border-b border-border bg-panel-subtle">
-      <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+    <nav aria-label="打开的页面" className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-panel-subtle pr-2 pl-1.5">
+      <div className="flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]">
         {tabs.map((tab) => {
           const Icon = icons[tab.kind] ?? Table2;
           const active = activeTabId === tab.id;
-          const connectionType = connections.find((connection) => connection.id === tab.connectionId)?.database_type;
+          const connection = connections.find((item) => item.id === tab.connectionId);
+          const context = [connection?.name, tab.database, tab.schema !== tab.database && tab.schema].filter(Boolean).join(" / ");
           return (
             <Dropdown.Root key={tab.id}>
               <div
                 className={cn(
-                  "group relative flex min-w-[130px] max-w-[220px] items-center gap-2 border-r border-border px-3 text-xs",
-                  active ? "bg-panel text-foreground" : "text-muted-foreground hover:bg-muted/60",
+                  "group relative flex max-w-[210px] shrink-0 items-center gap-0.5 border-b-2 px-1.5 text-xs transition-colors",
+                  active
+                    ? "border-primary bg-panel text-foreground"
+                    : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
               >
-                {active && <div className="absolute inset-x-0 top-0 h-0.5 bg-primary" />}
-                <button onClick={() => setActiveTab(tab.id)} className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left">
-                  {tab.kind === "sql" && connectionType ? (
-                    <ConnectionTypeIcon type={connectionType} />
+                <button
+                  ref={active ? activeButton : undefined}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={tab.title}
+                  title={[tab.title, context].filter(Boolean).join(" — ")}
+                  className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-2 text-left", active && "font-semibold")}
+                >
+                  {tab.kind === "sql" && connection ? (
+                    <ConnectionTypeIcon type={connection.database_type} />
                   ) : (
                     <Icon className={cn("h-3.5 w-3.5 shrink-0", active && "text-primary")} />
                   )}
                   <span className="truncate">{tab.title}</span>
                 </button>
-                <button onClick={() => closeTab(tab.id)} className="rounded p-0.5 opacity-0 hover:bg-muted group-hover:opacity-100" aria-label={`关闭 ${tab.title}`}><X className="h-3 w-3" /></button>
-                <Dropdown.Trigger asChild><button className="absolute bottom-0 right-0 top-0 w-4" aria-label={`${tab.title} 标签菜单`} /></Dropdown.Trigger>
+                <Dropdown.Trigger asChild>
+                  <button type="button" className="rounded-md p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100" aria-label={`${tab.title} 标签菜单`}>
+                    <MoreHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                </Dropdown.Trigger>
+                <button type="button" onClick={() => closeTab(tab.id)} className={cn("rounded-md p-1 text-muted-foreground transition-opacity hover:bg-muted focus-visible:opacity-100", !active && "opacity-0 group-hover:opacity-100")} aria-label={`关闭 ${tab.title}`}><X className="h-3 w-3" /></button>
               </div>
               <Dropdown.Portal>
                 <Dropdown.Content align="start" sideOffset={4} className="z-[80] min-w-40 rounded-lg border border-border bg-panel p-1 shadow-xl">
@@ -60,8 +80,27 @@ export function TabBar({ onNewTab }: { onNewTab: () => void }) {
           );
         })}
       </div>
-      <button onClick={onNewTab} className="flex w-10 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-muted hover:text-foreground" title="新建概览标签"><Plus className="h-4 w-4" /></button>
-    </div>
+      {tabs.length > 1 && (
+        <Dropdown.Root>
+          <Dropdown.Trigger asChild>
+            <button type="button" aria-label="所有打开的标签" title="所有打开的标签" className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
+              <List className="size-4" />
+            </button>
+          </Dropdown.Trigger>
+          <Dropdown.Portal>
+            <Dropdown.Content align="end" sideOffset={5} className="z-[80] max-h-[55vh] min-w-56 max-w-80 overflow-auto rounded-lg border border-border bg-panel p-1 shadow-lg">
+              {tabs.map((tab) => {
+                const context = [connections.find((item) => item.id === tab.connectionId)?.name, tab.database].filter(Boolean).join(" / ");
+                return <Dropdown.Item key={tab.id} onSelect={() => setActiveTab(tab.id)} className={cn(
+                  "flex cursor-pointer flex-col rounded-md px-2.5 py-1.5 text-xs outline-none focus:bg-muted",
+                  tab.id === activeTabId && "bg-primary-soft font-semibold",
+                )}><span className="truncate">{tab.title}</span>{context && <span className="truncate text-[10px] text-muted-foreground">{context}</span>}</Dropdown.Item>;
+              })}
+            </Dropdown.Content>
+          </Dropdown.Portal>
+        </Dropdown.Root>
+      )}
+    </nav>
   );
 }
 
@@ -72,8 +111,8 @@ function ConnectionTypeIcon({ type }: { type: DatabaseType }) {
     sqlite: "bg-teal-50 text-teal-600 dark:bg-teal-950 dark:text-teal-400",
   };
   return (
-    <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded", styles[type])}>
-      <Database className="h-2.5 w-2.5" />
+    <span className={cn("flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-md", styles[type])}>
+      <Database className="h-3 w-3" />
     </span>
   );
 }

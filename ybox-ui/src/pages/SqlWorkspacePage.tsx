@@ -3,6 +3,8 @@ import { SqlWorkspace } from "../components/sql-workspace/SqlWorkspace";
 import { useWorkspace } from "../stores/workspace";
 
 export interface SqlWorkspacePageProps {
+  active?: boolean;
+  workspaceTabId?: string;
   connectionId: string;
   database: string;
   schema?: string;
@@ -11,8 +13,7 @@ export interface SqlWorkspacePageProps {
   queryTimeout?: number;
   connectionName?: string;
   connectionType?: "mysql" | "postgres" | "sqlite";
-  onDatabaseChange?: (database: string) => void;
-  onNewQuery?: () => void;
+  onDatabaseChange?: (database: string) => void | Promise<void>;
 }
 
 export function SqlWorkspacePage(props: SqlWorkspacePageProps) {

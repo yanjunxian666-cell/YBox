@@ -1,89 +1,52 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ChevronDown,
-  Circle,
-  Database,
-  Menu,
-  Moon,
-  PanelRight,
-  Plus,
-  Search,
-  Sun,
-} from "lucide-react";
-import { api } from "../../services/tauri";
+import { ChevronRight, Database, LayoutDashboard, Network, PanelLeft, PanelRight, Search, TerminalSquare } from "lucide-react";
 import { useWorkspace } from "../../stores/workspace";
-import type { SavedConnection } from "../../types/domain";
-import { cn } from "../../lib/utils";
-import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 
-export function Topbar({
-  connection,
-  onToggleSidebar,
-  onToggleInspector,
-  onSearch,
-  onNewSql,
-}: {
-  connection?: SavedConnection;
-  onToggleSidebar: () => void;
-  onToggleInspector: () => void;
+export function Topbar({ onSearch, onOverview, onSql, onEr, showInspectorToggle, databaseReady, connectionName, database, schema }: {
   onSearch: () => void;
-  onNewSql: () => void;
+  onOverview: () => void;
+  onSql: () => void;
+  onEr: () => void;
+  showInspectorToggle: boolean;
+  databaseReady: boolean;
+  connectionName?: string;
+  database: string;
+  schema: string;
 }) {
-  const queryClient = useQueryClient();
-  const database = useWorkspace((state) => state.database);
-  const schema = useWorkspace((state) => state.schema);
-  const theme = useWorkspace((state) => state.theme);
-  const setTheme = useWorkspace((state) => state.setTheme);
-  const setSidebarOpen = useWorkspace((state) => state.setSidebarOpen);
-  const inspectorOpen = useWorkspace((state) => state.inspectorOpen);
-  const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000 });
-  const connected = connection ? sessions.some((session) => session.connection_id === connection.id) : false;
-
+  const { sidebarOpen, setSidebarOpen, inspectorOpen, setInspectorOpen } = useWorkspace();
+  const sidebarLabel = sidebarOpen ? "收起连接树" : "展开连接树";
   return (
-    <header className="relative z-30 flex h-12 shrink-0 items-center gap-2 border-b border-border bg-panel px-3">
-      <Button variant="ghost" size="icon-sm" onClick={onToggleSidebar} title="切换侧栏"><Menu className="h-4 w-4" /></Button>
-      <div className="mx-1 h-5 w-px bg-border" />
-      <button
-        onClick={() => {
-          setSidebarOpen(true);
-          document.querySelector<HTMLButtonElement>('[title="新建连接"]')?.focus();
-        }}
-        className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted"
-        title="当前数据库连接"
-      >
-        <span className={cn("h-2 w-2 shrink-0 rounded-full", connected ? "bg-success" : "bg-muted-foreground/40")} />
-        <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-[180px] truncate font-medium">{connection?.name || "未连接数据库"}</span>
-        {connection && <Badge className="hidden uppercase md:inline-flex">{connection.database_type}</Badge>}
-        {connected && database && <><span className="text-muted-foreground">/</span><span className="max-w-[180px] truncate text-muted-foreground">{database}</span>{schema && <><span className="text-muted-foreground">/</span><span className="max-w-[120px] truncate text-muted-foreground">{schema}</span></>}</>}
-        <ChevronDown className="h-3 w-3 text-muted-foreground" />
-      </button>
-      <div className="flex-1" />
-      <button
-        onClick={onSearch}
-        className="flex h-7 w-[220px] items-center gap-2 rounded-md border border-border bg-panel-subtle px-2.5 text-[11px] text-muted-foreground hover:border-border-strong hover:bg-muted"
-      >
-        <Search className="h-3.5 w-3.5" />
-        <span className="flex-1 text-left">搜索表、字段、SQL…</span>
-        <kbd className="rounded border border-border bg-panel px-1 py-0.5 font-sans text-[9px]">Ctrl K</kbd>
-      </button>
-      <Button variant="ghost" size="icon-sm" onClick={onNewSql} disabled={!connection} title="新建 SQL 查询"><Plus className="h-4 w-4" /></Button>
-      <div className="mx-1 h-5 w-px bg-border" />
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-        title={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
-      >
-        {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-      </Button>
-      <Button variant="ghost" size="icon-sm" onClick={onToggleInspector} title="切换属性面板" className={inspectorOpen ? "bg-muted" : ""}><PanelRight className="h-4 w-4" /></Button>
-      <div className="ml-1 hidden items-center gap-1.5 rounded-full border border-border px-2 py-1 text-[10px] text-muted-foreground lg:flex">
-        <Circle className="h-2.5 w-2.5 fill-success text-success" />本地模式
+    <header className="@container flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-panel px-2.5 py-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Button variant="ghost" size="icon-sm" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label={sidebarLabel} title={sidebarLabel} aria-controls="workspace-sidebar" aria-expanded={sidebarOpen}>
+          <PanelLeft className="size-4" />
+        </Button>
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+        <div className="flex min-w-0 items-center gap-1.5 text-xs" aria-label="当前数据库" title={[connectionName, database, schema].filter(Boolean).join(" / ")}>
+          <Database className="size-3.5 shrink-0 text-muted-foreground" />
+          {connectionName && <span className="hidden max-w-[16ch] truncate text-muted-foreground @min-[530px]:inline">{connectionName}</span>}
+          {connectionName && database && <ChevronRight className="hidden size-3 shrink-0 text-muted-foreground @min-[530px]:block" />}
+          <span className="truncate font-semibold">{database || connectionName || "数据库工作区"}</span>
+          {schema && schema !== database && <><ChevronRight className="hidden size-3 shrink-0 text-muted-foreground @min-[640px]:block" /><span className="hidden truncate text-muted-foreground @min-[640px]:inline">{schema}</span></>}
+        </div>
       </div>
-      <button className="ml-1 hidden h-6 w-6 items-center justify-center rounded-full bg-primary-soft text-[10px] font-semibold text-primary sm:flex" title="本地工作区" onClick={() => queryClient.invalidateQueries()}>Y</button>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Button variant="ghost" size="sm" onClick={onOverview} title="数据库概览" aria-label="概览" className="px-1.5 @min-[580px]:px-2">
+          <LayoutDashboard className="size-3.5" /><span className="hidden @min-[580px]:inline">概览</span>
+        </Button>
+        <Button variant="ghost" size="sm" disabled={!databaseReady} onClick={onEr} title="ER 关系图" aria-label="ER 关系图" className="px-1.5 @min-[640px]:px-2">
+          <Network className="size-3.5" /><span className="hidden @min-[640px]:inline">ER 关系图</span>
+        </Button>
+        <Button variant="ghost" size="icon-sm" onClick={onSearch} aria-label="全局搜索" title="搜索表、视图或 SQL（Ctrl+K）"><Search className="size-4" /></Button>
+        {showInspectorToggle && (
+          <Button variant="ghost" size="icon-sm" onClick={() => setInspectorOpen(!inspectorOpen)} aria-label="切换属性面板" title="切换属性面板" aria-pressed={inspectorOpen}>
+            <PanelRight className="size-4" />
+          </Button>
+        )}
+        <Button variant="default" size="sm" disabled={!databaseReady} onClick={onSql} title="新建 SQL 查询" aria-label="新建 SQL 查询" className="ml-1 gap-1.5">
+          <TerminalSquare className="size-3.5" /><span className="hidden @min-[410px]:inline">新建查询</span>
+        </Button>
+      </div>
     </header>
   );
 }
-

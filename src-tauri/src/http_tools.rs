@@ -1,0 +1,240 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Url};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 1_048_576;
+const MAX_HTTP_REQUEST_BYTES: usize = 1_048_576;
+const MAX_HTTP_URL_BYTES: usize = 8_192;
+const MAX_HTTP_HEADERS: usize = 64;
+const MAX_HTTP_HEADER_BYTES: usize = 16_384;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct HttpHeader {
+    name: String,
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HttpRequest {
+    url: String,
+    method: String,
+    headers: Vec<HttpHeader>,
+    body: Option<String>,
+    body_base64: Option<String>,
+    timeout_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HttpResponse {
+    status: u16,
+    status_text: String,
+    headers: Vec<HttpHeader>,
+    body: String,
+    bytes_received: usize,
+    truncated: bool,
+    duration_ms: u64,
+}
+
+pub(crate) fn http_client(timeout: Duration) -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_info(true)
+        .build()
+}
+
+fn request_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        return "请求超时".to_owned();
+    }
+    format!("HTTP 请求失败：{}", error.without_url())
+}
+
+fn request_headers(headers: Vec<HttpHeader>) -> Result<HeaderMap, String> {
+    if headers.len() > MAX_HTTP_HEADERS {
+        return Err("最多支持 64 个请求头".to_owned());
+    }
+    let size: usize = headers
+        .iter()
+        .map(|entry| entry.name.len() + entry.value.len())
+        .sum();
+    if size > MAX_HTTP_HEADER_BYTES {
+        return Err("请求头总大小不能超过 16 KiB".to_owned());
+    }
+    let mut result = HeaderMap::new();
+    for entry in headers {
+        let name = HeaderName::from_bytes(entry.name.as_bytes())
+            .map_err(|_| "请求头名称包含无效字符".to_owned())?;
+        if matches!(
+            name.as_str(),
+            "connection"
+                | "content-length"
+                | "keep-alive"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+        ) {
+            return Err(format!("请求头 {} 由客户端管理", name));
+        }
+        let value = HeaderValue::from_str(&entry.value)
+            .map_err(|_| format!("请求头 {} 的值包含无效字符", name))?;
+        result.append(name, value);
+    }
+    Ok(result)
+}
+
+fn request_body(text: Option<String>, encoded: Option<String>) -> Result<Option<Vec<u8>>, String> {
+    let bytes = match (text, encoded) {
+        (Some(_), Some(_)) => return Err("请求只能包含一个请求体".to_owned()),
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(encoded)) => {
+            if encoded.len() > MAX_HTTP_REQUEST_BYTES.div_ceil(3) * 4 {
+                return Err("请求体不能超过 1 MiB".to_owned());
+            }
+            STANDARD
+                .decode(encoded)
+                .map_err(|_| "二进制请求体无效".to_owned())?
+        }
+        (None, None) => return Ok(None),
+    };
+    if bytes.len() > MAX_HTTP_REQUEST_BYTES {
+        return Err("请求体不能超过 1 MiB".to_owned());
+    }
+    Ok(Some(bytes))
+}
+
+#[tauri::command]
+pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, String> {
+    if request.url.len() > MAX_HTTP_URL_BYTES {
+        return Err("请求 URL 不能超过 8 KiB".to_owned());
+    }
+    let mut url =
+        Url::parse(request.url.trim()).map_err(|_| "请输入有效的 HTTP 或 HTTPS URL".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("请输入有效的 HTTP 或 HTTPS URL".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("请在授权页设置凭据".to_owned());
+    }
+    url.set_fragment(None);
+    let method = match request.method.as_str() {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        "HEAD" => Method::HEAD,
+        "OPTIONS" => Method::OPTIONS,
+        _ => return Err("不支持此 HTTP 方法".to_owned()),
+    };
+    let payload = request_body(request.body, request.body_base64)?;
+    let headers = request_headers(request.headers)?;
+    let timeout = Duration::from_millis(request.timeout_ms.clamp(1_000, 120_000));
+    let client = http_client(timeout).map_err(request_error)?;
+    let mut builder = client.request(method, url).headers(headers);
+    if let Some(body) = payload {
+        builder = builder.body(body);
+    }
+    let started = Instant::now();
+    let mut response = builder.send().await.map_err(request_error)?;
+    let status = response.status();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| HttpHeader {
+            name: name.to_string(),
+            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        })
+        .collect();
+    let mut body = Vec::new();
+    let mut truncated = false;
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+        let remaining = MAX_HTTP_RESPONSE_BYTES - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if chunk.len() > remaining {
+            truncated = true;
+            break;
+        }
+    }
+
+    Ok(HttpResponse {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or_default().to_owned(),
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        bytes_received: body.len(),
+        truncated,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn sends_file_bytes_without_text_conversion() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected = [0, 255, 13, 10, 42, 128];
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "POST /upload HTTP/1.1\r\n");
+            let mut length = None;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse().unwrap());
+                    }
+                }
+            }
+            let mut bytes = vec![0; length.unwrap()];
+            reader.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(bytes, expected);
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let response = send_http_request(HttpRequest {
+            url: format!("http://{address}/upload"),
+            method: "POST".into(),
+            headers: vec![HttpHeader {
+                name: "Content-Type".into(),
+                value: "application/octet-stream".into(),
+            }],
+            body: None,
+            body_base64: Some(STANDARD.encode(expected)),
+            timeout_ms: 1_000,
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(response.status, 204);
+    }
+
+    #[test]
+    fn enforces_the_decoded_body_limit() {
+        let oversized = vec![0; MAX_HTTP_REQUEST_BYTES + 1];
+        assert!(request_body(None, Some(STANDARD.encode(oversized))).is_err());
+        assert!(request_body(None, Some("invalid base64".into())).is_err());
+        assert!(request_body(Some("text".into()), Some("AA==".into())).is_err());
+    }
+}

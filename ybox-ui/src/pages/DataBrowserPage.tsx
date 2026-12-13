@@ -8,6 +8,6 @@ export interface DataBrowserPageProps extends DataBrowserProps {
 export type { DataBrowserProps } from "../components/data-browser/DataBrowser";
 
 export function DataBrowserPage({ connection: _connection, ...props }: DataBrowserPageProps) {
-  return <DataBrowser {...props} readonly={_connection?.readonly ?? props.readonly} />;
+  return <DataBrowser {...props} readonly={_connection?.readonly ?? props.readonly} connectionName={_connection?.name} />;
 }
 

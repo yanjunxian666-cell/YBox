@@ -25,11 +25,12 @@ pub fn validate_identifier(identifier: &str) -> AppResult<()> {
 pub fn column_definition_sql(database: &str, column: &ColumnDefinition) -> AppResult<String> {
     validate_identifier(&column.name)?;
     let data_type = safe_data_type(&column.data_type)?;
-    let mut sql = format!(
-        "{} {}",
-        quote_ident(&column.name, DatabaseType::Sqlite),
-        data_type
-    );
+    let database_type = if database == "mysql" {
+        DatabaseType::Mysql
+    } else {
+        DatabaseType::Sqlite
+    };
+    let mut sql = format!("{} {}", quote_ident(&column.name, database_type), data_type);
     if column.primary_key {
         sql.push_str(" PRIMARY KEY");
     }

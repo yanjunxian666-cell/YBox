@@ -7,7 +7,7 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
 
-export function Inspector() {
+export function Inspector({ width }: { width: number }) {
   const open = useWorkspace((state) => state.inspectorOpen);
   const setOpen = useWorkspace((state) => state.setInspectorOpen);
   const tabs = useWorkspace((state) => state.tabs);
@@ -28,11 +28,11 @@ export function Inspector() {
   if (!open) return null;
 
   return (
-    <aside className="flex h-full w-[280px] shrink-0 flex-col border-l border-border bg-panel">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
-        <span className="text-xs font-semibold">属性面板</span>
+    <aside id="workspace-inspector" aria-label="属性面板" style={{ width }} className="flex h-full shrink-0 flex-col bg-panel-subtle">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
+        <span className="text-[12px] font-semibold">属性面板</span>
         <div className="flex-1" />
-        <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} title="收起属性面板"><PanelRightClose className="h-3.5 w-3.5" /></Button>
+        <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} title="收起属性面板" aria-label="收起属性面板"><PanelRightClose className="h-3.5 w-3.5" /></Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {!activeTab?.table ? (

@@ -36,7 +36,15 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   if (!isTauri()) {
     throw new Error("当前处于浏览器预览模式。请运行 `npm run tauri dev` 以连接真实数据库。");
   }
-  return invoke<T>(name, args);
+  try {
+    return await invoke<T>(name, args);
+  } catch (reason) {
+    if (reason instanceof Error) throw reason;
+    const message = typeof reason === "string" ? reason
+      : reason && typeof reason === "object" && "message" in reason && typeof reason.message === "string" ? reason.message
+      : "";
+    throw new Error(message.trim() || "桌面应用请求失败。", { cause: reason });
+  }
 }
 
 export const api = {
@@ -46,14 +54,18 @@ export const api = {
   deleteConnection: (id: string) => command<void>("delete_connection", { connectionId: id }),
   testConnection: (input: ConnectionInput) =>
     command<ConnectionTestResult>("test_connection", { input }),
-  connect: (id: string) => command<SessionInfo>("connect_connection", { connectionId: id }),
+  connect: (id: string, openDefault = true) =>
+    command<SessionInfo>("connect_connection", { connectionId: id, openDefault }),
   disconnect: (id: string) => command<void>("disconnect_connection", { connectionId: id }),
   listSessions: () => command<SessionInfo[]>("list_sessions"),
   listDatabases: (connectionId: string) =>
     command<DatabaseInfo[]>("list_databases", { connectionId }),
   selectDatabase: (connectionId: string, database: string) =>
     command<SessionInfo>("select_database", { connectionId, database }),
-  listSchemas: (connectionId: string) => command<SchemaInfo[]>("list_schemas", { connectionId }),
+  disconnectDatabase: (connectionId: string, database: string) =>
+    command<SessionInfo>("disconnect_database", { connectionId, database }),
+  listSchemas: (connectionId: string, database?: string) =>
+    command<SchemaInfo[]>("list_schemas", { connectionId, database: database ?? null }),
   listTables: (connectionId: string, database: string, schema?: string) =>
     command<TableSummary[]>("list_tables", { connectionId, database, schema: schema ?? null }),
   getTableMetadata: (
