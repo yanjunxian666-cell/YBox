@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqlWorkspace } from "./SqlWorkspace";
+import { splitSqlStatements } from "./sql-utils";
 
 vi.mock("monaco-editor", () => ({}));
 vi.mock("./SqlCodeEditor", () => ({
@@ -19,6 +20,13 @@ vi.mock("../../services/tauri", () => ({
 }));
 
 afterEach(() => localStorage.clear());
+
+it("keeps PostgreSQL dollar-quoted strings and function bodies together", () => {
+  const body = "CREATE FUNCTION fixture() RETURNS text AS $body$ BEGIN RETURN $$one;two$$; END; $body$ LANGUAGE plpgsql";
+  const select = "SELECT $$three;four$$, $tag$five;-- six$tag$, sample$label$ FROM items";
+  expect(splitSqlStatements(`${body}; ${select};`, "postgres")).toEqual([body, select]);
+  expect(splitSqlStatements("SELECT $tag$unfinished; SELECT 2", "postgres")).toEqual(["SELECT $tag$unfinished; SELECT 2"]);
+});
 
 it("flushes the last draft on a database switch or disconnect without overwriting another draft", () => {
   const primaryKey = "ybox.sql-draft.fixture.primary.default.tab.query";

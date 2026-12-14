@@ -110,6 +110,7 @@ export function SqlWorkspace({
   initialSql,
   queryTimeout = 30,
   connectionName,
+  connectionType,
   active = true,
   workspaceTabId,
   onDatabaseChange,
@@ -328,12 +329,12 @@ export function SqlWorkspace({
           statementNumber = index + 1;
           const request: SqlRequest = {
             connection_id: connectionId,
-            database: activeDatabaseRef.current || targetDatabase,
+            database: targetDatabase,
             schema,
             sql: statement,
             max_rows: 1000,
             timeout_secs: queryTimeout,
-            confirm_unsafe: true,
+            confirm_unsafe: mode === "execute",
             query_id: queryId,
           };
           const queryResult = await api.executeSql(request);
@@ -379,7 +380,7 @@ export function SqlWorkspace({
         toast.error("执行计划仅支持 SELECT、SHOW、EXPLAIN 等只读语句");
         return;
       }
-      const statements = splitSqlStatements(sourceSql);
+    const statements = splitSqlStatements(sourceSql, connectionType);
       if (!statements.length) {
         toast.error("没有可执行的 SQL 语句");
         return;
@@ -389,13 +390,13 @@ export function SqlWorkspace({
         return;
       }
       const planStatements = mode === "plan" ? [explainSql(sourceSql)] : statements;
-      if (isUnsafeSql(sourceSql)) {
+    if (isUnsafeSql(sourceSql, connectionType)) {
         setPending({ sql: mode === "plan" ? explainSql(sourceSql) : sourceSql, statements: planStatements, mode });
         return;
       }
       void execute(planStatements, mode);
     },
-    [active, execute, execution.status, pending, sql, switchingDatabase],
+    [active, connectionType, execute, execution.status, pending, sql, switchingDatabase],
   );
 
   const stopExecution = useCallback(async () => {

@@ -3,9 +3,8 @@ use chrono::{NaiveDate, NaiveDateTime};
 use serde_json::{Number, Value};
 use sqlx::{mysql::types::MySqlTime, mysql::MySqlRow, MySql, Row, Type, TypeInfo, ValueRef};
 
+use super::integer_value;
 use crate::error::{AppError, AppResult};
-
-const MAX_SAFE_INTEGER: i128 = 9_007_199_254_740_991;
 
 pub(super) fn decode(row: &MySqlRow, index: usize) -> AppResult<Value> {
     let raw = row.try_get_raw(index)?;
@@ -48,17 +47,9 @@ pub(super) fn decode(row: &MySqlRow, index: usize) -> AppResult<Value> {
     })
 }
 
-fn integer_value(value: i128) -> Value {
-    if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value) {
-        Value::Number((value as i64).into())
-    } else {
-        Value::String(value.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{integer_value, MAX_SAFE_INTEGER};
+    use crate::db::{integer_value, MAX_SAFE_INTEGER};
     use crate::{
         db::{self, mysql_connection_url},
         models::{

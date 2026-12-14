@@ -8,6 +8,7 @@ import { Input, Select, Textarea } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import {
   columnDefaultValue,
+  hasRowIdentity,
   isBooleanColumn,
   isGeneratedOnInsert,
   isJsonColumn,
@@ -66,8 +67,8 @@ export function RowEditorDialog({
   };
 
   const submit = async () => {
-    if (target.mode === "update" && keyColumns.length === 0) {
-      setValidationError("该表没有声明主键，无法安全更新行。");
+    if (target.mode === "update" && (!target.row || !hasRowIdentity(target.row, keyColumns))) {
+      setValidationError("更新记录需要完整且非 NULL 的主键。");
       return;
     }
     const editableColumns = target.mode === "update"

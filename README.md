@@ -136,7 +136,7 @@ YBox/
 
 - Windows 10 或 Windows 11，64 位。
 - [Node.js](https://nodejs.org/) **20.19+** 或 **22.12+**，以及 npm。
-- [Rust stable](https://rustup.rs/) **1.85+**，通过 `rustup` 安装。
+- [Rust stable](https://rustup.rs/) **1.94+**，通过 `rustup` 安装。
 - Visual Studio Build Tools：勾选 **使用 C++ 的桌面开发**。
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。Windows 11 通常已安装。
 - Python 3：仅在重新生成示例数据库或图标时需要；日常运行不需要。

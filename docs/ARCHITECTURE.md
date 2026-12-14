@@ -18,7 +18,7 @@ YBox 是一个本地优先的 Tauri 桌面应用，不依赖自建服务端。
 | 编辑器 | Monaco Editor | SQL 编辑、补全和格式化入口 |
 | ER 图 | React Flow、Dagre、html-to-image | 图交互、自动布局和图片导出 |
 
-Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.85；前端使用 Vite 7，因此需要较新的 Node.js LTS。
+Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.94。前端使用 Vite 7，需要较新的 Node.js LTS。
 
 ## 2. 总体数据流
 

@@ -19,7 +19,7 @@ use sqlx::{
 };
 use std::str::FromStr;
 pub type AnyPool = sqlx::AnyPool;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use std::time::Instant;
@@ -453,7 +453,7 @@ pub async fn list_databases(
     let sql = match database_type {
         DatabaseType::Mysql => return mysql::list_databases(pool.mysql()?).await,
         DatabaseType::Postgres => {
-            "SELECT datname AS name,
+            "SELECT datname::text AS name,
                     CASE WHEN has_database_privilege(datname, 'CONNECT')
                          THEN pg_database_size(datname) END AS size_bytes
                FROM pg_database WHERE datistemplate = false ORDER BY datname"
@@ -490,7 +490,7 @@ pub async fn list_schemas(
 ) -> AppResult<Vec<SchemaInfo>> {
     match database_type {
         DatabaseType::Postgres => {
-            let rows = sqlx::query("SELECT nspname AS name, pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' ORDER BY nspname").fetch_all(pool.any()?).await?;
+            let rows = sqlx::query("SELECT nspname::text AS name, pg_get_userbyid(nspowner)::text AS owner FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' ORDER BY nspname").fetch_all(pool.any()?).await?;
             rows.iter()
                 .map(|row| {
                     Ok(SchemaInfo {
@@ -656,23 +656,8 @@ pub async fn get_table_data(
         &request.table,
     )
     .await?;
-    let known: Vec<&str> = metadata
-        .columns
-        .iter()
-        .map(|column| column.name.as_str())
-        .collect();
     if let Some(sort) = &request.sort {
-        if !known.contains(&sort.column.as_str()) {
-            return Err(AppError::validation("Unknown sort column"));
-        }
-    }
-    for filter in &request.filters {
-        if !known.contains(&filter.column.as_str()) {
-            return Err(AppError::validation(format!(
-                "Unknown filter column '{}'",
-                filter.column
-            )));
-        }
+        table_column(&metadata, &sort.column)?;
     }
     let target = qualified_table(
         database_type,
@@ -683,52 +668,41 @@ pub async fn get_table_data(
     let mut conditions = Vec::new();
     let mut binds: Vec<String> = Vec::new();
     for filter in &request.filters {
+        let info = table_column(&metadata, &filter.column)?;
         let column = quote_ident(&filter.column, database_type);
-        match filter.operator {
-            FilterOperator::IsNull => conditions.push(format!("{column} IS NULL")),
-            FilterOperator::NotNull => conditions.push(format!("{column} IS NOT NULL")),
-            FilterOperator::Eq => {
-                conditions.push(format!("{column} = ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
+        let index = binds.len() + 1;
+        let value = filter.value.as_deref().unwrap_or_default();
+        let operator = match filter.operator {
+            FilterOperator::IsNull => {
+                conditions.push(format!("{column} IS NULL"));
+                continue;
             }
-            FilterOperator::Neq => {
-                conditions.push(format!("{column} <> ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
-            }
-            FilterOperator::Gt => {
-                conditions.push(format!("{column} > ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
-            }
-            FilterOperator::Gte => {
-                conditions.push(format!("{column} >= ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
-            }
-            FilterOperator::Lt => {
-                conditions.push(format!("{column} < ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
-            }
-            FilterOperator::Lte => {
-                conditions.push(format!("{column} <= ?"));
-                binds.push(filter.value.clone().unwrap_or_default());
+            FilterOperator::NotNull => {
+                conditions.push(format!("{column} IS NOT NULL"));
+                continue;
             }
             FilterOperator::Contains => {
-                conditions.push(format!(
-                    "LOWER(CAST({column} AS {})) LIKE LOWER(?)",
-                    text_type(database_type)
-                ));
-                binds.push(format!("%{}%", filter.value.as_deref().unwrap_or("")));
+                conditions.push(contains_condition(database_type, &column, index));
+                binds.push(format!("%{value}%"));
+                continue;
             }
-        }
+            FilterOperator::Eq => "=",
+            FilterOperator::Neq => "<>",
+            FilterOperator::Gt => ">",
+            FilterOperator::Gte => ">=",
+            FilterOperator::Lt => "<",
+            FilterOperator::Lte => "<=",
+        };
+        let parameter = column_parameter(database_type, index, info);
+        conditions.push(format!("{column} {operator} {parameter}"));
+        binds.push(value.to_owned());
     }
     if let Some(search) = request.search.as_deref().filter(|value| !value.is_empty()) {
         let term = format!("%{}%", search.to_lowercase());
         let mut search_conditions = Vec::new();
         for column in &metadata.columns {
             let quoted = quote_ident(&column.name, database_type);
-            search_conditions.push(format!(
-                "LOWER(CAST({quoted} AS {})) LIKE LOWER(?)",
-                text_type(database_type)
-            ));
+            search_conditions.push(contains_condition(database_type, &quoted, binds.len() + 1));
             binds.push(term.clone());
         }
         if !search_conditions.is_empty() {
@@ -751,7 +725,7 @@ pub async fn get_table_data(
             SortDirection::Desc => "DESC",
         };
         format!(
-            " ORDER BY {} {direction}",
+            " ORDER BY ybox_row.{} {direction}",
             quote_ident(&sort.column, database_type)
         )
     } else {
@@ -766,7 +740,7 @@ pub async fn get_table_data(
                 " ORDER BY {}",
                 primary
                     .iter()
-                    .map(|name| quote_ident(name, database_type))
+                    .map(|name| format!("ybox_row.{}", quote_ident(name, database_type)))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -774,13 +748,20 @@ pub async fn get_table_data(
             let mut order = metadata
                 .columns
                 .first()
-                .map(|column| quote_ident(&column.name, database_type))
+                .map(|column| format!("ybox_row.{}", quote_ident(&column.name, database_type)))
                 .unwrap_or_else(|| "1".into());
             order.push_str(" ASC");
             format!(" ORDER BY {order}")
         }
     };
-    let data_sql = format!("SELECT * FROM {target}{where_clause}{order} LIMIT ? OFFSET ?");
+    let projection = if database_type == DatabaseType::Postgres && !metadata.columns.is_empty() {
+        postgres::table_projection(&metadata.columns)
+    } else {
+        "*".into()
+    };
+    let limit = parameter(database_type, binds.len() + 1);
+    let offset_parameter = parameter(database_type, binds.len() + 2);
+    let data_sql = format!("SELECT {projection} FROM {target} AS ybox_row{where_clause}{order} LIMIT {limit} OFFSET {offset_parameter}");
     let offset = (page - 1).saturating_mul(page_size);
     let offset =
         i64::try_from(offset).map_err(|_| AppError::validation("Page offset is too large"))?;
@@ -813,13 +794,12 @@ pub async fn insert_row(
     enforce_readonly: bool,
 ) -> AppResult<u64> {
     ensure_write_allowed(enforce_readonly, "insert")?;
-    ensure_columns(
+    let metadata = get_table_metadata(
         pool,
         database_type,
         &request.database,
         request.schema.as_deref(),
         &request.table,
-        request.values.keys().map(String::as_str),
     )
     .await?;
     if request.values.is_empty() {
@@ -837,7 +817,18 @@ pub async fn insert_row(
         .map(|column| quote_ident(column, database_type))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = vec!["?"; columns.len()].join(", ");
+    let placeholders = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            Ok(column_parameter(
+                database_type,
+                index + 1,
+                table_column(&metadata, column)?,
+            ))
+        })
+        .collect::<AppResult<Vec<_>>>()?
+        .join(", ");
     let insert_sql = format!("INSERT INTO {target} ({names}) VALUES ({placeholders})");
     let values: Vec<_> = request.values.values().map(Option::as_deref).collect();
     pool.execute(&insert_sql, &values).await
@@ -863,34 +854,6 @@ pub async fn update_row(
         &request.table,
     )
     .await?;
-    let primary_keys = metadata
-        .columns
-        .iter()
-        .filter(|column| column.primary_key)
-        .map(|column| column.name.as_str())
-        .collect::<Vec<_>>();
-    if primary_keys.is_empty()
-        || !primary_keys
-            .iter()
-            .all(|key| request.key_values.contains_key(*key))
-    {
-        return Err(AppError::validation(
-            "A complete primary key is required to update a row",
-        ));
-    }
-    ensure_columns(
-        pool,
-        database_type,
-        &request.database,
-        request.schema.as_deref(),
-        &request.table,
-        request
-            .values
-            .keys()
-            .chain(request.key_values.keys())
-            .map(String::as_str),
-    )
-    .await?;
     let target = qualified_table(
         database_type,
         &request.database,
@@ -900,31 +863,21 @@ pub async fn update_row(
     let assignments = request
         .values
         .keys()
-        .map(|column| format!("{} = ?", quote_ident(column, database_type)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let conditions = request
-        .key_values
-        .iter()
-        .map(|(column, value)| match value {
-            None => format!("{} IS NULL", quote_ident(column, database_type)),
-            Some(_) => format!("{} = ?", quote_ident(column, database_type)),
+        .enumerate()
+        .map(|(index, column)| {
+            let parameter =
+                column_parameter(database_type, index + 1, table_column(&metadata, column)?);
+            Ok(format!(
+                "{} = {parameter}",
+                quote_ident(column, database_type)
+            ))
         })
-        .collect::<Vec<_>>()
-        .join(" AND ");
+        .collect::<AppResult<Vec<_>>>()?
+        .join(", ");
+    let mut values: Vec<_> = request.values.values().map(Option::as_deref).collect();
+    let conditions = row_conditions(&metadata, database_type, &request.key_values, &mut values)?;
     let query_text = format!("UPDATE {target} SET {assignments} WHERE {conditions}");
-    let values: Vec<_> = request
-        .values
-        .values()
-        .map(Option::as_deref)
-        .chain(
-            request
-                .key_values
-                .values()
-                .filter_map(|value| value.as_deref().map(Some)),
-        )
-        .collect();
-    pool.execute(&query_text, &values).await
+    pool.execute_row_changes(&[(query_text, values)]).await
 }
 
 pub async fn delete_rows(
@@ -947,33 +900,6 @@ pub async fn delete_rows(
         &request.table,
     )
     .await?;
-    let primary_keys = metadata
-        .columns
-        .iter()
-        .filter(|column| column.primary_key)
-        .map(|column| column.name.as_str())
-        .collect::<Vec<_>>();
-    if primary_keys.is_empty() {
-        return Err(AppError::validation(
-            "A primary key is required for safe row deletion",
-        ));
-    }
-    for keys in &request.key_values {
-        if !primary_keys.iter().all(|key| keys.contains_key(*key)) {
-            return Err(AppError::validation(
-                "Every row identity must contain the complete primary key",
-            ));
-        }
-        ensure_columns(
-            pool,
-            database_type,
-            &request.database,
-            request.schema.as_deref(),
-            &request.table,
-            keys.keys().map(String::as_str),
-        )
-        .await?;
-    }
     let target = qualified_table(
         database_type,
         &request.database,
@@ -982,55 +908,59 @@ pub async fn delete_rows(
     );
     let mut statements = Vec::with_capacity(request.key_values.len());
     for keys in &request.key_values {
-        if keys.is_empty() {
-            return Err(AppError::validation("Row identity keys cannot be empty"));
-        }
-        let conditions = keys
-            .iter()
-            .map(|(column, value)| match value {
-                None => format!("{} IS NULL", quote_ident(column, database_type)),
-                Some(_) => format!("{} = ?", quote_ident(column, database_type)),
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let mut values = Vec::new();
+        let conditions = row_conditions(&metadata, database_type, keys, &mut values)?;
         let delete_sql = format!("DELETE FROM {target} WHERE {conditions}");
-        let values = keys
-            .values()
-            .filter_map(|value| value.as_deref().map(Some))
-            .collect();
         statements.push((delete_sql, values));
     }
-    match pool {
-        DatabasePool::Any(pool) => {
-            execute_batch(pool, &statements, |result| result.rows_affected()).await
-        }
-        DatabasePool::Mysql(pool) => {
-            execute_batch(pool, &statements, |result| result.rows_affected()).await
-        }
-    }
+    pool.execute_row_changes(&statements).await
 }
 
-async fn ensure_columns<'a>(
-    pool: &DatabasePool,
+fn row_conditions<'a>(
+    metadata: &TableMetadata,
     database_type: DatabaseType,
-    database: &str,
-    schema: Option<&str>,
-    table: &str,
-    columns: impl Iterator<Item = &'a str>,
-) -> AppResult<()> {
-    let requested: Vec<&str> = columns.collect();
-    if requested.is_empty() {
-        return Ok(());
+    keys: &'a BTreeMap<String, Option<String>>,
+    values: &mut Vec<Option<&'a str>>,
+) -> AppResult<String> {
+    let mut primary = metadata
+        .columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .peekable();
+    if primary.peek().is_none()
+        || !primary.all(|column| matches!(keys.get(&column.name), Some(Some(_))))
+    {
+        return Err(AppError::validation(
+            "A complete, non-NULL primary key is required to modify a row",
+        ));
     }
-    let metadata = get_table_metadata(pool, database_type, database, schema, table).await?;
-    for column in requested {
-        if !metadata.columns.iter().any(|known| known.name == column) {
-            return Err(AppError::validation(format!(
-                "Column '{column}' does not exist on table '{table}'",
-            )));
-        }
-    }
-    Ok(())
+    let conditions = keys
+        .iter()
+        .map(|(column, value)| {
+            let info = table_column(metadata, column)?;
+            let name = quote_ident(column, database_type);
+            let Some(value) = value else {
+                return Ok(format!("{name} IS NULL"));
+            };
+            let parameter = column_parameter(database_type, values.len() + 1, info);
+            values.push(Some(value.as_str()));
+            Ok(format!("{name} = {parameter}"))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(conditions.join(" AND "))
+}
+
+fn table_column<'a>(metadata: &'a TableMetadata, name: &str) -> AppResult<&'a ColumnInfo> {
+    metadata
+        .columns
+        .iter()
+        .find(|column| column.name == name)
+        .ok_or_else(|| {
+            AppError::validation(format!(
+                "Column '{name}' does not exist on table '{}'",
+                metadata.name
+            ))
+        })
 }
 
 fn ensure_write_allowed(readonly: bool, operation: &str) -> AppResult<()> {
@@ -1070,7 +1000,14 @@ where
     let mut affected = 0;
     let mut transaction = pool.begin().await?;
     for (sql, values) in statements {
-        affected += affected_rows(bound_query(sql, values).execute(&mut *transaction).await?);
+        let changed = affected_rows(bound_query(sql, values).execute(&mut *transaction).await?);
+        if changed > 1 {
+            transaction.rollback().await?;
+            return Err(AppError::validation(
+                "Row identity matched more than one record",
+            ));
+        }
+        affected += changed;
     }
     transaction.commit().await?;
     Ok(affected)
@@ -1100,14 +1037,16 @@ pub fn qualified_table(
             quote_ident(database, database_type),
             quote_ident(table, database_type)
         ),
-        DatabaseType::Postgres => match schema {
-            Some(schema) => format!(
-                "{}.{}",
-                quote_ident(schema, database_type),
-                quote_ident(table, database_type)
+        DatabaseType::Postgres => format!(
+            "{}.{}",
+            quote_ident(
+                schema
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or("public"),
+                database_type
             ),
-            None => quote_ident(table, database_type),
-        },
+            quote_ident(table, database_type)
+        ),
     }
 }
 
@@ -1119,6 +1058,31 @@ fn text_type(database_type: DatabaseType) -> &'static str {
     }
 }
 
+fn parameter(database_type: DatabaseType, index: usize) -> String {
+    match database_type {
+        DatabaseType::Postgres => format!("${index}"),
+        _ => "?".into(),
+    }
+}
+
+fn column_parameter(database_type: DatabaseType, index: usize, column: &ColumnInfo) -> String {
+    let parameter = parameter(database_type, index);
+    if let Some(data_type) = &column.postgres_bind_type {
+        // The type is returned by PostgreSQL's format_type, without a length or precision modifier.
+        format!("CAST({parameter}::text AS {data_type})")
+    } else {
+        parameter
+    }
+}
+
+fn contains_condition(database_type: DatabaseType, column: &str, index: usize) -> String {
+    let parameter = parameter(database_type, index);
+    format!(
+        "LOWER(CAST({column} AS {})) LIKE LOWER({parameter})",
+        text_type(database_type)
+    )
+}
+
 pub fn decode_dynamic(row: &AnyRow, index: usize) -> serde_json::Value {
     use serde_json::Value;
     if let Ok(value) = row.try_get::<Option<String>, _>(index) {
@@ -1126,7 +1090,7 @@ pub fn decode_dynamic(row: &AnyRow, index: usize) -> serde_json::Value {
     }
     if let Ok(value) = row.try_get::<Option<i64>, _>(index) {
         return value
-            .map(|value| Value::Number(value.into()))
+            .map(|value| integer_value(i128::from(value)))
             .unwrap_or(Value::Null);
     }
     if let Ok(value) = row.try_get::<Option<f64>, _>(index) {
@@ -1150,6 +1114,16 @@ pub fn decode_dynamic(row: &AnyRow, index: usize) -> serde_json::Value {
     Value::Null
 }
 
+const MAX_SAFE_INTEGER: i128 = 9_007_199_254_740_991;
+
+fn integer_value(value: i128) -> serde_json::Value {
+    if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value) {
+        serde_json::Value::Number((value as i64).into())
+    } else {
+        serde_json::Value::String(value.to_string())
+    }
+}
+
 struct DisplayRows {
     columns: Vec<String>,
     rows: Vec<serde_json::Map<String, serde_json::Value>>,
@@ -1157,6 +1131,20 @@ struct DisplayRows {
 }
 
 impl DatabasePool {
+    async fn execute_row_changes(
+        &self,
+        statements: &[(String, Vec<Option<&str>>)],
+    ) -> AppResult<u64> {
+        match self {
+            Self::Any(pool) => {
+                execute_batch(pool, statements, |result| result.rows_affected()).await
+            }
+            Self::Mysql(pool) => {
+                execute_batch(pool, statements, |result| result.rows_affected()).await
+            }
+        }
+    }
+
     async fn count_rows(&self, sql: &str, values: &[Option<&str>]) -> Option<u64> {
         let count = match self {
             Self::Any(pool) => bound_query(sql, values)

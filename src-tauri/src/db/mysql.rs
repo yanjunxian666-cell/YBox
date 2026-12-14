@@ -107,6 +107,7 @@ pub async fn get_table_metadata(
             Ok(ColumnInfo {
                 name: required_text(row, "name")?,
                 data_type: required_text(row, "data_type")?,
+                postgres_bind_type: None,
                 length: optional_integer(row, "char_length")?,
                 precision: optional_integer(row, "numeric_precision")?,
                 scale: optional_integer(row, "numeric_scale")?,

@@ -1,4 +1,4 @@
-use super::{display_rows, mysql_rows, DatabasePool};
+use super::{decode_dynamic, display_rows, mysql_rows, DatabasePool};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlparser::ast::{Expr, LimitClause, Value};
@@ -7,6 +7,7 @@ use sqlparser::{
     dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect},
     parser::Parser,
 };
+use sqlx::Connection;
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct ClassifiedStatement {
     pub kind: StatementKind,
     pub name: String,
     pub transaction_control: bool,
+    returns_rows: bool,
 }
 
 pub fn classify_statement(statement: &Statement) -> StatementKind {
@@ -32,8 +34,29 @@ pub fn classify_statement(statement: &Statement) -> StatementKind {
         | Statement::ShowVariables { .. }
         | Statement::ShowTables { .. }
         | Statement::ShowColumns { .. }
-        | Statement::Explain { .. }
         | Statement::ExplainTable { .. } => StatementKind::Read,
+        Statement::Explain {
+            analyze,
+            options,
+            statement,
+            ..
+        } => {
+            let analyze = *analyze
+                || options.iter().flatten().any(|option| {
+                    option.name.value.eq_ignore_ascii_case("analyze")
+                        && !option.arg.as_ref().is_some_and(|value| {
+                            matches!(
+                                value.to_string().to_ascii_lowercase().as_str(),
+                                "false" | "off" | "0"
+                            )
+                        })
+                });
+            if analyze {
+                classify_statement(statement)
+            } else {
+                StatementKind::Read
+            }
+        }
         Statement::Insert(_)
         | Statement::Update { .. }
         | Statement::Delete(_)
@@ -157,10 +180,13 @@ pub fn parse_statements(
         .into_iter()
         .map(|statement| {
             let kind = classify_statement(&statement);
+            let returns_rows =
+                kind == StatementKind::Read || matches!(&statement, Statement::Explain { .. });
             Ok(ClassifiedStatement {
                 sql: statement.to_string(),
                 kind,
                 transaction_control: is_transaction_control(&statement),
+                returns_rows,
                 name: format!("{statement:?}")
                     .split_whitespace()
                     .next()
@@ -195,6 +221,19 @@ pub async fn execute_sql_cancellable(
     {
         return Err(AppError::validation("This connection is read-only. Only SELECT, SHOW, EXPLAIN and other read statements are allowed."));
     }
+    if database_type == DatabaseType::Postgres
+        && request
+            .schema
+            .as_ref()
+            .is_some_and(|schema| !schema.is_empty())
+        && statements
+            .iter()
+            .any(|statement| statement.transaction_control)
+    {
+        return Err(AppError::validation(
+            "Explicit transactions require a PostgreSQL SQL tab without a fixed schema.",
+        ));
+    }
     let mut results = Vec::new();
     let started = Instant::now();
     for statement in &statements {
@@ -208,7 +247,7 @@ pub async fn execute_sql_cancellable(
         } else {
             statement.kind.clone()
         };
-        let execution = execute_statement(pool, statement, request);
+        let execution = execute_statement(pool, database_type, statement, request, readonly);
         let result = tokio::select! {
             biased;
             _ = async {
@@ -261,56 +300,104 @@ pub async fn execute_sql_cancellable(
 
 async fn execute_statement(
     pool: &DatabasePool,
+    database_type: DatabaseType,
     statement: &ClassifiedStatement,
     request: &SqlRequest,
+    readonly: bool,
 ) -> AppResult<SqlResult> {
     let started = Instant::now();
     let mut mysql = match pool {
         DatabasePool::Mysql(pool) => {
             let connection = pool.acquire().await?;
             if pool.connect_options().get_database().unwrap_or_default() != request.database {
-                return Err(AppError::validation("当前会话的数据库已改变。请重新选择查询所在的数据库。"));
+                return Err(AppError::validation(
+                    "当前会话的数据库已改变。请重新选择查询所在的数据库。",
+                ));
             }
             Some(connection)
         }
         DatabasePool::Any(_) => None,
     };
-    match statement.kind {
-        StatementKind::Read => {
-            let sql = bounded_select_sql(&statement.sql, request.max_rows)
-                .unwrap_or_else(|| statement.sql.clone());
-            let result = if let Some(connection) = mysql.as_deref_mut() {
-                let rows = sqlx::query(&sql).fetch_all(connection).await?;
-                display_rows(&rows, request.max_rows, mysql_rows::decode)?
-            } else {
-                pool.fetch_rows(&sql, &[], None, request.max_rows).await?
-            };
-            Ok(SqlResult {
-                columns: result.columns,
-                rows: result.rows,
-                affected_rows: None,
-                duration_ms: started.elapsed().as_millis() as u64,
-                statement_type: statement.name.clone(),
-                truncated: result.truncated,
-                messages: vec![],
-            })
+    let mut postgres = if database_type == DatabaseType::Postgres {
+        let mut connection = pool.any()?.acquire().await?;
+        if let Some(schema) = request
+            .schema
+            .as_deref()
+            .filter(|schema| !schema.is_empty())
+        {
+            // The selected search path belongs to this execution, including on cancellation.
+            connection.close_on_drop();
+            let selected = sqlx::query_scalar::<_, String>(
+                "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(nspname::text) || ', pg_catalog, pg_temp', false)
+                 FROM pg_catalog.pg_namespace
+                 WHERE nspname::text = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
+            ).bind(schema).fetch_optional(&mut *connection).await?;
+            if selected.is_none() {
+                return Err(AppError::validation(format!(
+                    "PostgreSQL schema '{schema}' is unavailable"
+                )));
+            }
         }
-        StatementKind::Write | StatementKind::Dangerous | StatementKind::Unknown => {
-            let affected_rows = if let Some(connection) = mysql.as_deref_mut() {
-                sqlx::query(&statement.sql).execute(connection).await?.rows_affected()
+        Some(connection)
+    } else {
+        None
+    };
+    if statement.returns_rows {
+        let sql = bounded_select_sql(&statement.sql, request.max_rows)
+            .unwrap_or_else(|| statement.sql.clone());
+        let result = if let Some(connection) = mysql.as_deref_mut() {
+            let rows = sqlx::query(&sql).fetch_all(connection).await?;
+            display_rows(&rows, request.max_rows, mysql_rows::decode)?
+        } else if let Some(connection) = postgres.as_deref_mut() {
+            let rows = if readonly {
+                let mut transaction = connection.begin().await?;
+                sqlx::query("SET TRANSACTION READ ONLY")
+                    .execute(&mut *transaction)
+                    .await?;
+                let rows = sqlx::query(&sql).fetch_all(&mut *transaction).await?;
+                transaction.commit().await?;
+                rows
             } else {
-                pool.execute(&statement.sql, &[]).await?
+                sqlx::query(&sql).fetch_all(connection).await?
             };
-            Ok(SqlResult {
-                columns: vec![],
-                rows: vec![],
-                affected_rows: Some(affected_rows),
-                duration_ms: started.elapsed().as_millis() as u64,
-                statement_type: statement.name.clone(),
-                truncated: false,
-                messages: vec!["Statement executed successfully".into()],
-            })
-        }
+            display_rows(&rows, request.max_rows, |row, index| {
+                Ok(decode_dynamic(row, index))
+            })?
+        } else {
+            pool.fetch_rows(&sql, &[], None, request.max_rows).await?
+        };
+        Ok(SqlResult {
+            columns: result.columns,
+            rows: result.rows,
+            affected_rows: None,
+            duration_ms: started.elapsed().as_millis() as u64,
+            statement_type: statement.name.clone(),
+            truncated: result.truncated,
+            messages: vec![],
+        })
+    } else {
+        let affected_rows = if let Some(connection) = mysql.as_deref_mut() {
+            sqlx::query(&statement.sql)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        } else if let Some(connection) = postgres.as_deref_mut() {
+            sqlx::query(&statement.sql)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        } else {
+            pool.execute(&statement.sql, &[]).await?
+        };
+        Ok(SqlResult {
+            columns: vec![],
+            rows: vec![],
+            affected_rows: Some(affected_rows),
+            duration_ms: started.elapsed().as_millis() as u64,
+            statement_type: statement.name.clone(),
+            truncated: false,
+            messages: vec!["Statement executed successfully".into()],
+        })
     }
 }
 
@@ -350,6 +437,22 @@ mod tests {
         assert!(statements
             .iter()
             .all(|statement| statement.kind == StatementKind::Read));
+    }
+
+    #[test]
+    fn distinguishes_postgres_explain_from_execution() {
+        let statements = parse_statements(
+            "EXPLAIN UPDATE items SET quantity = 0; EXPLAIN ANALYZE UPDATE items SET quantity = 0; \
+             EXPLAIN (ANALYZE TRUE) UPDATE items SET quantity = 0; \
+             EXPLAIN (ANALYZE FALSE) UPDATE items SET quantity = 0",
+            DatabaseType::Postgres,
+        )
+        .unwrap();
+        assert_eq!(statements[0].kind, StatementKind::Read);
+        assert_eq!(statements[1].kind, StatementKind::Write);
+        assert_eq!(statements[2].kind, StatementKind::Write);
+        assert_eq!(statements[3].kind, StatementKind::Read);
+        assert!(statements.iter().all(|statement| statement.returns_rows));
     }
 
     #[test]

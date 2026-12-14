@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "YBox — Developer Workspace"
 authors = ["YBox"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.94"
 
 [lib]
 name = "ybox_lib"

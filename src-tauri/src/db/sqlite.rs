@@ -45,6 +45,7 @@ pub async fn get_table_metadata(
         columns.push(ColumnInfo {
             name: column_name,
             data_type,
+            postgres_bind_type: None,
             length: None,
             precision: None,
             scale: None,
@@ -299,6 +300,111 @@ mod tests {
             .iter()
             .map(|(key, value)| (key.to_string(), value.map(str::to_string)))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn large_primary_keys_round_trip_as_exact_strings() {
+        let pool = pool().await;
+        sqlx::raw_sql("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
+                       INSERT INTO items VALUES (9007199254740992, 'first'), (9007199254740993, 'second');")
+            .execute(&pool).await.unwrap();
+        let database_pool = DatabasePool::Any(pool.clone());
+        let page = get_table_data(
+            &database_pool,
+            DatabaseType::Sqlite,
+            &request("test", "items", 1),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.rows[0].values["id"].as_str(), Some("9007199254740992"));
+        let key = page.rows[1].values["id"].as_str().unwrap();
+        assert_eq!(key, "9007199254740993");
+        let changed = delete_rows(
+            &database_pool,
+            DatabaseType::Sqlite,
+            &DeleteRowsRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "items".into(),
+                key_values: vec![value_map(&[("id", Some(key))])],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed, 1);
+        let remaining: String = sqlx::query_scalar("SELECT name FROM items")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, "first");
+    }
+
+    #[tokio::test]
+    async fn rejects_null_primary_keys_for_legacy_row_changes_and_new_tables() {
+        let pool = pool().await;
+        sqlx::raw_sql(
+            "CREATE TABLE legacy (a TEXT, b INTEGER, name TEXT, PRIMARY KEY (a,b));
+                       INSERT INTO legacy VALUES (NULL, 1, 'first'), (NULL, 1, 'second');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let database_pool = DatabasePool::Any(pool.clone());
+        let keys = value_map(&[("a", None), ("b", Some("1"))]);
+        assert!(update_row(
+            &database_pool,
+            DatabaseType::Sqlite,
+            &UpdateRowRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "legacy".into(),
+                values: value_map(&[("name", Some("changed"))]),
+                key_values: keys.clone(),
+            },
+            false
+        )
+        .await
+        .is_err());
+        assert!(delete_rows(
+            &database_pool,
+            DatabaseType::Sqlite,
+            &DeleteRowsRequest {
+                connection_id: "test".into(),
+                database: "main".into(),
+                schema: None,
+                table: "legacy".into(),
+                key_values: vec![keys],
+            },
+            false
+        )
+        .await
+        .is_err());
+        let names: Vec<String> = sqlx::query_scalar("SELECT name FROM legacy ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(names, ["first", "second"]);
+
+        let columns = [("a", "TEXT"), ("b", "INTEGER")].map(|(name, data_type)| ColumnDefinition {
+            name: name.into(),
+            data_type: data_type.into(),
+            length: None,
+            nullable: true,
+            primary_key: true,
+            auto_increment: false,
+            default_value: None,
+            comment: None,
+        });
+        let sql = create_table_sql("main", "new_table", &columns, false).unwrap();
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+        assert!(sqlx::query("INSERT INTO new_table VALUES (NULL, 1)")
+            .execute(&pool)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

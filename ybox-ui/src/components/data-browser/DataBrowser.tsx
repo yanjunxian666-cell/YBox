@@ -50,6 +50,7 @@ import {
   primaryKeyColumns,
   rowIdentity,
   rowKeyValues,
+  hasRowIdentity,
 } from "./data-browser-utils";
 
 export interface DataBrowserProps {
@@ -207,12 +208,13 @@ export function DataBrowser(props: DataBrowserProps) {
   const sqlTemplate = `SELECT * FROM \`${table}\` LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const pageCount = total === undefined ? 1 : Math.max(1, Math.ceil(total / pageSize));
   const visibleColumns = columns.filter((column) => !hiddenColumns.has(column.name));
+  const selectableRows = useMemo(() => rows.filter((row) => hasRowIdentity(row, keyColumns)), [rows, keyColumns]);
   const selectedRows = useMemo(
-    () => rows.filter((row) => selected.has(rowIdentity(row, keyColumns))),
-    [keyColumns, rows, selected],
+    () => selectableRows.filter((row) => selected.has(rowIdentity(row, keyColumns))),
+    [keyColumns, selectableRows, selected],
   );
-  const allVisibleSelected = rows.length > 0 && rows.every((row) => selected.has(rowIdentity(row, keyColumns)));
-  const someVisibleSelected = rows.some((row) => selected.has(rowIdentity(row, keyColumns)));
+  const allVisibleSelected = selectableRows.length > 0 && selectedRows.length === selectableRows.length;
+  const someVisibleSelected = selectedRows.length > 0;
 
   useEffect(() => {
     setSelected(new Set());
@@ -303,7 +305,7 @@ export function DataBrowser(props: DataBrowserProps) {
   };
 
   const toggleRow = (row: (typeof rows)[number]) => {
-    if (!canModifyRows) return;
+    if (!canModifyRows || !hasRowIdentity(row, keyColumns)) return;
     const id = rowIdentity(row, keyColumns);
     setSelected((current) => {
       const next = new Set(current);
@@ -317,7 +319,7 @@ export function DataBrowser(props: DataBrowserProps) {
     if (!canModifyRows) return;
     setSelected((current) => {
       const next = new Set(current);
-      for (const row of rows) {
+      for (const row of selectableRows) {
         const id = rowIdentity(row, keyColumns);
         if (allVisibleSelected) next.delete(id);
         else next.add(id);
@@ -592,7 +594,7 @@ export function DataBrowser(props: DataBrowserProps) {
                       if (input) input.indeterminate = someVisibleSelected && !allVisibleSelected;
                     }}
                     onChange={toggleAll}
-                    disabled={!canModifyRows || rows.length === 0}
+                    disabled={!canModifyRows || selectableRows.length === 0}
                     className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
                     aria-label="选择当前页全部记录"
                   />
@@ -643,7 +645,8 @@ export function DataBrowser(props: DataBrowserProps) {
             <tbody>
               {rows.map((row, rowIndex) => {
                 const id = rowIdentity(row, keyColumns);
-                const isSelected = canModifyRows && selected.has(id);
+                const canModifyRow = canModifyRows && hasRowIdentity(row, keyColumns);
+                const isSelected = canModifyRow && selected.has(id);
                 return (
                   <tr key={`${id}-${rowIndex}`} className={cn("group hover:bg-primary-soft/55", isSelected ? "bg-primary-soft" : "even:bg-panel-subtle/60")}>
                     <td className="border-b border-r border-border px-2 py-1.5 text-center">
@@ -651,7 +654,7 @@ export function DataBrowser(props: DataBrowserProps) {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleRow(row)}
-                        disabled={!canModifyRows}
+                        disabled={!canModifyRow}
                         className="h-3.5 w-3.5 accent-[var(--primary)] disabled:opacity-40"
                         aria-label={`选择第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
                       />
@@ -679,8 +682,8 @@ export function DataBrowser(props: DataBrowserProps) {
                               isJsonColumn(column) && !isNull && "text-sky-600 dark:text-sky-400",
                             )}
                             onClick={() => setCellDetail({ column, value })}
-                            onDoubleClick={() => canModifyRows && setEditing({ mode: "update", row })}
-                            title={canModifyRows ? "单击查看完整内容，双击编辑" : "查看完整内容"}
+                            onDoubleClick={() => canModifyRow && setEditing({ mode: "update", row })}
+                            title={canModifyRow ? "单击查看完整内容，双击编辑" : "查看完整内容"}
                           >
                             <span className="truncate">{text}</span>
                             {isLong && <Maximize2 className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />}
@@ -693,8 +696,8 @@ export function DataBrowser(props: DataBrowserProps) {
                         type="button"
                         className="rounded p-1 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-30"
                         onClick={() => setEditing({ mode: "update", row })}
-                        disabled={!canModifyRows}
-                        title={canModifyRows ? "编辑记录" : "暂不可编辑"}
+                        disabled={!canModifyRow}
+                        title={canModifyRow ? "编辑记录" : "需有完整且非 NULL 的主键才可编辑"}
                         aria-label={`编辑第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
                       >
                         <Pencil className="h-3 w-3" />

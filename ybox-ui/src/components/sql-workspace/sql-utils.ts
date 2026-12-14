@@ -63,12 +63,17 @@ const KEYWORDS = new Set([
 const UNSAFE_STATEMENT =
   /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COMMENT|ATTACH|DETACH|REINDEX|VACUUM)\b/i;
 
-export function splitSqlStatements(sql: string): string[] {
+export function splitSqlStatements(sql: string, dialect?: string): string[] {
   const statements: string[] = [];
+  const postgres = dialect === "postgres";
+  const dollarTag = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
+  const identifierCharacter = /[A-Za-z0-9_$\u0080-\uFFFF]/;
   let current = "";
   let quote = "";
+  let backslashEscapes = false;
   let lineComment = false;
-  let blockComment = false;
+  let blockDepth = 0;
+  let hasStatement = false;
 
   for (let index = 0; index < sql.length; index += 1) {
     const character = sql[index];
@@ -80,12 +85,16 @@ export function splitSqlStatements(sql: string): string[] {
       continue;
     }
 
-    if (blockComment) {
+    if (blockDepth) {
       current += character;
       if (character === "*" && next === "/") {
         current += next;
         index += 1;
-        blockComment = false;
+        blockDepth -= 1;
+      } else if (postgres && character === "/" && next === "*") {
+        current += next;
+        index += 1;
+        blockDepth += 1;
       }
       continue;
     }
@@ -99,7 +108,7 @@ export function splitSqlStatements(sql: string): string[] {
         } else {
           quote = "";
         }
-      } else if (character === "\\" && next && quote !== "`") {
+      } else if (character === "\\" && next && backslashEscapes) {
         current += next;
         index += 1;
       }
@@ -108,8 +117,25 @@ export function splitSqlStatements(sql: string): string[] {
 
     if (character === "'" || character === '"' || character === "`") {
       quote = character;
+      backslashEscapes = postgres
+        ? character === "'" && /[eE]/.test(sql[index - 1] ?? "") && !identifierCharacter.test(sql[index - 2] ?? "")
+        : character !== "`";
       current += character;
+      hasStatement = true;
       continue;
+    }
+
+    if (postgres && character === "$" && !identifierCharacter.test(sql[index - 1] ?? "")) {
+      dollarTag.lastIndex = index;
+      const tag = dollarTag.exec(sql)?.[0];
+      if (tag) {
+        const closingIndex = sql.indexOf(tag, index + tag.length);
+        const end = closingIndex < 0 ? sql.length : closingIndex + tag.length;
+        current += sql.slice(index, end);
+        index = end - 1;
+        hasStatement = true;
+        continue;
+      }
     }
 
     if (character === "-" && next === "-") {
@@ -120,27 +146,29 @@ export function splitSqlStatements(sql: string): string[] {
     }
 
     if (character === "/" && next === "*") {
-      blockComment = true;
+      blockDepth = 1;
       current += character + next;
       index += 1;
       continue;
     }
 
     if (character === ";") {
-      if (stripSqlLiterals(current).trim()) statements.push(current.trim());
+      if (hasStatement) statements.push(current.trim());
       current = "";
+      hasStatement = false;
       continue;
     }
 
     current += character;
+    if (character.trim()) hasStatement = true;
   }
 
-  if (stripSqlLiterals(current).trim()) statements.push(current.trim());
+  if (hasStatement) statements.push(current.trim());
   return statements;
 }
 
-export function isUnsafeSql(sql: string): boolean {
-  return splitSqlStatements(sql).some((statement) => {
+export function isUnsafeSql(sql: string, dialect?: string): boolean {
+  return splitSqlStatements(sql, dialect).some((statement) => {
     const normalized = statement
       .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:# [^\n]*(?:\n|$))|(?:#\n)|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
       .trim();
@@ -227,14 +255,5 @@ export function formatSql(sql: string): string {
   }
 
   return output.trim();
-}
-
-function stripSqlLiterals(sql: string): string {
-  return sql
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/"(?:\"\"|[^"])*"/g, '""')
-    .replace(/`(?:``|[^`])*`/g, "``")
-    .replace(/--[^\n]*/g, "")
-    .replace(/\/*[\s\S]*?\*\//g, "");
 }
 

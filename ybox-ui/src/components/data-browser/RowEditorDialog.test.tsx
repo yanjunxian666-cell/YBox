@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ColumnInfo } from "../../types/domain";
 import { RowEditorDialog } from "./RowEditorDialog";
 
-function renderRowEditor() {
+function renderRowEditor(id: number | string | null = 1) {
   const columns: ColumnInfo[] = [
     { name: "id", data_type: "INT", nullable: false, primary_key: true, auto_increment: true },
     { name: "payload", data_type: "BLOB", nullable: false, primary_key: false, auto_increment: false },
@@ -20,7 +20,7 @@ function renderRowEditor() {
       open
       target={{
         mode: "update",
-        row: { values: { id: 1, payload: "AAEC/w==", amount: "12345678901234567890.00100", title: "old", note: "" } },
+        row: { values: { id, payload: "AAEC/w==", amount: "12345678901234567890.00100", title: "old", note: "" } },
       }}
       columns={columns}
       onClose={onClose}
@@ -54,5 +54,21 @@ describe("RowEditorDialog", () => {
 
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ title: "new" }, "update", { id: "1" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a large integer primary key exact when submitting an edit", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderRowEditor("9007199254740993");
+    await user.type(screen.getByRole("textbox", { name: /title/ }), "!");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ title: "old!" }, "update", { id: "9007199254740993" });
+  });
+
+  it("blocks an edit when an existing row has a null primary key", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderRowEditor(null);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText("更新记录需要完整且非 NULL 的主键。")).toBeInTheDocument();
   });
 });

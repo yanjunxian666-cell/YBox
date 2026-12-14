@@ -58,6 +58,10 @@ export function rowIdentity(row: DataRow, keyColumns: ColumnInfo[]): string {
   return JSON.stringify(keyColumns.map((column) => row.values[column.name] ?? null));
 }
 
+export function hasRowIdentity(row: DataRow, keyColumns: ColumnInfo[]): boolean {
+  return keyColumns.length > 0 && keyColumns.every(({ name }) => row.values[name] != null);
+}
+
 export function rowKeyValues(row: DataRow, keyColumns: ColumnInfo[]): Record<string, string | null> {
   return Object.fromEntries(
     keyColumns.map((column) => [column.name, serializeCellValue(row.values[column.name])]),

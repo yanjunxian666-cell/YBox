@@ -71,7 +71,9 @@ fn column_definition_sql_with_primary_key(
     if column.auto_increment && database_type != DatabaseType::Sqlite {
         sql.push_str(" AUTO_INCREMENT");
     }
-    if !column.nullable && !column.primary_key {
+    if (database_type == DatabaseType::Sqlite && column.primary_key)
+        || (!column.nullable && !column.primary_key)
+    {
         sql.push_str(" NOT NULL");
     }
     if column.auto_increment && !column.primary_key {
