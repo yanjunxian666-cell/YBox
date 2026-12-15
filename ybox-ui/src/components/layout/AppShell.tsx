@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Database } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
@@ -7,7 +7,6 @@ import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistor
 import { useTheme } from "../../hooks/useTheme";
 import { toast } from "sonner";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
-import { ErDiagram } from "../er-diagram";
 import { TableStructure } from "../database/TableStructure";
 import { CreateTableDialog } from "../database/CreateTableDialog";
 import { Inspector } from "./Inspector";
@@ -19,7 +18,6 @@ import { Topbar } from "./Topbar";
 import { Welcome } from "./Welcome";
 import { OverviewPage } from "../../pages/OverviewPage";
 import { SettingsPage } from "../../pages/SettingsPage";
-import { SqlWorkspaceTab } from "./SqlWorkspaceTab";
 import { DataBrowserPage } from "../../pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
@@ -33,6 +31,9 @@ import { cn, quoteIdent } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
+
+const SqlWorkspaceTab = lazy(async () => ({ default: (await import("./SqlWorkspaceTab")).SqlWorkspaceTab }));
+const ErDiagram = lazy(async () => ({ default: (await import("../er-diagram")).ErDiagram }));
 
 const paneLayouts = {
   sidebar: { id: "workspace-sidebar", label: "调整数据库资源栏宽度", initial: 245, min: 172, max: 560 },
@@ -83,7 +84,6 @@ export function AppShell() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
   const [frameWidth, setFrameWidth] = useState(1180);
-  const [dragWidths, setDragWidths] = useState<WorkspacePaneWidths | null>(null);
   const [dockerNavigation, setDockerNavigation] = useState(0);
   const [switchingScope, setSwitchingScope] = useState(false);
   const previousConnection = useRef<string | null>(null);
@@ -91,6 +91,7 @@ export function AppShell() {
   const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, enabled: isTauri() });
   const connection = connections.find((item) => item.id === activeConnectionId);
+  const agentSession = sessions.find(s => s.connection_id === activeConnectionId && s.connected_databases.includes(database));
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const databaseReady = Boolean(database && sessions.some((session) =>
     session.connection_id === activeConnectionId && session.connected_databases.includes(database),
@@ -108,7 +109,7 @@ export function AppShell() {
   if (developmentOpen && state.sidebarOpen) visiblePanes.push("sidebar");
   if (developmentOpen && inspectorOpen) visiblePanes.push("inspector");
   if (assistantOpen) visiblePanes.push("assistant");
-  const { sizes: paneSizes, spare: paneSpare } = measurePanes(frameWidth, visiblePanes, dragWidths ?? state.paneWidths);
+  const { sizes: paneSizes, spare: paneSpare } = measurePanes(frameWidth, visiblePanes, state.paneWidths);
   const paneWidth = (pane: WorkspacePane) => paneSizes.find((entry) => entry.pane === pane)?.width ?? paneLayouts[pane].initial;
 
   useEffect(() => {
@@ -133,18 +134,12 @@ export function AppShell() {
       max={Math.min(config.max, sizing.width + paneSpare)}
       initial={config.initial}
       right={pane !== "sidebar"}
-      onCancel={() => setDragWidths(null)}
-      onResize={(width, commit) => {
+      onResize={(width) => {
         const widths: WorkspacePaneWidths = { ...state.paneWidths };
         // Use the displayed widths when the window has already constrained the saved layout.
         for (const visible of paneSizes) widths[visible.pane] = visible.width;
         widths[pane] = width;
-        if (commit) {
-          state.setPaneWidths(widths);
-          setDragWidths(null);
-        } else {
-          setDragWidths(widths);
-        }
+        state.setPaneWidths(widths);
       }}
     />;
   };
@@ -622,10 +617,17 @@ export function AppShell() {
             id="workspace-assistant"
             aria-label="AI 助手"
             hidden={!assistantOpen}
-            style={{ width: paneWidth("assistant") }}
+            style={{ width: `var(--preview-width, ${paneWidth("assistant")}px)` }}
             className="min-h-0 shrink-0 overflow-hidden bg-panel"
           >
-            <AssistantPanel onConfigure={() => selectSection("settings")} onClose={() => setAssistantOpen(false)} />
+            <AssistantPanel
+              target={agentSession && connection ? {
+                id: connection.id, name: connection.name, database, schema,
+                dialect: agentSession.database_type, connectedAt: agentSession.connected_at,
+              } : undefined}
+              onConfigure={() => selectSection("settings")}
+              onClose={() => setAssistantOpen(false)}
+            />
           </aside>
         </div>
       </div>
@@ -645,7 +647,13 @@ function DatabaseTabPanel({ visible, title, children }: { visible: boolean; titl
     if (visible) setOpened(true);
   }, [visible]);
   if (!visible && !opened) return null;
-  return <div className={cn("h-full", !visible && "hidden")}><ErrorBoundary label={title}>{children}</ErrorBoundary></div>;
+  return <div className={cn("h-full", !visible && "hidden")}>
+    <ErrorBoundary label={title}>
+      <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">{title}…</div>}>
+        {children}
+      </Suspense>
+    </ErrorBoundary>
+  </div>;
 }
 
 function SuitePane({ visible, label, framed = true, children }: {

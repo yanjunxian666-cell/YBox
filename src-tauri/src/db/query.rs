@@ -1,7 +1,7 @@
 use super::{decode_dynamic, display_rows, mysql_rows, DatabasePool};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
-use sqlparser::ast::{Expr, LimitClause, Value};
+use sqlparser::ast::{Expr, LimitClause, Query, SetExpr, Value};
 use sqlparser::{
     ast::Statement,
     dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect},
@@ -27,8 +27,24 @@ pub struct ClassifiedStatement {
     returns_rows: bool,
 }
 
+fn query_writes(query: &Query) -> bool {
+    query.with.as_ref().is_some_and(|with| with.cte_tables.iter().any(|cte| query_writes(&cte.query)))
+        || body_writes(&query.body)
+}
+
+fn body_writes(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Select(select) => select.into.is_some(),
+        SetExpr::Query(query) => query_writes(query),
+        SetExpr::SetOperation { left, right, .. } => body_writes(left) || body_writes(right),
+        SetExpr::Values(_) | SetExpr::Table(_) => false,
+        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => true,
+    }
+}
+
 pub fn classify_statement(statement: &Statement) -> StatementKind {
     match statement {
+        Statement::Query(query) if query_writes(query) => StatementKind::Write,
         Statement::Query(_)
         | Statement::ShowVariable { .. }
         | Statement::ShowVariables { .. }
@@ -181,7 +197,7 @@ pub fn parse_statements(
         .map(|statement| {
             let kind = classify_statement(&statement);
             let returns_rows =
-                kind == StatementKind::Read || matches!(&statement, Statement::Explain { .. });
+                kind == StatementKind::Read || matches!(&statement, Statement::Explain { .. }) || matches!(&statement, Statement::Query(q) if matches!(&*q.body, SetExpr::Select(select) if select.into.is_none()));
             Ok(ClassifiedStatement {
                 sql: statement.to_string(),
                 kind,
@@ -197,6 +213,7 @@ pub fn parse_statements(
         .collect()
 }
 
+#[cfg(test)]
 pub async fn execute_sql(
     pool: &DatabasePool,
     database_type: DatabaseType,
@@ -234,19 +251,13 @@ pub async fn execute_sql_cancellable(
             "Explicit transactions require a PostgreSQL SQL tab without a fixed schema.",
         ));
     }
+    if request.confirm_unsafe != Some(true) && statements.iter().any(|s| s.kind != StatementKind::Read) {
+        return Err(AppError::validation("This SQL modifies the database. Confirm the risk to continue."));
+    }
     let mut results = Vec::new();
     let started = Instant::now();
     for statement in &statements {
-        let kind = if statement.kind != StatementKind::Read {
-            if request.confirm_unsafe != Some(true) {
-                return Err(AppError::validation(
-                    "This SQL modifies the database. Confirm the risk to continue.",
-                ));
-            }
-            statement.kind.clone()
-        } else {
-            statement.kind.clone()
-        };
+        let kind = statement.kind.clone();
         let execution = execute_statement(pool, database_type, statement, request, readonly);
         let result = tokio::select! {
             biased;
@@ -343,8 +354,7 @@ async fn execute_statement(
         None
     };
     if statement.returns_rows {
-        let sql = bounded_select_sql(&statement.sql, request.max_rows)
-            .unwrap_or_else(|| statement.sql.clone());
+        let sql = if statement.kind == StatementKind::Read { bounded_select_sql(&statement.sql, request.max_rows) } else { None }.unwrap_or_else(|| statement.sql.clone());
         let result = if let Some(connection) = mysql.as_deref_mut() {
             let rows = sqlx::query(&sql).fetch_all(connection).await?;
             display_rows(&rows, request.max_rows, mysql_rows::decode)?
@@ -413,6 +423,22 @@ fn kind_label(kind: &StatementKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postgres_writable_queries_are_not_reads() {
+        for sql in [
+            "WITH changed AS (DELETE FROM items RETURNING id) SELECT id FROM changed",
+            "WITH changed AS (UPDATE items SET n=2 RETURNING id) SELECT * FROM changed",
+            "WITH changed AS (INSERT INTO items VALUES (1) RETURNING id) SELECT * FROM changed",
+            "WITH ids AS (SELECT 1) UPDATE items SET n=1",
+            "SELECT id INTO archive FROM items",
+            "EXPLAIN ANALYZE DELETE FROM items",
+        ] {
+            let parsed = parse_statements(sql, DatabaseType::Postgres).unwrap();
+            assert_eq!(parsed[0].kind, StatementKind::Write, "{sql}");
+        }
+        assert_eq!(parse_statements("WITH ids AS (SELECT 1) SELECT * FROM ids", DatabaseType::Postgres).unwrap()[0].kind, StatementKind::Read);
+    }
 
     #[test]
     fn parses_reads_and_writes() {

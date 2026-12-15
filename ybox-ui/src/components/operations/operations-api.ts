@@ -50,7 +50,7 @@ export const ops = {
     command<void>("upload_site_file", { endpoint, remoteDirectory, localPath }),
   containers: () => command<DockerContainer[]>("list_docker_containers"),
   logs: (containerId: string) => command<string>("read_docker_logs", { containerId }),
-  website: (url: string) => command<WebsiteResult>("check_website", { url }),
+  website: (url: string, allowPrivate = false) => command<WebsiteResult>("check_website", { url, allowPrivate }),
   certificate: (url: string) => command<CertificateResult>("inspect_certificate", { url }),
   tunnels: () => command<Tunnel[]>("list_ssh_tunnels"),
   startTunnel: (endpoint: SshEndpoint, localPort: number, targetHost: string, targetPort: number) =>

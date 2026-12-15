@@ -97,13 +97,14 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
             )}
           </div>
         )}
-        {section === "settings" && (
+        {section === "settings" && (<>
+          <label className="flex items-center gap-2 px-4 pt-4 text-xs"><input type="checkbox" checked={!!draft.allowPrivate} onChange={e => update({ allowPrivate: e.target.checked })} />允许此请求访问本机和内网（桌面端）</label>
           <label className="flex items-center gap-3 p-4 text-xs">
             请求超时
             <Select value={draft.timeoutSeconds} onChange={(event) => update({ timeoutSeconds: Number(event.target.value) })}>
               {[5, 10, 30, 60, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
             </Select>
-          </label>
+          </label></>
         )}
       </div>
     </div>

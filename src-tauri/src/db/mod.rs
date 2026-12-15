@@ -6,7 +6,9 @@ mod postgres;
 mod query;
 mod sqlite;
 
-pub use query::{execute_sql, execute_sql_cancellable, parse_statements, StatementKind};
+#[cfg(test)]
+pub use query::execute_sql;
+pub use query::{execute_sql_cancellable, parse_statements, StatementKind};
 
 use crate::error::{AppError, AppResult};
 use crate::models::*;
@@ -246,26 +248,16 @@ impl SessionManager {
         self.sessions.values().map(ActiveSession::info).collect()
     }
 
-    pub fn ids(&self) -> Vec<String> {
-        self.sessions.keys().cloned().collect()
-    }
-
-    pub async fn close_all(&mut self) {
-        let ids = self.ids();
-        for id in ids {
-            if let Some(session) = self.sessions.remove(&id) {
-                session.close().await;
-            }
-        }
-    }
-
     pub fn register_query(
         &mut self,
         query_id: String,
         connection_id: String,
         database: String,
         token: CancellationToken,
-    ) {
+    ) -> AppResult<()> {
+        if query_id.trim().is_empty() || self.queries.contains_key(&query_id) {
+            return Err(AppError::validation("Query ID is empty or already active"));
+        }
         self.queries.insert(
             query_id,
             ScopedQuery {
@@ -274,6 +266,7 @@ impl SessionManager {
                 token,
             },
         );
+        Ok(())
     }
 
     pub fn remove_query(&mut self, query_id: &str) {
@@ -340,7 +333,7 @@ pub async fn build_pool(
                 "verify-full" => options.ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
                 _ => options.ssl_mode(sqlx::postgres::PgSslMode::Prefer),
             };
-            AnyConnectOptions::from_str(&options.to_url_lossy().to_string())?
+            AnyConnectOptions::from_str(options.to_url_lossy().as_ref())?
         }
     };
     let pool = sqlx::any::AnyPoolOptions::new()
@@ -618,9 +611,9 @@ pub async fn get_overview(
             )
         }
         DatabaseType::Sqlite => {
-            let size = std::fs::metadata(database)
-                .ok()
-                .map(|value| value.len() as i64);
+            let file = sqlx::query_scalar::<_, String>("SELECT file FROM pragma_database_list WHERE name='main'")
+                .fetch_optional(pool.any()?).await?;
+            let size = file.and_then(|path| std::fs::metadata(path).ok()).map(|value| value.len() as i64);
             (size, None, Some("UTF-8".into()))
         }
     };
@@ -802,6 +795,7 @@ pub async fn insert_row(
         &request.table,
     )
     .await?;
+    if !metadata.capabilities.insert { return Err(AppError::validation("Object does not support insert")); }
     if request.values.is_empty() {
         return Err(AppError::validation("At least one value is required"));
     }
@@ -811,7 +805,16 @@ pub async fn insert_row(
         request.schema.as_deref(),
         &request.table,
     );
-    let columns: Vec<&String> = request.values.keys().collect();
+    // Older clients submitted null for generated fields. Keep intentional NULLs elsewhere.
+    let columns: Vec<&String> = request.values.iter().filter_map(|(name, value)| {
+        let generated = value.is_none() && metadata.columns.iter().any(|c| c.name == *name &&
+            (c.auto_increment || c.default_value.as_deref().is_some_and(|d| d.to_ascii_lowercase().starts_with("nextval("))));
+        (!generated).then_some(name)
+    }).collect();
+    if columns.is_empty() {
+        let defaults = if database_type == DatabaseType::Mysql { "() VALUES ()" } else { "DEFAULT VALUES" };
+        return pool.execute(&format!("INSERT INTO {target} {defaults}"), &[]).await;
+    }
     let names = columns
         .iter()
         .map(|column| quote_ident(column, database_type))
@@ -830,7 +833,7 @@ pub async fn insert_row(
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
     let insert_sql = format!("INSERT INTO {target} ({names}) VALUES ({placeholders})");
-    let values: Vec<_> = request.values.values().map(Option::as_deref).collect();
+    let values: Vec<_> = columns.iter().map(|name| request.values[*name].as_deref()).collect();
     pool.execute(&insert_sql, &values).await
 }
 
@@ -854,6 +857,7 @@ pub async fn update_row(
         &request.table,
     )
     .await?;
+    if !metadata.capabilities.update { return Err(AppError::validation("Object does not support update")); }
     let target = qualified_table(
         database_type,
         &request.database,
@@ -900,6 +904,7 @@ pub async fn delete_rows(
         &request.table,
     )
     .await?;
+    if !metadata.capabilities.delete { return Err(AppError::validation("Object does not support delete")); }
     let target = qualified_table(
         database_type,
         &request.database,
@@ -1449,19 +1454,20 @@ mod tests {
             "conn".into(),
             "first".into(),
             token.clone(),
-        );
+        ).unwrap();
         sessions.register_query(
             "query-two".into(),
             "conn".into(),
             "second".into(),
             sibling.clone(),
-        );
+        ).unwrap();
         sessions.register_query(
             "query-three".into(),
             "other-conn".into(),
             "first".into(),
             other.clone(),
-        );
+        ).unwrap();
+        assert!(sessions.register_query("query-one".into(), "other".into(), "db".into(), CancellationToken::new()).is_err());
         sessions.cancel_scoped_queries("conn", Some("first"));
         assert!(token.is_cancelled());
         assert!(!sibling.is_cancelled());

@@ -97,9 +97,10 @@ export function DeploymentWorkspace({ servers, selectedId }: ServerOptions) {
   );
 }
 
-interface MonitorTarget { id: string; url: string }
+interface MonitorTarget { id: string; url: string; allowPrivate?: boolean }
 
 export function MonitorWorkspace() {
+  const [allowPrivate, setAllowPrivate] = useState(false);
   const [targets, setTargets] = useState(() => readSavedList<MonitorTarget>("ybox.ops.monitors"));
   const [url, setUrl] = useState("");
   const [pollingId, setPollingId] = useState<string | null>(null);
@@ -122,7 +123,8 @@ export function MonitorWorkspace() {
       }
       if (targets.some((target) => target.url === value.href)) {
         toast.info("该地址已保存");
-      } else if (save([...targets, { id: crypto.randomUUID(), url: value.href }])) {
+      } else if (save([...targets, { id: crypto.randomUUID(), url: value.href, allowPrivate }])) {
+        setAllowPrivate(false);
         setUrl("");
       }
     } catch (error) {
@@ -136,6 +138,7 @@ export function MonitorWorkspace() {
         <Field label="监控地址" className="flex-1"><Input required type="url" placeholder="https://example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></Field>
         <Button variant="default" type="submit"><Plus className="size-3.5" />添加地址</Button>
       </form>
+      <label className="mb-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={allowPrivate} onChange={e => setAllowPrivate(e.target.checked)} />允许新地址访问本机和内网</label>
       {!targets.length && <EmptyMessage>添加地址后可检查 HTTP 状态和响应耗时</EmptyMessage>}
       {targets.length > 0 && (
         <>
@@ -166,8 +169,8 @@ function MonitorRow({ target, polling, onToggle, onRemove }: {
   onRemove: () => void;
 }) {
   const check = useQuery({
-    queryKey: ["operations", "website", target.url],
-    queryFn: () => ops.website(target.url),
+    queryKey: ["operations", "website", target.url, target.allowPrivate],
+    queryFn: () => ops.website(target.url, target.allowPrivate),
     enabled: polling,
     refetchInterval: polling ? 60_000 : false,
     refetchOnWindowFocus: false,

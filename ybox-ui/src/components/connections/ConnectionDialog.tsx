@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -77,27 +77,52 @@ function requiredFieldsValid(form: ConnectionInput): boolean {
   return Boolean(form.host?.trim() && form.username?.trim() && form.port && form.port > 0);
 }
 
-export function ConnectionDialog({
-  open,
-  onOpenChange,
-  connection,
-  defaultGroupName,
-  initialType,
-  onConnected,
-}: {
+interface ConnectionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   connection?: SavedConnection | null;
   defaultGroupName?: string;
   initialType?: DatabaseType;
   onConnected?: () => void;
-}) {
+}
+
+export function ConnectionDialog({ open, ...props }: ConnectionDialogProps) {
+  if (!open) return null;
+  return <ConnectionWizard key={props.connection?.id ?? props.initialType ?? "new"} {...props} />;
+}
+
+function ConnectionWizard({
+  onOpenChange,
+  connection,
+  defaultGroupName,
+  initialType,
+  onConnected,
+}: Omit<ConnectionDialogProps, "open">) {
   const queryClient = useQueryClient();
   const setConnection = useWorkspace((state) => state.setConnection);
   const defaultReadonly = useWorkspace((state) => state.defaultReadonly);
-  const [step, setStep] = useState<"type" | "details">("type");
-  const [selectedType, setSelectedType] = useState<DatabaseType>("mysql");
-  const [form, setForm] = useState<ConnectionInput>(emptyForm("mysql"));
+  const [step, setStep] = useState<"type" | "details">(connection || initialType ? "details" : "type");
+  const [selectedType, setSelectedType] = useState<DatabaseType>(connection?.database_type ?? initialType ?? "mysql");
+  const [form, setForm] = useState<ConnectionInput>(() => {
+    if (!connection) {
+      return { ...emptyForm(selectedType), group_name: defaultGroupName ?? "", readonly: defaultReadonly };
+    }
+    const meta = databaseMeta[connection.database_type];
+    return {
+      id: connection.id,
+      name: connection.name,
+      group_name: connection.group_name ?? "",
+      database_type: connection.database_type,
+      host: connection.host ?? (connection.database_type === "sqlite" ? "" : "127.0.0.1"),
+      port: connection.port ?? meta.port,
+      database: connection.database,
+      username: connection.username ?? meta.user,
+      password: "",
+      ssl_mode: connection.ssl_mode ?? "prefer",
+      connect_timeout_secs: connection.connect_timeout_secs ?? 10,
+      readonly: connection.readonly,
+    };
+  });
   const [ssh, setSsh] = useState<SshForm>(emptySsh);
   const [tab, setTab] = useState<"general" | "ssh">("general");
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -108,47 +133,6 @@ export function ConnectionDialog({
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    setError("");
-    setTestResult(null);
-    setSsh(emptySsh);
-    setUri("");
-    setUriError("");
-    setUriOpen(false);
-    setShowAdvanced(false);
-    if (connection) {
-      const meta = databaseMeta[connection.database_type];
-      setSelectedType(connection.database_type);
-      setForm({
-        id: connection.id,
-        name: connection.name,
-        group_name: connection.group_name ?? "",
-        database_type: connection.database_type,
-        host: connection.host ?? (connection.database_type === "sqlite" ? "" : "127.0.0.1"),
-        port: connection.port ?? meta.port,
-        database: connection.database,
-        username: connection.username ?? meta.user,
-        password: "",
-        ssl_mode: connection.ssl_mode ?? "prefer",
-        connect_timeout_secs: connection.connect_timeout_secs ?? 10,
-        readonly: connection.readonly,
-      });
-      setStep("details");
-      setTab("general");
-    } else {
-      const databaseType = initialType ?? "mysql";
-      setForm({
-        ...emptyForm(databaseType),
-        group_name: defaultGroupName ?? "",
-        readonly: defaultReadonly,
-      });
-      setSelectedType(databaseType);
-      setStep(initialType ? "details" : "type");
-      setTab("general");
-    }
-  }, [open, connection, defaultGroupName, defaultReadonly, initialType]);
 
   const update = <Key extends keyof ConnectionInput>(key: Key, value: ConnectionInput[Key]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -253,7 +237,8 @@ export function ConnectionDialog({
 
   return (
     <Modal
-      open={open}
+      open
+      blurBackdrop={false}
       onOpenChange={onOpenChange}
       title={step === "type" ? "新建连接" : `${connection ? "编辑" : "新建"} ${typeLabel} 连接`}
       description={

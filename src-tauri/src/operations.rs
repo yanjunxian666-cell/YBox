@@ -167,8 +167,8 @@ fn launch_terminal(_program: &str, _args: &[String]) -> Result<(), String> {
 }
 
 fn sftp_path(path: &str) -> Result<String, String> {
-    if path.chars().any(char::is_control) {
-        return Err("路径不可包含控制字符".into());
+    if path.chars().any(char::is_control) || path.contains(['*', '?', '[', ']']) {
+        return Err("路径不可包含控制字符或通配符".into());
     }
     Ok(format!(
         "\"{}\"",
@@ -239,6 +239,36 @@ async fn read_output(reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>>
         .read_to_end(&mut bytes)
         .await?;
     Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn agent_diagnostic(command: String) -> Result<String, String> {
+    if !cfg!(windows) {
+        return Err("系统诊断目前仅支持 Windows".into());
+    }
+    // Only fixed scripts reach PowerShell. No model-supplied arguments or interpolation.
+    let script = match command.as_str() {
+        "time" => "Get-Date -Format o",
+        "os" => "[Environment]::OSVersion.VersionString",
+        "memory" => "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory | ConvertTo-Json -Compress",
+        "disk" => "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace | ConvertTo-Json -Compress",
+        _ => return Err("不支持的诊断命令".into()),
+    };
+    let root = std::env::var("SystemRoot").map_err(|_| "无法定位系统目录")?;
+    let program = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+    let (output, errors) = capture(&program, &args, Duration::from_secs(12), None).await?;
+    if output.trim().is_empty() {
+        // PowerShell can write warnings to stderr on a successful run, so only an empty
+        // result means the diagnostic actually failed.
+        let detail: String = errors.trim().chars().take(400).collect();
+        return Err(if detail.is_empty() {
+            "系统诊断失败".into()
+        } else {
+            format!("系统诊断失败：{detail}")
+        });
+    }
+    Ok(output.trim().to_owned())
 }
 
 async fn capture(
@@ -358,6 +388,7 @@ pub struct CertificateResult {
 async fn request_metadata(
     url: &str,
     inspect_certificate: bool,
+    allow_private: bool,
 ) -> Result<(WebsiteResult, String), String> {
     let target = Url::parse(url).map_err(|_| "请输入完整的 HTTP 或 HTTPS 地址".to_owned())?;
     if target.host_str().is_none()
@@ -372,6 +403,8 @@ async fn request_metadata(
             "请输入不含用户名和密码的 HTTP 或 HTTPS 地址".into()
         });
     }
+    let destination = crate::http_tools::checked_destination(&target, allow_private).await?;
+    let connect = format!("::{}", destination);
     let mut format = "%{http_code}\n%{time_total}\n";
     if inspect_certificate {
         format = "%{http_code}\n%{time_total}\n%{certs}";
@@ -382,6 +415,7 @@ async fn request_metadata(
         "--show-error",
         "--head",
         "--globoff",
+        "--noproxy", "*", "--connect-to", &connect,
         "--proto",
         "=http,https",
         "--max-time",
@@ -416,15 +450,15 @@ async fn request_metadata(
 }
 
 #[tauri::command]
-pub async fn check_website(url: String) -> Result<WebsiteResult, String> {
-    request_metadata(&url, false)
+pub async fn check_website(url: String, allow_private: Option<bool>) -> Result<WebsiteResult, String> {
+    request_metadata(&url, false, allow_private.unwrap_or(false))
         .await
         .map(|(website, _)| website)
 }
 
 #[tauri::command]
 pub async fn inspect_certificate(url: String) -> Result<CertificateResult, String> {
-    let (website, certificate) = request_metadata(&url, true).await?;
+    let (website, certificate) = request_metadata(&url, true, false).await?;
     let field = |key: &str| {
         certificate
             .lines()
@@ -604,6 +638,14 @@ pub async fn start_ssh_tunnel(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn agent_diagnostics_accept_only_fixed_commands() {
+        assert!(agent_diagnostic("time; echo extra".into()).await.is_err());
+        let time = agent_diagnostic("time".into()).await.unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&time).is_ok());
+    }
+
     #[test]
     fn rejects_option_like_hosts_and_multiline_sftp_paths() {
         for host in [
@@ -618,6 +660,7 @@ mod tests {
             assert!(validate_host(host).is_ok());
         }
         assert!(validate_remote_directory("deploy").is_err());
+        assert!(sftp_path("/site/*.txt").is_err());
         assert!(sftp_path("/site/file\nget /other").is_err());
         assert_eq!(sftp_path("/site/my file").unwrap(), "\"/site/my file\"");
     }

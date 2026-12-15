@@ -30,11 +30,11 @@ pub async fn get_table_metadata(
 ) -> AppResult<TableMetadata> {
     validate_table(table)?;
     let column_rows = sqlx::query("SELECT cid,name,type,\"notnull\" AS not_null,dflt_value,pk FROM pragma_table_info(?) ORDER BY cid").bind(table).fetch_all(pool).await?;
-    let table_sql = sqlx::query_scalar::<_, String>("SELECT sql FROM sqlite_master WHERE name=?")
-        .bind(table)
-        .fetch_optional(pool)
-        .await?
-        .unwrap_or_default();
+    let (kind, table_sql) = sqlx::query_as::<_, (String, String)>(
+        "SELECT type, sql FROM sqlite_master WHERE type IN ('table','view') AND name=? COLLATE NOCASE")
+        .bind(table).fetch_optional(pool).await?
+        .ok_or_else(|| AppError::validation("Table or view not found"))?;
+    let writable = kind == "table";
     let mut columns = Vec::new();
     for row in column_rows {
         let data_type: String = row.try_get("type").unwrap_or_default();
@@ -109,35 +109,22 @@ pub async fn get_table_metadata(
             });
         }
     }
-    let ddl: Option<String> = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name=?",
-    )
-    .bind(table)
-    .fetch_optional(pool)
-    .await?;
     Ok(TableMetadata {
         name: table.into(),
         schema: Some("main".into()),
         database: database.into(),
-        kind: if ddl
-            .as_deref()
-            .is_some_and(|value| value.trim_start().to_uppercase().starts_with("CREATE VIEW"))
-        {
-            "VIEW".to_string()
-        } else {
-            "TABLE".to_string()
-        },
+        kind: kind.to_ascii_uppercase(),
         comment: None,
         columns,
         indexes,
         foreign_keys,
-        ddl,
+        ddl: Some(table_sql),
         capabilities: TableCapabilities {
-            insert: true,
-            update: true,
-            delete: true,
-            create: true,
-            alter: true,
+            insert: writable,
+            update: writable,
+            delete: writable,
+            create: writable,
+            alter: writable,
             truncate: false,
         },
     })
@@ -172,7 +159,7 @@ pub async fn get_object_counts(
 }
 
 pub fn create_table_sql(
-    database: &str,
+    _database: &str,
     table: &str,
     columns: &[ColumnDefinition],
     readonly: bool,
@@ -207,7 +194,7 @@ pub fn create_table_sql(
 }
 
 pub fn add_column_sql(
-    database: &str,
+    _database: &str,
     table: &str,
     column: &ColumnDefinition,
     readonly: bool,
@@ -267,7 +254,6 @@ mod tests {
     use super::*;
     use crate::db::{
         create_table, delete_rows, get_table_data, insert_row, query, update_row, DatabasePool,
-        TableCapabilities,
     };
     use crate::models::ColumnDefinition;
     use std::collections::BTreeMap;
@@ -423,10 +409,7 @@ mod tests {
         assert_eq!(orders.foreign_keys[0].referenced_table, "users");
         assert_eq!(orders.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));
         assert!(get_table_metadata(&pool, "main", "missing")
-            .await
-            .unwrap()
-            .columns
-            .is_empty());
+            .await.is_err());
 
         let database_pool = DatabasePool::Any(pool.clone());
         for name in ["Ada", "Grace", "Linus"] {
@@ -584,15 +567,19 @@ mod tests {
         .unwrap();
         let logs = get_table_metadata(&pool, "main", "logs").await.unwrap();
         assert!(logs.ddl.unwrap().contains("CREATE TABLE"));
-        assert_eq!(logs.capabilities.insert, true);
-        let _ = TableCapabilities {
-            insert: true,
-            update: true,
-            delete: true,
-            create: true,
-            alter: true,
-            truncate: false,
-        };
+        assert!(logs.capabilities.insert);
+
+    }
+
+    #[tokio::test]
+    async fn rejects_export_past_row_limit() {
+        let pool = pool().await;
+        sqlx::query("CREATE TABLE numbers (n INTEGER PRIMARY KEY)").execute(&pool).await.unwrap();
+        sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 100001) INSERT INTO numbers SELECT n FROM seq").execute(&pool).await.unwrap();
+        let result = crate::db::export_table(&DatabasePool::Any(pool), DatabaseType::Sqlite, &ExportRequest {
+            data: request("conn", "numbers", 1), format: "csv".into()
+        }).await;
+        assert!(result.unwrap_err().to_string().contains("100,000"));
     }
 
     #[tokio::test]
@@ -617,6 +604,8 @@ mod tests {
         let tables = crate::db::list_tables(&database_pool, DatabaseType::Sqlite, "main", None)
             .await
             .unwrap();
+        let view = get_table_metadata(&pool, "main", "active_users").await.unwrap();
+        assert!(!view.capabilities.insert && !view.capabilities.update && !view.capabilities.delete);
         let counts = get_object_counts(&pool, &tables).await.unwrap();
         assert_eq!(counts.tables, 1);
         assert_eq!(counts.views, 1);

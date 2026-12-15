@@ -29,6 +29,7 @@ pub fn run() {
             app.manage(tokio::sync::Mutex::new(SessionManager::default()));
             app.manage(desktop::DesktopState::default());
             app.manage(operations::TunnelManager::default());
+            app.manage(assistant::ChatRequests::default());
             if let Err(error) = desktop::restore_tray(app.handle()) {
                 eprintln!("Could not restore the YBox tray icon: {error}");
             }
@@ -85,6 +86,8 @@ pub fn run() {
             assistant::save_ai_config,
             assistant::test_ai_connection,
             assistant::send_ai_chat,
+            assistant::cancel_ai_chat,
+            operations::agent_diagnostic,
             operations::open_remote_session,
             operations::upload_site_file,
             operations::list_docker_containers,

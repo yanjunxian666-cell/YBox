@@ -357,6 +357,7 @@ pub fn postgres_create_index(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // Common dialect entry point mirrors the index request.
 pub fn create_index(
     database_type: DatabaseType,
     schema: Option<&str>,

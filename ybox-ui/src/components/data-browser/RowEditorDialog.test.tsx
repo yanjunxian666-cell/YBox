@@ -32,6 +32,18 @@ function renderRowEditor(id: number | string | null = 1) {
 }
 
 describe("RowEditorDialog", () => {
+  it("omits the generated primary key when inserting", async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(async () => {});
+    render(<RowEditorDialog open target={{ mode: "insert" }} onClose={vi.fn()} onSubmit={submit} columns={[
+      { name: "id", data_type: "INT", primary_key: true, auto_increment: true, nullable: false },
+      { name: "name", data_type: "VARCHAR", primary_key: false, auto_increment: false, nullable: false },
+    ]} />);
+    await user.type(screen.getAllByRole("textbox").find(el => !el.hasAttribute("disabled"))!, "alice");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(submit).toHaveBeenCalledWith({ name: "alice" }, "insert");
+  });
+
   it("skips an update if all values are unchanged", async () => {
     const user = userEvent.setup();
     const { onClose, onSubmit } = renderRowEditor();

@@ -24,6 +24,9 @@ pub async fn export_table(
                 .collect();
         }
         let row_count = result.rows.len() as u64;
+        if collected.len() + result.rows.len() > 100_000 {
+            return Err(crate::error::AppError::validation("Export exceeds 100,000 rows. Add a filter to reduce the result."));
+        }
         collected.extend(result.rows.into_iter().map(|row| row.values));
         if result
             .total
@@ -33,11 +36,7 @@ pub async fn export_table(
             break;
         }
         page += 1;
-        if page > 101 {
-            return Err(crate::error::AppError::validation(
-                "Export exceeds 100,000 rows. Add a filter to reduce the result.",
-            ));
-        }
+
     }
     let safe_name: String = request
         .data
@@ -82,13 +81,16 @@ fn to_csv(columns: &[String], rows: &[serde_json::Map<String, serde_json::Value>
             serde_json::Value::String(value) => value.clone(),
             _ => value.to_string(),
         };
+        let text = if value.is_string() && (text.trim_start().starts_with(['=', '+', '-', '@']) || text.starts_with(['\t', '\r', '\n'])) {
+            format!("'{text}")
+        } else { text };
         if text.contains([',', '"', '\n', '\r']) {
             format!("\"{}\"", text.replace('"', "\"\""))
         } else {
             text
         }
     };
-    let mut output = columns.join(",");
+    let mut output = columns.iter().map(|name| escape(&serde_json::Value::String(name.clone()))).collect::<Vec<_>>().join(",");
     for row in rows {
         output.push('\n');
         output.push_str(
@@ -100,4 +102,14 @@ fn to_csv(columns: &[String], rows: &[serde_json::Map<String, serde_json::Value>
         );
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn csv_protects_headers_and_strings_but_not_numbers() {
+        let row = serde_json::json!({"@name": " =1", "a,b": -2});
+        assert_eq!(to_csv(&["@name".into(), "a,b".into()], &[row.as_object().unwrap().clone()]), "'@name,\"a,b\"\n' =1,-2");
+    }
 }

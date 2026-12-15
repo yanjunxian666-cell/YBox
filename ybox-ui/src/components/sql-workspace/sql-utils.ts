@@ -172,7 +172,9 @@ export function isUnsafeSql(sql: string, dialect?: string): boolean {
     const normalized = statement
       .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:# [^\n]*(?:\n|$))|(?:#\n)|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
       .trim();
-    return UNSAFE_STATEMENT.test(normalized);
+    return UNSAFE_STATEMENT.test(normalized)
+      || (/^(?:WITH|EXPLAIN)\b/i.test(normalized) && /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b/i.test(normalized))
+      || (/^SELECT\b/i.test(normalized) && /\bINTO\b/i.test(normalized));
   });
 }
 

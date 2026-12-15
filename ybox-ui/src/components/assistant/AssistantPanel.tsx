@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { recentContext } from "./context";
+import { useQueryClient } from "@tanstack/react-query";
+import { runAgent, targetLabel, type AgentRun, type Target } from "./agent";
 import { Copy, LoaderCircle, Send, Sparkles, SquarePen, X } from "lucide-react";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -14,26 +17,13 @@ interface Conversation {
   pending: boolean;
   error?: string;
   setScope: (scope: string) => void;
-  send: (config: AssistantConfig, text?: string) => Promise<void>;
+  send: (config: AssistantConfig, text?: string, run?: AgentRun) => Promise<boolean>;
+  editFailed: () => void;
   reset: () => void;
 }
 
 function conversationScope(config: AssistantConfig) {
   return JSON.stringify([config.provider, config.baseUrl, config.model]);
-}
-
-function recentContext(messages: ChatMessage[]) {
-  const encoder = new TextEncoder();
-  let byteCount = 0;
-  let start = messages.length;
-  while (start > 0 && messages.length - start < 31) {
-    const next = byteCount + encoder.encode(messages[start - 1].content).length;
-    if (next > 120_000) break;
-    byteCount = next;
-    start--;
-  }
-  if (messages[start]?.role === "assistant") start++;
-  return messages.slice(start);
 }
 
 const useConversation = create<Conversation>((set, get) => ({
@@ -43,31 +33,50 @@ const useConversation = create<Conversation>((set, get) => ({
   setScope(scope) {
     if (scope !== get().scope) set({ scope, messages: [], pending: false, error: undefined });
   },
-  async send(config, text) {
+  async send(config, text, run) {
     const { scope, pending, messages, error } = get();
-    if (scope !== conversationScope(config) || pending || (!text && !error)) return;
+    if (scope !== conversationScope(config) || pending || (!text && !error)) return false;
     const context: ChatMessage[] = text
       ? [...(error ? messages.slice(0, -1) : messages), { role: "user", content: text }]
       : messages;
     set({ messages: context, pending: true, error: undefined });
     try {
-      const reply = await assistantApi.send(config, recentContext(context));
+      const reply = run && text ? await runAgent(config, text, run) : await assistantApi.send(config, recentContext(context));
       if (get().messages === context) {
-        set({ messages: [...context, { role: "assistant", content: reply }], pending: false });
+        set({
+          messages: [...context, { role: "assistant", content: reply, trace: run?.trace.length ? [...run.trace] : undefined }],
+          pending: false,
+        });
       }
+      return true;
     } catch (error) {
-      if (get().messages === context) set({ pending: false, error: assistantError(error) });
+      if (get().messages === context) set({ pending: false, error: run?.signal.aborted ? "任务已停止，已执行的操作不会回滚" : assistantError(error) });
+      return false;
     }
+  },
+  editFailed() {
+    if (get().error) set({ messages: get().messages.slice(0, -1), error: undefined });
   },
   reset() {
     if (!get().pending) set({ messages: [], error: undefined });
   },
 }));
 
-export function AssistantPanel({ onConfigure, onClose }: { onConfigure: () => void; onClose?: () => void }) {
+export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: () => void; onClose?: () => void; target?: Target }) {
+  const client = useQueryClient();
+  const [enabled, setEnabled] = useState(false);
+  const [trace, setTrace] = useState<string[]>([]);
+  const [runId, setRunId] = useState(0);
+  const controller = useRef<AbortController | null>(null);
+  const targetKey = JSON.stringify(target);
+  useEffect(() => {
+    setEnabled(false);
+    return () => controller.current?.abort();
+  }, [targetKey]);
   const config = useAssistantConfig();
   const conversation = useConversation();
   const [draft, setDraft] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
   const scrollTarget = useRef<HTMLDivElement>(null);
   const configured = config.data?.hasApiKey ? config.data : undefined;
   const scope = configured ? conversationScope(configured) : "";
@@ -79,16 +88,49 @@ export function AssistantPanel({ onConfigure, onClose }: { onConfigure: () => vo
   useEffect(() => {
     if (!loading) setScope(scope);
     setDraft("");
+    setTrace([]);
+    setEnabled(false);
+    return () => controller.current?.abort();
   }, [scope, loading, setScope]);
 
   useEffect(() => {
     scrollTarget.current?.scrollIntoView({ block: "end" });
-  }, [messages, pending, error]);
+  }, [messages, pending, error, trace]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!configured || !draft.trim() || pending) return;
-    void conversation.send(configured, draft.trim());
+    if (enabled) {
+      const control = new AbortController();
+      controller.current = control;
+      setEnabled(false);
+      setRunId((id) => id + 1);
+      const lines = [targetLabel(target)];
+      setTrace(lines);
+      void conversation.send(configured, draft.trim(), {
+        target,
+        signal: control.signal,
+        trace: lines,
+        log: line => {
+          if (control.signal.aborted) return;
+          lines.push(line);
+          setTrace([...lines]);
+        },
+        refresh: () => {
+          for (const key of ["tables", "tableMetadata", "table-data", "sqlHistory", "sql-history"]) {
+            void client.invalidateQueries({ queryKey: [key] });
+          }
+        },
+      }).then((done) => {
+        // The finished run is rendered inside its reply, so drop the live copy.
+        if (done) setTrace([]);
+      }).finally(() => {
+        if (controller.current === control) controller.current = null;
+      });
+    } else {
+      setTrace([]);
+      void conversation.send(configured, draft.trim());
+    }
     setDraft("");
   }
 
@@ -117,7 +159,7 @@ export function AssistantPanel({ onConfigure, onClose }: { onConfigure: () => vo
             aria-label="新建 AI 对话"
             title="新建 AI 对话"
             disabled={!messages.length || pending}
-            onClick={() => { conversation.reset(); setDraft(""); }}
+            onClick={() => { conversation.reset(); setDraft(""); setTrace([]); setEnabled(false); }}
           >
             <SquarePen className="size-3.5" />
           </Button>
@@ -158,18 +200,40 @@ export function AssistantPanel({ onConfigure, onClose }: { onConfigure: () => vo
                 <div className={cn("max-w-[92%] min-w-0 rounded-xl px-3 py-2.5 text-[13px]", message.role === "user" ? "bg-muted" : "border border-border bg-panel-subtle")}>
                   <p className="mb-1 text-[11px] font-medium text-muted-foreground">{message.role === "user" ? "我" : "AI"}</p>
                   <div className="leading-6 break-words whitespace-pre-wrap">{message.content}</div>
+                  {message.trace?.length ? (
+                    <details className="mt-2 border-t border-border pt-2 text-[11px]">
+                      <summary className="cursor-pointer text-muted-foreground">Agent 执行记录 · {message.trace.length} 条</summary>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all">{message.trace.join("\n")}</pre>
+                    </details>
+                  ) : null}
                 </div>
               </div>
             ))}
+            {trace.length > 0 && (
+              <details key={runId} open className="rounded-lg border border-border p-2 text-xs">
+                <summary className="cursor-pointer">Agent 执行记录</summary>
+                <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all">{trace.join("\n")}</pre>
+              </details>
+            )}
             {pending && (
               <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                <LoaderCircle className="size-3.5 animate-spin" /> 等待模型回复…
+                <LoaderCircle className="size-3.5 animate-spin" /> {trace.length ? "Agent 处理中…" : "等待模型回复…"}
               </p>
             )}
             {error && (
               <div className="space-y-2">
                 <p role="alert" className="text-xs leading-5 break-words text-danger">{error}</p>
-                {configured && <Button variant="secondary" size="sm" onClick={() => void conversation.send(configured)}>重试</Button>}
+                {configured && !trace.length && <Button variant="secondary" size="sm" onClick={() => void conversation.send(configured)}>重试</Button>}
+                <Button variant="ghost" size="sm" onClick={() => {
+                  const content = messages[messages.length - 1]?.content;
+                  if (content === undefined) return;
+                  setDraft(content);
+                  conversation.editFailed();
+                  requestAnimationFrame(() => {
+                    input.current?.focus();
+                    input.current?.setSelectionRange(content.length, content.length);
+                  });
+                }}>修改问题</Button>
               </div>
             )}
             <div ref={scrollTarget} />
@@ -179,7 +243,21 @@ export function AssistantPanel({ onConfigure, onClose }: { onConfigure: () => vo
 
       {configured && (
         <form onSubmit={submit} className="shrink-0 border-t border-border bg-panel p-3">
+          <div className="mb-2 text-xs">
+            {pending && trace.length ? (
+              <Button type="button" size="sm" variant="secondary" onClick={() => controller.current?.abort()}>停止后续操作</Button>
+            ) : (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={enabled} disabled={pending} onChange={e => setEnabled(e.target.checked)} />
+                本次启用 Agent
+              </label>
+            )}
+            {enabled && <p className="mt-1 break-all leading-5 text-muted-foreground">
+              {targetLabel(target)} · 本次自动执行 SQL（可修改或删除数据），并向 {configured.model} 发送表结构、SQL、查询结果（每次最多 20 行）和本机诊断结果，不再询问。
+            </p>}
+          </div>
           <Textarea
+            ref={input}
             value={draft}
             rows={3}
             maxLength={6_000}

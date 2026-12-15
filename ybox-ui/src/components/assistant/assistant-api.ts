@@ -24,6 +24,8 @@ export interface SavedAssistantConfig extends AssistantConfig {
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Agent execution log kept beside the message; never sent to the AI service. */
+  trace?: string[];
 }
 
 export const assistantConfigKey = ["assistant-config"] as const;
@@ -46,7 +48,14 @@ export const assistantApi = {
     invoke<SavedAssistantConfig>("save_ai_config", { config, apiKey, clearKey }),
   testConnection: (config: AssistantConfig, apiKey?: string) =>
     invoke<void>("test_ai_connection", { config, apiKey }),
-  send: (config: AssistantConfig, messages: ChatMessage[]) => invoke<string>("send_ai_chat", { config, messages }),
+  send: (config: AssistantConfig, messages: ChatMessage[], agent = false, requestId?: string) =>
+    invoke<string>("send_ai_chat", {
+      config,
+      messages: messages.map(({ role, content }) => ({ role, content })),
+      agent,
+      requestId,
+    }),
+  cancel: (requestId: string) => invoke<void>("cancel_ai_chat", { requestId }),
 };
 
 export function assistantError(error: unknown) {

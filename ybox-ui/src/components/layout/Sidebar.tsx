@@ -98,7 +98,7 @@ export function Sidebar({
     <aside
       id="workspace-sidebar"
       hidden={!sidebarOpen}
-      style={{ width }}
+      style={{ width: `var(--preview-width, ${width}px)` }}
       className={cn("h-full shrink-0 flex-col bg-panel", sidebarOpen ? "flex" : "hidden")}
     >
       <div className="flex min-h-12 shrink-0 items-center justify-between gap-1 px-2.5 py-1.5">

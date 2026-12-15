@@ -82,7 +82,7 @@ export function RowEditorDialog({
       name,
       nullFields.has(name) ? null : (values[name] ?? ""),
     ] as const).filter(([name, value]) => target.mode === "insert"
-      ? value !== ""
+      ? value !== "" && !(value === null && columns.some(c => c.name === name && isGeneratedOnInsert(c, keyColumns)))
       : value !== serializeCellValue(target.row?.values[name]));
     const submittedValues = Object.fromEntries(changes);
     if (target.mode === "update" && changes.length === 0) {

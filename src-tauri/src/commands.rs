@@ -11,6 +11,20 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
     if input.name.trim().is_empty() {
         return Err(AppError::validation("Connection name is required"));
     }
+    if matches!(input.connect_timeout_secs, Some(0 | 121..)) {
+        return Err(AppError::validation("Connection timeout must be 1-120 seconds"));
+    }
+    if input.database_type != DatabaseType::Sqlite {
+        let host = input.host.as_deref().unwrap_or_default();
+        if input.port == Some(0) || host.chars().any(|c| c.is_control() || c.is_whitespace())
+            || host.contains(['/', '\\', '?', '#', '@', '%'])
+            || (host.contains([':', '[', ']']) && host.parse::<std::net::Ipv6Addr>().is_err()) {
+            return Err(AppError::validation("Invalid database host or port"));
+        }
+        if !matches!(input.ssl_mode.as_deref(), None | Some("prefer" | "preferred" | "disable" | "disabled" | "require" | "required" | "verify-ca" | "verify-full" | "verify_ca" | "verify_identity")) {
+            return Err(AppError::validation("Unsupported SSL mode"));
+        }
+    }
     match input.database_type {
         DatabaseType::Sqlite => {
             if input.database.trim().is_empty() {
@@ -55,7 +69,7 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
 
 fn stored_from_input(input: ConnectionInput, id: String) -> StoredConnection {
     let now = chrono::Utc::now().to_rfc3339();
-    let port = input.port.or_else(|| match input.database_type {
+    let port = input.port.or(match input.database_type {
         DatabaseType::Mysql => Some(3306),
         DatabaseType::Postgres => Some(5432),
         DatabaseType::Sqlite => None,
@@ -120,6 +134,7 @@ pub async fn list_connections(storage: State<'_, Storage>) -> AppResult<Vec<Save
 pub async fn save_connection(
     storage: State<'_, Storage>,
     input: ConnectionInput,
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
 ) -> AppResult<SavedConnection> {
     validate_connection_input(&input)?;
     let id = input
@@ -127,16 +142,12 @@ pub async fn save_connection(
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let now = chrono::Utc::now().to_rfc3339();
-    storage.save_connection(&input, &id, &now)?;
-    if input.clear_password == Some(true) {
-        security::delete_password(&id)?;
-    }
-    if let Some(password) = input
-        .password
-        .as_deref()
-        .filter(|password| !password.is_empty())
-    {
-        security::save_password(&id, password)?;
+    let _operation = lock_connection(&sessions, &id).await;
+    let password = input.password.as_deref().filter(|p| !p.is_empty());
+    if password.is_some() || input.clear_password == Some(true) {
+        security::with_password_change(&id, password, || storage.save_connection(&input, &id, &now))?;
+    } else {
+        storage.save_connection(&input, &id, &now)?;
     }
     let stored = storage
         .get_connection(&id)?
@@ -152,15 +163,14 @@ pub async fn delete_connection(
     connection_id: String,
 ) -> AppResult<()> {
     let _operation = lock_connection(&sessions, &connection_id).await;
-    if !storage.get_connection(&connection_id)?.is_some() {
+    if storage.get_connection(&connection_id)?.is_none() {
         return Err(AppError::validation("Connection was not found"));
     }
-    security::delete_password(&connection_id)?;
+    security::with_password_change(&connection_id, None, || storage.delete_connection(&connection_id))?;
     let old_session = sessions.lock().await.remove(&connection_id);
     if let Some(session) = old_session {
         session.close().await;
     }
-    storage.delete_connection(&connection_id)?;
     Ok(())
 }
 
@@ -173,10 +183,8 @@ pub async fn test_connection(
     let started = Instant::now();
     let mut password = input.password.clone();
     if let Some(id) = input.id.as_deref() {
-        if let Some(existing) = storage.get_connection(id)? {
-            if password.as_deref().is_none_or(|value| value.is_empty()) {
-                password = security::get_password(id)?;
-            }
+        if storage.get_connection(id)?.is_some() && password.as_deref().is_none_or(str::is_empty) {
+            password = security::get_password(id)?;
         }
     }
     let stored = stored_from_input(input, "test".into());
@@ -557,6 +565,7 @@ pub async fn execute_sql(
     storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
     request: SqlRequest,
+    agent_session: Option<chrono::DateTime<chrono::Utc>>,
 ) -> AppResult<SqlResult> {
     let query_id = request
         .query_id
@@ -565,15 +574,26 @@ pub async fn execute_sql(
     let cancellation = tokio_util::sync::CancellationToken::new();
     let access = {
         let mut manager = sessions.lock().await;
-        let access = manager
-            .get(&request.connection_id)?
-            .database(Some(&request.database))?;
+        let session = manager.get(&request.connection_id)?;
+        let access = session.database(Some(&request.database))?;
+        if let Some(expected) = agent_session {
+            if expected != session.connected_at {
+                return Err(AppError::validation("Agent 任务期间数据库会话已变化"));
+            }
+            let parsed = db::parse_statements(&request.sql, access.database_type)?;
+            if parsed.len() != 1 {
+                return Err(AppError::validation("Agent 每次只允许执行一条 SQL"));
+            }
+            if matches!(parsed[0].kind, db::StatementKind::Dangerous | db::StatementKind::Unknown) {
+                return Err(AppError::validation("Agent 不自动执行高风险或无法识别的语句"));
+            }
+        }
         manager.register_query(
             query_id.clone(),
             request.connection_id.clone(),
             access.database.clone(),
             cancellation.clone(),
-        );
+        )?;
         access
     };
     let result = db::execute_sql_cancellable(
@@ -863,6 +883,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fallback[0].name, "main");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated local PostgreSQL database"]
+    async fn postgres_readonly_and_generated_key() -> anyhow::Result<()> {
+        sqlx::any::install_default_drivers();
+        let mut stored = stored_connection(DatabaseType::Postgres, "postgres".into());
+        stored.host = Some("127.0.0.1".into());
+        stored.username = Some("postgres".into());
+        stored.port = Some(std::env::var("YBOX_PG_TEST_PORT")?.parse()?);
+        stored.ssl_mode = Some("disable".into());
+        let secret = std::env::var("YBOX_PG_TEST_PASSWORD")?;
+        let pool = db::build_pool(&stored, Some(&secret), false).await?;
+        let table = format!("ybox_test_{}", uuid::Uuid::new_v4().simple());
+        let request = |sql: String| SqlRequest {
+            connection_id: stored.id.clone(), database: stored.database.clone(), schema: Some("public".into()),
+            sql, max_rows: 20, timeout_secs: 5, confirm_unsafe: Some(true), query_id: None,
+        };
+        let execute = |req, readonly| db::execute_sql(&pool, DatabaseType::Postgres, req, readonly);
+        execute(&request(format!("CREATE TABLE {table}(id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT NOT NULL)")), false).await?;
+        db::insert_row(&pool, DatabaseType::Postgres, &RowMutationRequest {
+            connection_id: stored.id.clone(), database: stored.database.clone(), schema: Some("public".into()), table: table.clone(),
+            values: [("id".into(), None), ("name".into(), Some("alice".into()))].into()
+        }, false).await?;
+        for sql in [
+            format!("WITH changed AS (DELETE FROM {table} RETURNING id) SELECT * FROM changed"),
+            format!("EXPLAIN ANALYZE DELETE FROM {table}"),
+            format!("SELECT * INTO {table}_copy FROM {table}"),
+        ] {
+            assert!(execute(&request(sql), true).await.unwrap_err().to_string().contains("read-only"));
+        }
+        let result = execute(&request(format!("SELECT name, current_setting('transaction_read_only') AS ro FROM {table}")), true).await?;
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0]["name"], "alice");
+        assert_eq!(result.rows[0]["ro"], "on");
+        execute(&request(format!("DROP TABLE {table}")), false).await?;
+        pool.close().await;
+        Ok(())
     }
 
     async fn fixture_rows(

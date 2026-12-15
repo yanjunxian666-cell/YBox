@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronLeft, ChevronRight, Copy, Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { SqlResult } from "../../types/domain";
 import { cn, displayCell } from "../../lib/utils";
@@ -10,7 +10,7 @@ interface SqlResultTableProps {
 
 type SortState = { column: string; direction: "asc" | "desc" } | null;
 
-export function SqlResultTable({ result }: SqlResultTableProps) {
+export const SqlResultTable = memo(function SqlResultTable({ result }: SqlResultTableProps) {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortState>(null);
   const [page, setPage] = useState(0);
@@ -189,5 +189,4 @@ export function SqlResultTable({ result }: SqlResultTableProps) {
       </div>
     </div>
   );
-}
-
+});

@@ -35,7 +35,7 @@ import type {
   SortSpec,
   TableDataRequest,
 } from "../../types/domain";
-import { cn, downloadFile, formatDuration, formatNumber } from "../../lib/utils";
+import { cn, quoteIdent, downloadFile, formatDuration, formatNumber } from "../../lib/utils";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Input";
@@ -60,6 +60,7 @@ export interface DataBrowserProps {
   table: string;
   readonly?: boolean;
   connectionName?: string;
+  dialect?: import("../../types/domain").DatabaseType;
   onOpenStructure?: () => void;
   onOpenQuery?: () => void;
 }
@@ -205,7 +206,8 @@ export function DataBrowser(props: DataBrowserProps) {
   const canModifyRows = canEdit && currentPageReady;
   const total = data?.total;
   const filterCount = effectiveFilters.length + (quickSearch ? 1 : 0);
-  const sqlTemplate = `SELECT * FROM \`${table}\` LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  const sqlTarget = [props.dialect === "postgres" ? schema : undefined, table].filter((v): v is string => !!v).map(v => quoteIdent(v, props.dialect)).join(".");
+  const sqlTemplate = `SELECT * FROM ${sqlTarget} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const pageCount = total === undefined ? 1 : Math.max(1, Math.ceil(total / pageSize));
   const visibleColumns = columns.filter((column) => !hiddenColumns.has(column.name));
   const selectableRows = useMemo(() => rows.filter((row) => hasRowIdentity(row, keyColumns)), [rows, keyColumns]);

@@ -53,7 +53,9 @@ export function SearchDialog({
       <div className="mt-3 max-h-[400px] overflow-y-auto">
         {!connectionId && <p className="py-6 text-center text-xs text-muted-foreground">请先连接数据库。</p>}
         {connectionId && tables.isLoading && <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground"><Spinner className="h-3.5 w-3.5" />加载对象…</div>}
-        {connectionId && !tables.isLoading && results.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">没有匹配的结果</p>}
+        {connectionId && tables.isError && <p role="alert">表加载失败：{tables.error.message}</p>}
+        {connectionId && history.isError && <p role="alert">历史加载失败：{history.error.message}</p>}
+        {connectionId && !tables.isError && !history.isError && !tables.isLoading && !history.isLoading && results.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">没有匹配的结果</p>}
         {results.map((result, index) => {
           if (result.type === "table") {
             const table: TableSummary = result.table;

@@ -101,7 +101,7 @@ export function snapshotCaseDraft(draft: RequestDraft, variables: Environment): 
     const resolved = substitute(name, variables);
     return isCredentialField(new URLSearchParams(`${resolved}=`).keys().next().value ?? resolved);
   };
-  const keepField = ({ name, enabled }: Field) => !isCredentialField(name) && (!enabled || !isCredentialName(name));
+  const keepField = ({ name }: Field) => !isCredentialField(name) && !isCredentialName(name);
   const usesFields = draft.bodyType === "form-data" || draft.bodyType === "urlencoded";
   if (url.searchParams.size && !query.length && template.includes("{{")) {
     const containsCredentials = [...url.searchParams.keys()].some(isCredentialField);

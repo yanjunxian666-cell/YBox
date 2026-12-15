@@ -1,4 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauri } from "../services/tauri";
 import { useWorkspace } from "../stores/workspace";
 
 const darkModeQuery = "(prefers-color-scheme: dark)";
@@ -21,7 +23,16 @@ export function useResolvedTheme() {
 
 export function useTheme() {
   const theme = useResolvedTheme();
+  const mode = useWorkspace((state) => state.theme);
   const accent = useWorkspace((state) => state.accent);
+  useEffect(() => {
+    if (!isTauri()) return;
+    // Let the native title bar resume tracking the OS when system mode is selected.
+    void getCurrentWindow().setTheme(mode === "system" ? null : mode).catch((error) => {
+      console.warn("无法同步窗口主题", error);
+    });
+  }, [mode]);
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.accent = accent;

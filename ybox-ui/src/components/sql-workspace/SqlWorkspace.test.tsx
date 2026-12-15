@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqlWorkspace } from "./SqlWorkspace";
-import { splitSqlStatements } from "./sql-utils";
+import { isUnsafeSql, splitSqlStatements } from "./sql-utils";
 
 vi.mock("monaco-editor", () => ({}));
 vi.mock("./SqlCodeEditor", () => ({
@@ -53,4 +53,11 @@ it("flushes the last draft on a database switch or disconnect without overwritin
   editor.unmount();
 
   expect(localStorage.getItem(analyticsKey)).toBe("");
+});
+
+it("asks before write CTEs, SELECT INTO and EXPLAIN ANALYZE writes", () => {
+  expect(isUnsafeSql("WITH t AS (SELECT 1) SELECT * FROM t", "postgres")).toBe(false);
+  for (const sql of ["WITH t AS (DELETE FROM items RETURNING id) SELECT * FROM t", "SELECT id INTO archive FROM items", "EXPLAIN ANALYZE UPDATE items SET n=0"]) {
+    expect(isUnsafeSql(sql, "postgres")).toBe(true);
+  }
 });

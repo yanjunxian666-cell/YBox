@@ -11,6 +11,7 @@ export function Modal({
   children,
   footer,
   className,
+  blurBackdrop = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -19,11 +20,12 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
+  blurBackdrop?: boolean;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px]" />
+        <Dialog.Overlay className={cn("dialog-overlay fixed inset-0 z-50 bg-black/40", blurBackdrop && "backdrop-blur-[2px]")} />
         <Dialog.Content
           className={cn(
             "dialog-content fixed left-1/2 top-1/2 z-50 max-h-[88vh] w-[calc(100vw-48px)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-border/80 bg-panel shadow-[0_24px_70px_-20px_rgba(15,23,42,0.38)]",

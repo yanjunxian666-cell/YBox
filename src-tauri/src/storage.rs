@@ -72,9 +72,24 @@ impl Storage {
                 updated_at TEXT NOT NULL
              );",
         )?;
+        // SQLite treats NULL keys as distinct. Keep the newest visit before normalizing old rows.
+        connection.execute_batch("BEGIN IMMEDIATE;
+            DELETE FROM recent_tables WHERE COALESCE(schema_name, '') = '' AND rowid IN (
+                SELECT rowid FROM (
+                    SELECT rowid, ROW_NUMBER() OVER (
+                      PARTITION BY connection_id, database, table_name ORDER BY visited_at DESC, rowid DESC
+                    ) AS ordinal FROM recent_tables WHERE COALESCE(schema_name, '') = ''
+                ) WHERE ordinal > 1
+            );
+            UPDATE recent_tables SET schema_name='' WHERE schema_name IS NULL;
+            COMMIT;")?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    fn lock(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
+        self.connection.lock().map_err(|_| AppError::validation("Storage unavailable after an internal failure"))
     }
 
     fn map_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
@@ -101,7 +116,7 @@ impl Storage {
     }
 
     pub fn list_connections(&self) -> AppResult<Vec<StoredConnection>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let mut statement = connection.prepare(
             "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at FROM connections ORDER BY name COLLATE NOCASE",
         )?;
@@ -110,7 +125,7 @@ impl Storage {
     }
 
     pub fn get_connection(&self, id: &str) -> AppResult<Option<StoredConnection>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let result = connection
             .query_row(
                 "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at FROM connections WHERE id=?1",
@@ -122,12 +137,12 @@ impl Storage {
     }
 
     pub fn save_connection(&self, input: &ConnectionInput, id: &str, now: &str) -> AppResult<()> {
-        let port = input.port.or_else(|| match input.database_type {
+        let port = input.port.or(match input.database_type {
             DatabaseType::Mysql => Some(3306),
             DatabaseType::Postgres => Some(5432),
             DatabaseType::Sqlite => None,
         });
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         connection.execute(
             "INSERT INTO connections(id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12)
@@ -151,13 +166,13 @@ impl Storage {
     }
 
     pub fn delete_connection(&self, id: &str) -> AppResult<()> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         connection.execute("DELETE FROM connections WHERE id=?1", [id])?;
         Ok(())
     }
 
     pub fn add_sql_history(&self, entry: &SqlHistoryEntry) -> AppResult<()> {
-        self.connection.lock().unwrap().execute(
+        self.lock()?.execute(
             "INSERT OR REPLACE INTO sql_history(id,connection_id,connection_name,database,sql,status,duration_ms,error,favorite,executed_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![entry.id, entry.connection_id, entry.connection_name, entry.database, entry.sql, entry.status, entry.duration_ms, entry.error, entry.favorite as i64, entry.executed_at],
         )?;
@@ -165,7 +180,7 @@ impl Storage {
     }
 
     pub fn list_sql_history(&self, limit: u64) -> AppResult<Vec<SqlHistoryEntry>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let mut statement = connection.prepare(
             "SELECT id,connection_id,connection_name,database,sql,status,duration_ms,error,favorite,executed_at FROM sql_history ORDER BY executed_at DESC LIMIT ?1",
         )?;
@@ -187,7 +202,7 @@ impl Storage {
     }
 
     pub fn set_favorite(&self, id: &str, favorite: bool) -> AppResult<()> {
-        self.connection.lock().unwrap().execute(
+        self.lock()?.execute(
             "UPDATE sql_history SET favorite=?1 WHERE id=?2",
             params![favorite as i64, id],
         )?;
@@ -195,26 +210,24 @@ impl Storage {
     }
 
     pub fn delete_sql_history(&self, id: &str) -> AppResult<()> {
-        self.connection
-            .lock()
-            .unwrap()
+        self.lock()?
             .execute("DELETE FROM sql_history WHERE id=?1", [id])?;
         Ok(())
     }
 
     pub fn add_recent_table(&self, recent: &RecentTable) -> AppResult<()> {
-        self.connection.lock().unwrap().execute(
+        self.lock()?.execute(
             "INSERT INTO recent_tables(connection_id,connection_name,database,schema_name,table_name,visited_at) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(connection_id,database,schema_name,table_name) DO UPDATE SET connection_name=excluded.connection_name,visited_at=excluded.visited_at",
-            params![recent.connection_id, recent.connection_name, recent.database, recent.schema, recent.table, recent.visited_at],
+            params![recent.connection_id, recent.connection_name, recent.database, recent.schema.as_deref().unwrap_or_default(), recent.table, recent.visited_at],
         )?;
         Ok(())
     }
 
     pub fn list_recent_tables(&self, limit: u64) -> AppResult<Vec<RecentTable>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT connection_id,connection_name,database,schema_name,table_name,visited_at FROM recent_tables ORDER BY visited_at DESC LIMIT ?1",
+            "SELECT connection_id,connection_name,database,NULLIF(schema_name,''),table_name,visited_at FROM recent_tables ORDER BY visited_at DESC LIMIT ?1",
         )?;
         let rows = statement.query_map([limit], |row| {
             Ok(RecentTable {
@@ -230,7 +243,7 @@ impl Storage {
     }
 
     pub fn list_er_layouts(&self, connection_id: &str, database: &str) -> AppResult<Vec<ErLayout>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let mut statement = connection.prepare(
             "SELECT id,connection_id,database,schema_name,name,positions_json,viewport_json,show_fields,updated_at FROM er_layouts WHERE connection_id=?1 AND database=?2 ORDER BY updated_at DESC",
         )?;
@@ -268,7 +281,7 @@ impl Storage {
     }
 
     pub fn save_er_layout(&self, layout: &ErLayout) -> AppResult<()> {
-        self.connection.lock().unwrap().execute(
+        self.lock()?.execute(
             "INSERT INTO er_layouts(id,connection_id,database,schema_name,name,positions_json,viewport_json,show_fields,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name,positions_json=excluded.positions_json,viewport_json=excluded.viewport_json,show_fields=excluded.show_fields,updated_at=excluded.updated_at",
             params![
@@ -287,15 +300,13 @@ impl Storage {
     }
 
     pub fn delete_er_layout(&self, id: &str) -> AppResult<()> {
-        self.connection
-            .lock()
-            .unwrap()
+        self.lock()?
             .execute("DELETE FROM er_layouts WHERE id=?1", [id])?;
         Ok(())
     }
 
     pub fn get_setting(&self, key: &str) -> AppResult<Option<serde_json::Value>> {
-        let connection = self.connection.lock().unwrap();
+        let connection = self.lock()?;
         let value: Option<String> = connection
             .query_row(
                 "SELECT value_json FROM settings WHERE key=?1",
@@ -310,7 +321,7 @@ impl Storage {
 
     pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> AppResult<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.connection.lock().unwrap().execute(
+        self.lock()?.execute(
             "INSERT INTO settings(key,value_json,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
             params![key, serde_json::to_string(value)?, now],
         )?;
@@ -338,6 +349,18 @@ impl std::fmt::Debug for Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deduplicates_visits_without_schema() {
+        let storage = Storage::open(":memory:").unwrap();
+        for schema in [None, Some(String::new()), None] {
+            storage.add_recent_table(&RecentTable {
+                connection_id: "c".into(), database: "main".into(), table: "items".into(),
+                connection_name: "conn".into(), schema, visited_at: "now".into()
+            }).unwrap();
+        }
+        assert_eq!(storage.list_recent_tables(10).unwrap().len(), 1);
+    }
 
     #[test]
     fn persists_workspace_and_history() {
@@ -375,6 +398,3 @@ mod tests {
     }
 }
 
-pub fn missing_connection(id: &str) -> AppError {
-    AppError::validation(format!("Connection '{id}' was not found"))
-}

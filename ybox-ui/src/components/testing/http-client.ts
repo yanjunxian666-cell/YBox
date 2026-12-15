@@ -49,6 +49,7 @@ export interface RequestDraft {
   username: string;
   password: string;
   timeoutSeconds: number;
+  allowPrivate?: boolean;
 }
 
 export interface HttpRequest {
@@ -58,6 +59,7 @@ export interface HttpRequest {
   body?: string;
   body_base64?: string;
   timeout_ms: number;
+  allow_private?: boolean;
 }
 
 export interface HttpResponse {
@@ -214,6 +216,7 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
     headers,
     body,
     body_base64,
+    allow_private: draft.allowPrivate === true,
     timeout_ms: draft.timeoutSeconds * 1000,
   };
 }

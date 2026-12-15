@@ -28,7 +28,7 @@ export function Inspector({ width }: { width: number }) {
   if (!open) return null;
 
   return (
-    <aside id="workspace-inspector" aria-label="属性面板" style={{ width }} className="flex h-full shrink-0 flex-col bg-panel-subtle">
+    <aside id="workspace-inspector" aria-label="属性面板" style={{ width: `var(--preview-width, ${width}px)` }} className="flex h-full shrink-0 flex-col bg-panel-subtle">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
         <span className="text-[12px] font-semibold">属性面板</span>
         <div className="flex-1" />

@@ -100,7 +100,7 @@ pub async fn get_table_metadata(
     let mut foreign_keys = Vec::new();
     for row in foreign_rows {
         let definition: String = row.try_get("definition")?;
-        if let Some((columns, rest)) = definition.split_once("FOREIGN KEY (") {
+        if let Some((_, columns)) = definition.split_once("FOREIGN KEY (") {
             if let Some((columns, rest)) = columns.split_once(") REFERENCES ") {
                 let referenced_table = rest
                     .split('(')
@@ -255,7 +255,7 @@ fn build_table_ddl(
             if let Some(default) = column
                 .default_value
                 .as_deref()
-                .filter(|value| !column.auto_increment)
+                .filter(|_| !column.auto_increment)
             {
                 definition.push_str(&format!(" DEFAULT {default}"));
             }

@@ -310,7 +310,7 @@ export function SqlWorkspace({
   }, [connectionId, queryClient]);
 
   const execute = useCallback(
-    async (statements: string[], mode: "execute" | "plan") => {
+    async (statements: string[], mode: "execute" | "plan", confirmed = false) => {
       if (!active || execution.status !== "idle" || activeQueryId.current || switchingDatabase) return;
       if (!targetDatabase) {
         toast.error("请先选择数据库");
@@ -334,7 +334,7 @@ export function SqlWorkspace({
             sql: statement,
             max_rows: 1000,
             timeout_secs: queryTimeout,
-            confirm_unsafe: mode === "execute",
+            confirm_unsafe: confirmed && mode === "execute",
             query_id: queryId,
           };
           const queryResult = await api.executeSql(request);
@@ -390,7 +390,7 @@ export function SqlWorkspace({
         return;
       }
       const planStatements = mode === "plan" ? [explainSql(sourceSql)] : statements;
-    if (isUnsafeSql(sourceSql, connectionType)) {
+      if (isUnsafeSql(sourceSql, connectionType)) {
         setPending({ sql: mode === "plan" ? explainSql(sourceSql) : sourceSql, statements: planStatements, mode });
         return;
       }
@@ -802,7 +802,7 @@ export function SqlWorkspace({
         onConfirm={() => {
           const confirmation = pending;
           setPending(null);
-          if (confirmation) void execute(confirmation.statements, confirmation.mode);
+          if (confirmation) void execute(confirmation.statements, confirmation.mode, true);
         }}
       />
 
