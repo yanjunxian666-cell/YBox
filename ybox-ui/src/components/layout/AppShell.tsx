@@ -411,50 +411,36 @@ export function AppShell() {
         && current.database === initialWorkspace.database && current.tabs === initialWorkspace.tabs
         && current.activeTabId === initialWorkspace.activeTabId;
     };
-    void api.getWorkspace().then(async (workspace) => {
+    void api.getWorkspace().then((workspace) => {
       if (!workspace || !canRestore()) return;
+      // Restore tabs only. Nothing is dialed until the user clicks a connection.
       const savedConnectionId = workspace.active_connection_id;
-      let session: SessionInfo | undefined;
-      if (savedConnectionId) {
-        try {
-          session = await openDatabaseSession(savedConnectionId, workspace.database);
-        } catch {
-          session = queryClient.getQueryData<SessionInfo[]>(["sessions"])?.find((item) => item.connection_id === savedConnectionId);
-        }
-      }
-      if (!canRestore()) return;
-      const selectedDatabase = getActiveDatabase(session);
-      const restoredSchema = selectedDatabase && workspace.database
-        && (selectedDatabase === workspace.database || session?.database_type === "sqlite") ? workspace.schema ?? "" : "";
+      const types = new Map((queryClient.getQueryData<SavedConnection[]>(["connections"]) ?? [])
+        .map((item) => [item.id, item.database_type]));
       const restoredTabs: WorkspaceTab[] = workspace.tabs.map((tab, index) => {
         const connectionId = tab.connection_id ?? savedConnectionId;
         const tabDatabase = tab.database ?? workspace.database;
+        const connectionType = connectionId ? types.get(connectionId) : undefined;
         return {
           ...tab,
           schema: tab.schema ?? workspace.schema,
-          database: tabDatabase && session?.database_type === "sqlite" && session.connection_id === connectionId ? "main" : tabDatabase,
+          database: tabDatabase && connectionType === "sqlite" ? "main" : tabDatabase,
           connectionId,
           sqlId: tab.kind === "sql" ? `restored-sql-${index}` : undefined,
         };
       });
       const validTabs = restoredTabs.filter((tab) => tab.kind !== "settings" && tab.connectionId && tab.database);
-      if (!session && !validTabs.length) return;
-      if (validTabs.length) previousConnection.current = session?.connection_id ?? null;
+      if (!validTabs.length) return;
       useWorkspace.setState({
-        activeConnectionId: session?.connection_id ?? null,
-        database: selectedDatabase,
-        schema: restoredSchema,
-        ...(validTabs.length ? {
-          tabs: validTabs,
-          activeTabId: validTabs.find((tab) => tab.id === workspace.active_tab_id)?.id ?? validTabs[0].id,
-        } : {}),
+        tabs: validTabs,
+        activeTabId: validTabs.find((tab) => tab.id === workspace.active_tab_id)?.id ?? validTabs[0].id,
       });
-      if (validTabs.length) toast.success("已恢复上次工作区");
+      toast.success("已恢复上次工作区", { description: "连接保持断开，点击左侧连接后继续" });
     }).catch(() => undefined).finally(() => {
       if (!cancelled) setWorkspaceReady(true);
     });
     return () => { cancelled = true; };
-  }, [openDatabaseSession, queryClient]);
+  }, [queryClient]);
 
   useEffect(() => {
     if (!isTauri() || !workspaceReady || !tabs.length) return;
