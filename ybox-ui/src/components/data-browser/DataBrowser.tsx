@@ -135,6 +135,7 @@ function requestFor(
 
 export function DataBrowser(props: DataBrowserProps) {
   const preferredPageSize = useWorkspace((state) => state.pageSize);
+  const showFieldTypes = useWorkspace((state) => state.showFieldTypes);
   const { connectionId, database, schema, table } = props;
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -628,9 +629,11 @@ export function DataBrowser(props: DataBrowserProps) {
                             )}
                           </span>
                         </span>
-                        <span className="truncate font-mono text-[10px] font-normal text-muted-foreground">
-                          {column.data_type}{column.length ? `(${column.length})` : ""}
-                        </span>
+                        {showFieldTypes && (
+                          <span className="truncate font-mono text-[10px] font-normal text-muted-foreground">
+                            {column.data_type}{column.length ? `(${column.length})` : ""}
+                          </span>
+                        )}
                       </button>
                       <span
                         role="separator"

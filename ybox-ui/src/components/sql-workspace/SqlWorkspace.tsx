@@ -25,6 +25,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../services/tauri";
+import { useWorkspace } from "../../stores/workspace";
 import type {
   SqlHistoryEntry,
   SqlRequest,
@@ -38,7 +39,7 @@ import { DatabaseSelector } from "./DatabaseSelector";
 import { SqlCodeEditor } from "./SqlCodeEditor";
 import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
 import { SqlHistoryDrawer } from "./SqlHistoryDrawer";
-import { formatSql, isUnsafeSql, splitSqlStatements } from "./sql-utils";
+import { formatSql, isUnsafeSql, requiresManualSqlConfirmation, splitSqlStatements } from "./sql-utils";
 
 export interface SqlWorkspaceProps {
   connectionId: string;
@@ -117,6 +118,11 @@ export function SqlWorkspace({
 }: SqlWorkspaceProps) {
   const queryClient = useQueryClient();
   const editorTheme = useResolvedTheme();
+  const confirmSqlInsert = useWorkspace((state) => state.confirmSqlInsert);
+  const confirmSqlUpdate = useWorkspace((state) => state.confirmSqlUpdate);
+  const confirmSqlDelete = useWorkspace((state) => state.confirmSqlDelete);
+  const formatKeywordCase = useWorkspace((state) => state.formatKeywordCase);
+  const formatIndentSize = useWorkspace((state) => state.formatIndentSize);
   const editorId = useId();
   const legacyStorageKey = `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.${schema ?? "default"}`;
   const storageKey = workspaceTabId ? `${legacyStorageKey}.tab.${workspaceTabId}` : legacyStorageKey;
@@ -390,13 +396,20 @@ export function SqlWorkspace({
         return;
       }
       const planStatements = mode === "plan" ? [explainSql(sourceSql)] : statements;
-      if (isUnsafeSql(sourceSql, connectionType)) {
+      const needsConfirmation = mode === "plan"
+        ? isUnsafeSql(sourceSql, connectionType)
+        : requiresManualSqlConfirmation(sourceSql, connectionType, {
+            insert: confirmSqlInsert,
+            update: confirmSqlUpdate,
+            delete: confirmSqlDelete,
+          });
+      if (needsConfirmation) {
         setPending({ sql: mode === "plan" ? explainSql(sourceSql) : sourceSql, statements: planStatements, mode });
         return;
       }
       void execute(planStatements, mode);
     },
-    [active, connectionType, execute, execution.status, pending, sql, switchingDatabase],
+    [active, confirmSqlDelete, confirmSqlInsert, confirmSqlUpdate, connectionType, execute, execution.status, pending, sql, switchingDatabase],
   );
 
   const stopExecution = useCallback(async () => {
@@ -428,15 +441,16 @@ export function SqlWorkspace({
   const formatSelection = useCallback(() => {
     const editor = editorRef.current;
     const selection = editor?.getSelection();
+    const formatOptions = { keywordCase: formatKeywordCase, indentSize: formatIndentSize };
     if (selection && !selection.isEmpty()) {
       const selected = editor?.getModel()?.getValueInRange(selection) ?? "";
       editor?.executeEdits("format-sql", [
-        { range: selection, text: formatSql(selected), forceMoveMarkers: true },
+        { range: selection, text: formatSql(selected, formatOptions), forceMoveMarkers: true },
       ]);
       return;
     }
-    updateSqlDraft(formatSql(sql));
-  }, [sql, updateSqlDraft]);
+    updateSqlDraft(formatSql(sql, formatOptions));
+  }, [formatIndentSize, formatKeywordCase, sql, updateSqlDraft]);
 
   useEffect(() => {
     if (!active) return;

@@ -33,8 +33,8 @@ export function ConnectionTypePicker({
   onSelect,
   selected,
 }: {
-  onSelect: (databaseType: DatabaseType) => void;
-  selected?: DatabaseType;
+  onSelect: (databaseType: DatabaseType | "redis") => void;
+  selected?: DatabaseType | "redis";
 }) {
   const [query, setQuery] = useState("");
   const entries = useMemo(() => {
@@ -53,23 +53,24 @@ export function ConnectionTypePicker({
       disabled={!entry.available}
       title={entry.plannedNote}
       aria-label={`${entry.label}${entry.available ? "" : `，${entry.plannedNote}`}`}
-      aria-pressed={entry.available ? selected === entry.databaseType : undefined}
-      onClick={() => entry.databaseType && onSelect(entry.databaseType)}
+      aria-pressed={entry.available ? selected === entry.id : undefined}
+      onClick={() => entry.id === "redis" ? onSelect("redis") : entry.databaseType && onSelect(entry.databaseType)}
       className={cn(
         "ybox-connection-type",
-        entry.available && selected === entry.databaseType && "is-selected",
+        entry.available && selected === entry.id && "is-selected",
         !entry.available && "is-planned",
       )}
     >
       <ConnectionTypeIcon entry={entry} />
       <span className="ybox-connection-type__copy">
         <span className="ybox-connection-type__label">{entry.label}</span>
+        {entry.id === "redis" && <span className="ybox-connection-type__hint">键值浏览与命令行</span>}
         {entry.databaseType && (
           <span className="ybox-connection-type__hint">{typeHints[entry.databaseType]}</span>
         )}
       </span>
       {entry.available ? (
-        selected === entry.databaseType && (
+        selected === entry.id && (
           <span className="ybox-connection-type__check" aria-hidden="true">
             <Check strokeWidth={3} />
           </span>

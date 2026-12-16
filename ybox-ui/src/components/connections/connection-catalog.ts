@@ -42,7 +42,7 @@ export const connectionTypes: ConnectionTypeEntry[] = [
   { id: "sqlite", label: "SQLite", kind: "database", databaseType: "sqlite", icon: Database, tone: "sqlite", available: true },
   { id: "mariadb", label: "MariaDB", kind: "database", icon: Database, tone: "mariadb", available: false, plannedNote: "MariaDB 连接尚在规划中" },
   { id: "mongodb", label: "MongoDB", kind: "database", icon: Layers3, tone: "mongodb", available: false, plannedNote: "MongoDB 连接尚在规划中" },
-  { id: "redis", label: "Redis", kind: "database", icon: HardDrive, tone: "redis", available: false, plannedNote: "Redis 连接尚在规划中" },
+  { id: "redis", label: "Redis", kind: "database", icon: HardDrive, tone: "redis", available: true },
   { id: "ssh", label: "SSH", kind: "server", icon: Radio, tone: "ssh", available: false, plannedNote: "独立 SSH 终端尚在规划中" },
   { id: "ssh-tunnel", label: "SSH 隧道", kind: "server", icon: Waypoints, tone: "ssh", available: false, plannedNote: "SSH 隧道尚未实现，暂不能建立数据库连接" },
   { id: "rdp", label: "RDP", kind: "server", icon: Server, tone: "rdp", available: false, plannedNote: "RDP 客户端尚在规划中" },

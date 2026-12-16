@@ -354,6 +354,7 @@ function DatabaseNode({
   const [tablesExpanded, setTablesExpanded] = useState(true);
   const [viewsExpanded, setViewsExpanded] = useState<boolean>();
   const [menuOpen, setMenuOpen] = useState(false);
+  const showTableComments = useWorkspace((state) => state.showTableComments);
   const showViews = viewsExpanded ?? Boolean(filter);
   const postgres = databaseType === "postgres";
   const schemasQuery = useQuery({
@@ -383,8 +384,10 @@ function DatabaseNode({
   const allObjects = tablesQuery.data ?? [];
   const filteredObjects = useMemo(() => {
     if (!filter) return allObjects;
-    return allObjects.filter((table) => table.name.toLowerCase().includes(filter));
-  }, [allObjects, filter]);
+    return allObjects.filter((table) =>
+      table.name.toLowerCase().includes(filter)
+      || (showTableComments && (table.comment ?? "").toLowerCase().includes(filter)));
+  }, [allObjects, filter, showTableComments]);
   const tableObjects = filteredObjects.filter((table) => !table.kind.toLowerCase().includes("view"));
   const viewObjects = filteredObjects.filter((table) => table.kind.toLowerCase().includes("view"));
   const tableCount = tablesQuery.data ? tableObjects.length : countsQuery.data?.tables;
@@ -513,6 +516,7 @@ function DatabaseNode({
             schema={effectiveSchema ?? ""}
             activeObject={activeObject}
             kind="table"
+            showComments={showTableComments}
           />
           <ObjectCategory
             label="视图"
@@ -526,6 +530,7 @@ function DatabaseNode({
             schema={effectiveSchema ?? ""}
             activeObject={activeObject}
             kind="view"
+            showComments={showTableComments}
           />
           <ObjectStat
             label="存储过程"
@@ -570,6 +575,7 @@ function ObjectCategory({
   schema,
   activeObject,
   kind,
+  showComments = false,
 }: {
   label: string;
   objects: TableSummary[];
@@ -582,6 +588,7 @@ function ObjectCategory({
   schema: string;
   activeObject?: { table?: string; schema?: string };
   kind: "table" | "view";
+  showComments?: boolean;
 }) {
   const Icon = kind === "view" ? Eye : Table2;
   const iconClass = kind === "view" ? "text-violet-500" : "text-emerald-600 dark:text-emerald-400";
@@ -614,11 +621,14 @@ function ObjectCategory({
                   type="button"
                   onClick={() => onOpenData(table.name, table.schema || schema)}
                   aria-current={selected || undefined}
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-xs group-hover:pr-5 group-focus-within:pr-5"
-                  title={`${table.name} · 浏览数据`}
+                  className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden py-1 text-left text-xs group-hover:pr-5 group-focus-within:pr-5"
+                  title={`${table.name}${showComments && table.comment ? ` · ${table.comment}` : ""} · 浏览数据`}
                 >
                   <Icon className={cn("h-3 w-3 shrink-0", iconClass)} />
-                  <span className="truncate">{table.name}</span>
+                  <span className={cn("truncate", showComments && table.comment && "max-w-[55%] shrink-0")}>{table.name}</span>
+                  {showComments && table.comment && (
+                    <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">{table.comment}</span>
+                  )}
                 </button>
                 <button
                   type="button"

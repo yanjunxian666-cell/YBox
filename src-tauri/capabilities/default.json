@@ -3,6 +3,6 @@
   "identifier": "default",
   "description": "Core application permissions",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-theme", "dialog:default"]
+  "permissions": ["core:default", "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-set-theme", "dialog:default"]
 }
 

@@ -22,7 +22,24 @@ function renderSettings() {
 }
 
 beforeEach(() => {
-  useWorkspace.setState({ theme: "light", accent: "neutral", navigationPosition: "side" });
+  useWorkspace.setState({
+    theme: "light",
+    accent: "neutral",
+    navigationPosition: "side",
+    showTableComments: true,
+    showFieldTypes: true,
+    confirmSqlQuery: false,
+    confirmSqlInsert: true,
+    confirmSqlUpdate: true,
+    confirmSqlDelete: true,
+    editorFontSize: 13,
+    editorLineNumbers: false,
+    editorHighlightLine: false,
+    editorWordWrap: true,
+    editorAutoComplete: true,
+    formatKeywordCase: "upper",
+    formatIndentSize: 2,
+  });
 });
 
 describe("SettingsPage", () => {
@@ -77,5 +94,38 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("radio", { name: "靛蓝" }));
     expect(useWorkspace.getState().accent).toBe("indigo");
+  });
+
+  it("数据库设置支持显示、确认、编辑器与格式化偏好", async () => {
+    const user = userEvent.setup();
+    const { container } = renderSettings();
+
+    await user.click(screen.getByRole("button", { name: "数据库" }));
+    for (const title of ["表与查询结果", "AI SQL 二次确认", "Redis 自动执行", "SQL 编辑器", "SQL 格式化"]) {
+      expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("switch", { name: "Redis 只读命令" })).toBeDisabled();
+
+    await user.click(screen.getByRole("switch", { name: "显示表注释" }));
+    expect(useWorkspace.getState().showTableComments).toBe(false);
+    await user.click(screen.getByRole("switch", { name: "显示字段类型" }));
+    expect(useWorkspace.getState().showFieldTypes).toBe(false);
+
+    await user.click(screen.getByRole("switch", { name: "查询" }));
+    expect(useWorkspace.getState().confirmSqlQuery).toBe(true);
+    await user.click(screen.getByRole("switch", { name: "新增" }));
+    expect(useWorkspace.getState().confirmSqlInsert).toBe(false);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "编辑器字号" }), "14");
+    expect(useWorkspace.getState().editorFontSize).toBe(14);
+    await user.click(screen.getByRole("switch", { name: "显示行号" }));
+    expect(useWorkspace.getState().editorLineNumbers).toBe(true);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "关键字大小写" }), "lower");
+    expect(useWorkspace.getState().formatKeywordCase).toBe("lower");
+    expect(container.querySelector("pre")?.textContent).toContain("select\n  id,\n  title,\n  price\nfrom\n  products");
+    await user.selectOptions(screen.getByRole("combobox", { name: "缩进宽度" }), "4");
+    expect(useWorkspace.getState().formatIndentSize).toBe(4);
+    expect(container.querySelector("pre")?.textContent).toContain("select\n    id,\n    title,\n    price\nfrom\n    products");
   });
 });

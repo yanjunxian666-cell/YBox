@@ -31,6 +31,8 @@ import { Input, PasswordInput, Select } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import { databaseMeta } from "./connection-catalog";
 import { parseConnectionUri } from "./connection-uri";
+import { parseRedisUri } from "../redis/redis-api";
+import { RedisDialog } from "../redis/RedisDialog";
 import { ConnectionTypePicker } from "./ConnectionTypePicker";
 import "./connection-wizard.css";
 
@@ -84,6 +86,7 @@ interface ConnectionDialogProps {
   defaultGroupName?: string;
   initialType?: DatabaseType;
   onConnected?: () => void;
+  onRedis?: () => void;
 }
 
 export function ConnectionDialog({ open, ...props }: ConnectionDialogProps) {
@@ -97,11 +100,14 @@ function ConnectionWizard({
   defaultGroupName,
   initialType,
   onConnected,
+  onRedis,
 }: Omit<ConnectionDialogProps, "open">) {
   const queryClient = useQueryClient();
   const setConnection = useWorkspace((state) => state.setConnection);
   const defaultReadonly = useWorkspace((state) => state.defaultReadonly);
   const [step, setStep] = useState<"type" | "details">(connection || initialType ? "details" : "type");
+  const [importedRedis, setImportedRedis] = useState<ReturnType<typeof parseRedisUri>>();
+  const [redis, setRedis] = useState(false);
   const [selectedType, setSelectedType] = useState<DatabaseType>(connection?.database_type ?? initialType ?? "mysql");
   const [form, setForm] = useState<ConnectionInput>(() => {
     if (!connection) {
@@ -161,8 +167,18 @@ function ConnectionWizard({
   const submitUri = () => {
     setUriError("");
     try {
+      if (/^rediss?:\/\//i.test(uri.trim())) {
+        const imported = parseRedisUri(uri);
+        imported.profile.readonly = defaultReadonly;
+        setImportedRedis(imported);
+        setUri("");
+        setRedis(true);
+        setStep("details");
+        return;
+      }
       const parsed = parseConnectionUri(uri);
       setForm({ ...parsed, name: parsed.name || databaseMeta[parsed.database_type].label });
+      setRedis(false);
       setSelectedType(parsed.database_type);
       setStep("details");
       setTab("general");
@@ -229,6 +245,9 @@ function ConnectionWizard({
     }
   };
 
+  if (redis && step === "details") return <RedisDialog initial={importedRedis?.profile} initialPassword={importedRedis?.password} close={() => onOpenChange(false)}
+    back={() => { setImportedRedis(undefined); setStep("type"); }} connected={() => onRedis?.()} />;
+
   const isSqlite = form.database_type === "sqlite";
   const typeLabel = databaseMeta[form.database_type].label;
   const valid = requiredFieldsValid(form);
@@ -253,7 +272,7 @@ function ConnectionWizard({
         step === "type" ? (
           <div className="ybox-connection-footer">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-            <Button variant="default" onClick={() => beginDetails()}>
+            <Button variant="default" onClick={() => redis ? setStep("details") : beginDetails()}>
               下一步
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
@@ -289,7 +308,10 @@ function ConnectionWizard({
     >
       {step === "type" ? (
         <div className="ybox-connection-step-panel">
-          <ConnectionTypePicker onSelect={setSelectedType} selected={selectedType} />
+          <ConnectionTypePicker onSelect={type => {
+            setRedis(type === "redis");
+            if (type !== "redis") setSelectedType(type);
+          }} selected={redis ? "redis" : selectedType} />
           <div className={cn("ybox-connection-uri", uriOpen && "is-open")}>
             <button
               type="button"
@@ -300,7 +322,7 @@ function ConnectionWizard({
               <span className="ybox-connection-uri__icon"><Link2 className="h-4 w-4" /></span>
               <span className="ybox-connection-uri__text">
                 <span className="ybox-connection-uri__title">通过 URI 导入连接</span>
-                <span className="ybox-connection-uri__hint">支持 mysql://、postgres://、sqlite://</span>
+                <span className="ybox-connection-uri__hint">支持 mysql://、postgres://、sqlite://、redis://、rediss://</span>
               </span>
               <ChevronRight className="ybox-connection-uri__chevron h-3.5 w-3.5" />
             </button>

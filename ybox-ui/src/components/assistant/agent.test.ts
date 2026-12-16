@@ -155,3 +155,28 @@ it("bounds autonomous diagnostic loops", async () => {
   await expect(runAgent(config, "时间", run)).rejects.toThrow("5 步");
   expect(invoke).toHaveBeenCalledTimes(5);
 });
+
+it("asks for confirmation before running SQL when a confirmer is provided", async () => {
+  const confirmSql = vi.fn().mockResolvedValue(true);
+  send.mockResolvedValueOnce(sql).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询", { ...run, confirmSql })).toBe("完成");
+  expect(confirmSql).toHaveBeenCalledWith("select 1");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("stops the task when the user rejects the SQL confirmation", async () => {
+  const confirmSql = vi.fn().mockResolvedValue(false);
+  send.mockResolvedValueOnce(sql);
+  await expect(runAgent(config, "查询", { ...run, confirmSql })).rejects.toThrow("取消");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("routes Redis tasks to the isolated read-only tool", async () => {
+  send.mockResolvedValueOnce('{"tool":"redis","command":["TTL","item"]}').mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce("42");
+  await runAgent(config, "剩余时间", { ...run, target: { ...run.target!, dialect: "redis" } });
+  expect(invoke).toHaveBeenCalledWith("redis_agent_read", { token: "t", args: ["TTL", "item"] });
+  expect(api.listSessions).not.toHaveBeenCalled();
+});

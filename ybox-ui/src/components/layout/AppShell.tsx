@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Database } from "lucide-react";
+import { Database, Layers3 } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
 import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "../../stores/workspace";
 import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "../../types/domain";
@@ -21,6 +21,8 @@ import { SettingsPage } from "../../pages/SettingsPage";
 import { DataBrowserPage } from "../../pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
+import { useRedisStatus, useRedisPermission } from "../redis/redis-api";
+import { RedisPage } from "../../pages/RedisPage";
 import { HomePage } from "../../pages/HomePage";
 import { OperationsPage } from "../../pages/OperationsPage";
 import { TestingPage } from "../../pages/TestingPage";
@@ -31,6 +33,9 @@ import { cn, quoteIdent } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
+
+type DatabaseView = "sql" | "redis";
+type WorkspaceSection = Exclude<SuiteSection, "database"> | DatabaseView;
 
 const SqlWorkspaceTab = lazy(async () => ({ default: (await import("./SqlWorkspaceTab")).SqlWorkspaceTab }));
 const ErDiagram = lazy(async () => ({ default: (await import("../er-diagram")).ErDiagram }));
@@ -79,8 +84,11 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
-  const [section, setSection] = useState<SuiteSection>("home");
-  const [visited, setVisited] = useState<ReadonlySet<SuiteSection>>(() => new Set(["home"]));
+  const [section, setSection] = useState<WorkspaceSection>("home");
+  const [databaseView, setDatabaseView] = useState<DatabaseView>("sql");
+  const redis = useRedisStatus(section === "redis").data?.session;
+  const redisAllowed = useRedisPermission(section === "redis").data === true;
+  const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set(["home"]));
   const [assistantOpen, setAssistantOpen] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
   const [frameWidth, setFrameWidth] = useState(1180);
@@ -102,12 +110,13 @@ export function AppShell() {
   ));
   const isInScope = (tab: WorkspaceTab) => !tab.connectionId || (databaseReady && tab.connectionId === activeConnectionId && tab.database === database);
   const canUseInspector = activeTab && isInScope(activeTab) && (activeTab.kind === "structure" || activeTab.kind === "data");
-  const developmentOpen = section === "development";
+  const sqlOpen = section === "sql";
   const inspectorOpen = Boolean(state.inspectorOpen && canUseInspector);
-  const frameVisible = developmentOpen || assistantOpen;
+  const databaseOpen = sqlOpen || section === "redis";
+  const frameVisible = databaseOpen || assistantOpen;
   const visiblePanes: WorkspacePane[] = [];
-  if (developmentOpen && state.sidebarOpen) visiblePanes.push("sidebar");
-  if (developmentOpen && inspectorOpen) visiblePanes.push("inspector");
+  if (sqlOpen && state.sidebarOpen) visiblePanes.push("sidebar");
+  if (sqlOpen && inspectorOpen) visiblePanes.push("inspector");
   if (assistantOpen) visiblePanes.push("assistant");
   const { sizes: paneSizes, spare: paneSpare } = measurePanes(frameWidth, visiblePanes, state.paneWidths);
   const paneWidth = (pane: WorkspacePane) => paneSizes.find((entry) => entry.pane === pane)?.width ?? paneLayouts[pane].initial;
@@ -144,13 +153,14 @@ export function AppShell() {
     />;
   };
 
-  const selectSection = useCallback((next: SuiteSection) => {
+  const selectSection = useCallback((next: WorkspaceSection) => {
+    if (next === "sql" || next === "redis") setDatabaseView(next);
     setVisited((current) => current.has(next) ? current : new Set([...current, next]));
     setSection(next);
   }, []);
 
-  const openDevelopment = useCallback(() => {
-    selectSection("development");
+  const openSqlWorkspace = useCallback(() => {
+    selectSection("sql");
   }, [selectSection]);
 
   const editConnection = useCallback((item: SavedConnection) => {
@@ -256,7 +266,7 @@ export function AppShell() {
     const session = await openDatabaseSession(connectionId, targetDatabase);
     const selectedDatabase = getActiveDatabase(session);
     useWorkspace.getState().setConnection(connectionId, selectedDatabase, "");
-    selectSection("development");
+    selectSection("sql");
     return selectedDatabase;
   }, [openDatabaseSession, selectSection]);
 
@@ -311,12 +321,12 @@ export function AppShell() {
       return;
     }
     if (!databaseReady) {
-      selectSection("development");
+      selectSection("sql");
       toast.info("请在左侧连接要查询的数据库");
       return;
     }
     openSql();
-    selectSection("development");
+    selectSection("sql");
   }, [activeConnectionId, databaseReady, openNewConnection, openSql, selectSection]);
 
   const changeSqlDatabase = useCallback(async (tab: WorkspaceTab, targetDatabase: string) => {
@@ -389,13 +399,13 @@ export function AppShell() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        openDevelopment();
+        openSqlWorkspace();
         setSearchOpen(true);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [openDevelopment]);
+  }, [openSqlWorkspace]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -481,7 +491,7 @@ export function AppShell() {
         return (
           <SqlWorkspaceTab
             workspaceTabId={tab.id}
-            active={active && section === "development"}
+            active={active && section === "sql"}
             connectionId={tab.connectionId}
             database={tab.database}
             schema={tab.schema}
@@ -502,10 +512,8 @@ export function AppShell() {
     <div className={cn("flex h-full min-h-0 overflow-hidden bg-background text-foreground", state.navigationPosition === "top" && "flex-col")}>
       <SuiteNavigation
         position={state.navigationPosition}
-        section={section}
-        onChange={(next) => {
-          selectSection(next);
-        }}
+        section={section === "sql" || section === "redis" ? "database" : section}
+        onChange={next => selectSection(next === "database" ? databaseView : next)}
         assistantOpen={assistantOpen}
         onToggleAssistant={() => setAssistantOpen((open) => !open)}
         collapsed={state.navigationCollapsed}
@@ -518,7 +526,7 @@ export function AppShell() {
               <HomePage
                 onNewConnection={() => openNewConnection()}
                 onEditConnection={editConnection}
-                onOpenConnection={openDevelopment}
+                onOpenConnection={openSqlWorkspace}
                 onOpenRecentTable={(recent) => void openRecentTable(recent)}
                 onOpenSqlEntry={(entry) => void openSqlEntry(entry)}
                 onNewQuery={openNewQuery}
@@ -527,63 +535,91 @@ export function AppShell() {
                 onOpenToolbox={() => selectSection("toolbox")}
               />
             </SuitePane>
-            {visited.has("development") && <SuitePane visible={developmentOpen} framed={false} label="开发">
-              <div className="flex min-h-0 flex-1">
-                <Sidebar
-                  width={paneWidth("sidebar")}
-                  connectionId={activeConnectionId}
-                  database={database}
-                  schema={schema}
-                  connection={connection}
-                  onNewConnection={() => openNewConnection()}
-                  onCreateTable={() => setCreateTableOpen(true)}
-                  onEditConnection={editConnection}
-                  onOpenTable={openTable}
-                  onOpenData={openData}
-                  onOpenSql={openSql}
-                  onOverview={openOverview}
-                  onOpenEr={openEr}
-                />
-                {developmentOpen && renderResizeHandle("sidebar")}
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <Topbar
-                    databaseReady={databaseReady}
-                    connectionName={connection?.name}
-                    database={database}
-                    schema={schema}
-                    onSearch={() => setSearchOpen(true)}
-                    onOverview={openOverview}
-                    onSql={() => openSql()}
-                    onEr={openEr}
-                    showInspectorToggle={canUseInspector}
-                  />
-                  {(activeConnectionId || activeTab?.connectionId || tabs.length > 1 || activeTab?.kind !== "overview") && <TabBar />}
-                  <div className="relative min-h-0 flex-1">
-                    {tabs.map((tab) => isInScope(tab) && (
-                      <DatabaseTabPanel key={tab.id} visible={tab.id === activeTab?.id} title={tab.title}>
-                        {renderTab(tab, tab.id === activeTab?.id)}
-                      </DatabaseTabPanel>
-                    ))}
-                    {activeTab && !isInScope(activeTab) && (
-                      <EmptyState
-                        icon={Database}
-                        title={activeTabDatabaseConnected ? "此标签属于另一个数据库" : "此标签的数据库已断开"}
-                        description={[connections.find((item) => item.id === activeTab.connectionId)?.name, activeTab.database, activeTab.schema].filter(Boolean).join(" / ")}
-                        action={activeTabDatabase && (
-                          <Button variant="default" onClick={() => void activateTabScope(activeTab)} disabled={switchingScope}>
-                            {switchingScope ? "正在打开…" : activeTabDatabaseConnected ? "切换到此数据库" : "连接此数据库"}
-                          </Button>
+            {(visited.has("sql") || visited.has("redis")) && <SuitePane visible={databaseOpen} framed={false} label="数据库">
+              <header className="flex h-10 shrink-0 items-center border-b border-border bg-panel-subtle/50 px-2">
+                <nav aria-label="数据库工作区" className="flex h-full items-center gap-0.5">
+                  {([["sql", "SQL", Database], ["redis", "Redis", Layers3]] as const).map(([id, label, Icon]) => {
+                    const selected = section === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={selected}
+                        title={id === "sql" ? "SQL 工作区" : "Redis 工作区"}
+                        onClick={() => selectSection(id)}
+                        className={cn(
+                          "relative flex h-full items-center gap-2 rounded-t-md px-3 text-xs font-medium transition-colors",
+                          selected ? "text-primary" : "text-muted-foreground hover:text-foreground",
                         )}
+                      >
+                        <Icon className="size-3.5" />{label}
+                        {selected && <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-primary" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </header>
+              <div className="min-h-0 flex-1">
+                {visited.has("sql") && <SuitePane visible={sqlOpen} framed={false} label="SQL">
+                  <div className="flex min-h-0 flex-1">
+                    <Sidebar
+                      width={paneWidth("sidebar")}
+                      connectionId={activeConnectionId}
+                      database={database}
+                      schema={schema}
+                      connection={connection}
+                      onNewConnection={() => openNewConnection()}
+                      onCreateTable={() => setCreateTableOpen(true)}
+                      onEditConnection={editConnection}
+                      onOpenTable={openTable}
+                      onOpenData={openData}
+                      onOpenSql={openSql}
+                      onOverview={openOverview}
+                      onOpenEr={openEr}
+                    />
+                    {sqlOpen && renderResizeHandle("sidebar")}
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <Topbar
+                        databaseReady={databaseReady}
+                        connectionName={connection?.name}
+                        database={database}
+                        schema={schema}
+                        onSearch={() => setSearchOpen(true)}
+                        onOverview={openOverview}
+                        onSql={() => openSql()}
+                        onEr={openEr}
+                        showInspectorToggle={canUseInspector}
                       />
-                    )}
+                      {(activeConnectionId || activeTab?.connectionId || tabs.length > 1 || activeTab?.kind !== "overview") && <TabBar />}
+                      <div className="relative min-h-0 flex-1">
+                        {tabs.map((tab) => isInScope(tab) && (
+                          <DatabaseTabPanel key={tab.id} visible={tab.id === activeTab?.id} title={tab.title}>
+                            {renderTab(tab, tab.id === activeTab?.id)}
+                          </DatabaseTabPanel>
+                        ))}
+                        {activeTab && !isInScope(activeTab) && (
+                          <EmptyState
+                            icon={Database}
+                            title={activeTabDatabaseConnected ? "此标签属于另一个数据库" : "此标签的数据库已断开"}
+                            description={[connections.find((item) => item.id === activeTab.connectionId)?.name, activeTab.database, activeTab.schema].filter(Boolean).join(" / ")}
+                            action={activeTabDatabase && (
+                              <Button variant="default" onClick={() => void activateTabScope(activeTab)} disabled={switchingScope}>
+                                {switchingScope ? "正在打开…" : activeTabDatabaseConnected ? "切换到此数据库" : "连接此数据库"}
+                              </Button>
+                            )}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    {inspectorOpen && <>
+                      {sqlOpen && renderResizeHandle("inspector")}
+                      <Inspector width={paneWidth("inspector")} />
+                    </>}
                   </div>
-                </div>
-                {inspectorOpen && <>
-                  {developmentOpen && renderResizeHandle("inspector")}
-                  <Inspector width={paneWidth("inspector")} />
-                </>}
+                  {activeTab?.kind !== "data" && <StatusBar />}
+                </SuitePane>}
+                {visited.has("redis") && <SuitePane visible={section === "redis"} framed={false} label="Redis"><RedisPage /></SuitePane>}
               </div>
-              {activeTab?.kind !== "data" && <StatusBar />}
             </SuitePane>}
             {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
               <OperationsPage key={dockerNavigation} initialTab={dockerNavigation ? "docker" : undefined} visible={section === "operations"} />
@@ -607,7 +643,10 @@ export function AppShell() {
             className="min-h-0 shrink-0 overflow-hidden bg-panel"
           >
             <AssistantPanel
-              target={agentSession && connection ? {
+              target={section === "redis" ? (redis && redisAllowed ? {
+                id: redis.profile.id, name: redis.profile.name, database: "DB " + redis.profile.database,
+                schema: "", dialect: "redis", connectedAt: redis.token,
+              } : undefined) : agentSession && connection ? {
                 id: connection.id, name: connection.name, database, schema,
                 dialect: agentSession.database_type, connectedAt: agentSession.connected_at,
               } : undefined}
@@ -617,7 +656,7 @@ export function AppShell() {
           </aside>
         </div>
       </div>
-      <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} initialType={initialConnectionType} onConnected={openDevelopment} />
+      <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} initialType={initialConnectionType} onRedis={() => selectSection("redis")} onConnected={openSqlWorkspace} />
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} onOpenData={openData} onOpenSql={openSql} />
       {activeConnectionId && databaseReady && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
         openData(table, schema);

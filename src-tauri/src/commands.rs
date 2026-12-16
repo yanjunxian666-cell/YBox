@@ -823,6 +823,11 @@ pub async fn get_setting(storage: State<'_, Storage>, key: String) -> AppResult<
 
 #[tauri::command]
 pub async fn set_setting(storage: State<'_, Storage>, key: String, value: Value) -> AppResult<()> {
+    if key == crate::redis_store::PROFILES {
+        return Err(AppError::validation(
+            "Redis profiles must be saved through redis_open",
+        ));
+    }
     storage.set_setting(&key, &value)
 }
 

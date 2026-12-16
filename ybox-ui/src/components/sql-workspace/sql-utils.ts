@@ -60,8 +60,8 @@ const KEYWORDS = new Set([
   "INTO",
 ]);
 
-const UNSAFE_STATEMENT =
-  /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COMMENT|ATTACH|DETACH|REINDEX|VACUUM)\b/i;
+const READ_HEADS = /^(?:SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH|VALUES)\b/i;
+const DML_WORDS = /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b/i;
 
 export function splitSqlStatements(sql: string, dialect?: string): string[] {
   const statements: string[] = [];
@@ -167,15 +167,66 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
   return statements;
 }
 
+export type SqlStatementCategory = "read" | "insert" | "update" | "delete" | "structural";
+
+export interface SqlConfirmPreferences {
+  query: boolean;
+  insert: boolean;
+  update: boolean;
+  delete: boolean;
+}
+
+function stripLeadingComments(statement: string) {
+  return statement
+    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:# [^\n]*(?:\n|$))|(?:#\n)|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
+    .trim();
+}
+
+export function sqlStatementCategory(statement: string): SqlStatementCategory {
+  const normalized = stripLeadingComments(statement);
+  if (/^(?:INSERT|REPLACE)\b/i.test(normalized)) return "insert";
+  if (/^UPDATE\b/i.test(normalized)) return "update";
+  if (/^DELETE\b/i.test(normalized)) return "delete";
+  if (/^(?:SELECT|WITH|EXPLAIN)\b/i.test(normalized) && DML_WORDS.test(normalized)) return "structural";
+  if (READ_HEADS.test(normalized)) return "read";
+  return "structural";
+}
+
 export function isUnsafeSql(sql: string, dialect?: string): boolean {
-  return splitSqlStatements(sql, dialect).some((statement) => {
-    const normalized = statement
-      .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:# [^\n]*(?:\n|$))|(?:#\n)|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
-      .trim();
-    return UNSAFE_STATEMENT.test(normalized)
-      || (/^(?:WITH|EXPLAIN)\b/i.test(normalized) && /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b/i.test(normalized))
-      || (/^SELECT\b/i.test(normalized) && /\bINTO\b/i.test(normalized));
+  return splitSqlStatements(sql, dialect).some((statement) => sqlStatementCategory(statement) !== "read");
+}
+
+function statementCategories(sql: string, dialect?: string) {
+  return splitSqlStatements(sql, dialect).map(sqlStatementCategory);
+}
+
+export function requiresManualSqlConfirmation(
+  sql: string,
+  dialect: string | undefined,
+  preferences: Pick<SqlConfirmPreferences, "insert" | "update" | "delete">,
+): boolean {
+  const categories = statementCategories(sql, dialect);
+  if (!categories.length) return false;
+  const hasWrite = categories.some((category) => category !== "read");
+  if (categories.length > 1 && hasWrite) return true;
+  return categories.some((category) => {
+    if (category === "read") return false;
+    if (category === "structural") return true;
+    return preferences[category];
   });
+}
+
+export function requiresAgentSqlConfirmation(
+  sql: string,
+  dialect: string | undefined,
+  preferences: SqlConfirmPreferences,
+): boolean {
+  const categories = statementCategories(sql, dialect);
+  if (categories.length !== 1) return true;
+  const category = categories[0];
+  if (category === "read") return preferences.query;
+  if (category === "structural") return true;
+  return preferences[category];
 }
 
 export function statementLabel(sql: string): string {
@@ -186,10 +237,16 @@ export function statementLabel(sql: string): string {
   return match?.[1]?.toUpperCase() || "SQL";
 }
 
-export function formatSql(sql: string): string {
+export function formatSql(
+  sql: string,
+  options: { keywordCase?: "upper" | "lower"; indentSize?: number } = {},
+): string {
+  const keywordCase = options.keywordCase ?? "upper";
+  const indentSize = options.indentSize === 4 ? 4 : 2;
   const tokenPattern =
     /('(?:''|[^'])*'|"(?:\"\"|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z0-9_$]*|\s+|.)/g;
   const tokens = sql.match(tokenPattern) ?? [];
+  const renderKeyword = (keyword: string) => keywordCase === "lower" ? keyword.toLowerCase() : keyword.toUpperCase();
   let output = "";
   let depth = 0;
   let atLineStart = true;
@@ -197,7 +254,7 @@ export function formatSql(sql: string): string {
   const append = (text: string) => {
     if (!text) return;
     if (atLineStart && text.trim()) {
-      output += "  ".repeat(Math.max(0, depth));
+      output += " ".repeat(indentSize * Math.max(0, depth));
       atLineStart = false;
     }
     output += text;
@@ -229,17 +286,21 @@ export function formatSql(sql: string): string {
         const startsBlock = keyword === "SELECT" || keyword === "FROM" || keyword === "WHERE" || keyword === "VALUES";
         if (startsBlock) depth = Math.max(0, depth - 1);
         newline();
-        append(keyword);
-        if (startsBlock) depth += 1;
-        else depth = Math.max(0, depth - 1);
+        append(renderKeyword(keyword));
+        if (startsBlock) {
+          depth += 1;
+          newline();
+        } else {
+          depth = Math.max(0, depth - 1);
+        }
       } else if (keyword === "AND" || keyword === "OR" || keyword === "JOIN" || keyword.endsWith("JOIN")) {
         newline();
-        append(keyword);
+        append(renderKeyword(keyword));
       } else if (keyword === "BY") {
-        append(keyword);
+        append(renderKeyword(keyword));
         output += " ";
       } else {
-        append(KEYWORDS.has(keyword) ? keyword : token);
+        append(KEYWORDS.has(keyword) ? renderKeyword(keyword) : token);
       }
       continue;
     }

@@ -4,11 +4,14 @@ mod db;
 mod desktop;
 mod error;
 mod http_tools;
+mod ip_info;
 mod local_benchmark;
 mod models;
 mod operations;
+mod redis_store;
 pub(crate) use error::AppResult;
 mod security;
+mod speed_test;
 mod storage;
 
 use db::SessionManager;
@@ -30,6 +33,8 @@ pub fn run() {
             app.manage(desktop::DesktopState::default());
             app.manage(operations::TunnelManager::default());
             app.manage(assistant::ChatRequests::default());
+            app.manage(speed_test::SpeedTests::default());
+            app.manage(redis_store::RedisState::default());
             if let Err(error) = desktop::restore_tray(app.handle()) {
                 eprintln!("Could not restore the YBox tray icon: {error}");
             }
@@ -81,6 +86,22 @@ pub fn run() {
             desktop::save_desktop_preferences,
             desktop::inspect_local_services,
             http_tools::send_http_request,
+            speed_test::wifi_speed_cancel,
+            speed_test::wifi_speed_latency,
+            redis_store::redis_status,
+            redis_store::redis_open,
+            redis_store::redis_remove,
+            redis_store::redis_disconnect,
+            redis_store::redis_select,
+            redis_store::redis_command,
+            redis_store::redis_create,
+            redis_store::redis_replace,
+            redis_store::redis_member,
+            redis_store::redis_agent_read,
+            speed_test::wifi_speed_download,
+            speed_test::wifi_speed_upload,
+            ip_info::lookup_ip_info,
+            ip_info::open_ip_map,
             local_benchmark::run_local_benchmark,
             assistant::get_ai_config,
             assistant::save_ai_config,

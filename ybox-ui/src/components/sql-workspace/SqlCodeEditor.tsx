@@ -3,7 +3,8 @@ import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import "monaco-editor/min/vs/editor/editor.main.css";
 import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { useWorkspace } from "../../stores/workspace";
 
 loader.config({ monaco });
 
@@ -84,11 +85,55 @@ export function SqlCodeEditor({
 }: SqlCodeEditorProps) {
   const runRef = useRef(onRun);
   const formatRef = useRef(onFormat);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const editorFontSize = useWorkspace((state) => state.editorFontSize);
+  const editorLineNumbers = useWorkspace((state) => state.editorLineNumbers);
+  const editorHighlightLine = useWorkspace((state) => state.editorHighlightLine);
+  const editorWordWrap = useWorkspace((state) => state.editorWordWrap);
+  const editorAutoComplete = useWorkspace((state) => state.editorAutoComplete);
+  const formatIndentSize = useWorkspace((state) => state.formatIndentSize);
 
   useEffect(() => { runRef.current = onRun; }, [onRun]);
   useEffect(() => { formatRef.current = onFormat; }, [onFormat]);
+  useEffect(() => () => { editorRef.current = null; }, []);
+
+  const options = useMemo(() => ({
+    fontSize: editorFontSize,
+    lineHeight: Math.round(editorFontSize * 1.6),
+    fontFamily: "'IBM Plex Mono', 'Cascadia Code', Consolas, monospace",
+    fontLigatures: true,
+    minimap: { enabled: false },
+    lineNumbers: editorLineNumbers ? "on" as const : "off" as const,
+    lineNumbersMinChars: 3,
+    scrollBeyondLastLine: false,
+    automaticLayout: true,
+    tabSize: formatIndentSize,
+    wordWrap: editorWordWrap ? "on" as const : "off" as const,
+    padding: { top: 14, bottom: 14 },
+    smoothScrolling: true,
+    cursorBlinking: "smooth" as const,
+    cursorSmoothCaretAnimation: "on" as const,
+    renderLineHighlight: editorHighlightLine ? "line" as const : "none" as const,
+    overviewRulerBorder: false,
+    overviewRulerLanes: 0,
+    hideCursorInOverviewRuler: true,
+    glyphMargin: false,
+    renderWhitespace: "selection" as const,
+    bracketPairColorization: { enabled: true },
+    guides: { indentation: false, bracketPairs: true },
+    scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
+    fixedOverflowWidgets: true,
+    quickSuggestions: editorAutoComplete ? { other: true, strings: false, comments: false } : false,
+    suggestOnTriggerCharacters: editorAutoComplete,
+    placeholder,
+  }), [editorAutoComplete, editorFontSize, editorHighlightLine, editorLineNumbers, editorWordWrap, formatIndentSize, placeholder]);
+
+  useEffect(() => {
+    editorRef.current?.updateOptions(options);
+  }, [options]);
 
   const handleMount: OnMount = (editor) => {
+    editorRef.current = editor;
     onMountEditor(editor);
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runRef.current());
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF, () => formatRef.current());
@@ -105,35 +150,7 @@ export function SqlCodeEditor({
       onMount={handleMount}
       beforeMount={beforeMount}
       loading={<div className="p-4 text-sm text-muted-foreground">正在加载 SQL 编辑器…</div>}
-      options={{
-        fontSize: 13,
-        lineHeight: 21,
-        fontFamily: "'IBM Plex Mono', 'Cascadia Code', Consolas, monospace",
-        fontLigatures: true,
-        minimap: { enabled: false },
-        lineNumbersMinChars: 3,
-        scrollBeyondLastLine: false,
-        automaticLayout: true,
-        tabSize: 2,
-        wordWrap: "on",
-        padding: { top: 14, bottom: 14 },
-        smoothScrolling: true,
-        cursorBlinking: "smooth",
-        cursorSmoothCaretAnimation: "on",
-        renderLineHighlight: "line",
-        overviewRulerBorder: false,
-        overviewRulerLanes: 0,
-        hideCursorInOverviewRuler: true,
-        glyphMargin: false,
-        renderWhitespace: "selection",
-        bracketPairColorization: { enabled: true },
-        guides: { indentation: false, bracketPairs: true },
-        scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
-        fixedOverflowWidgets: true,
-        quickSuggestions: { other: true, strings: false, comments: false },
-        suggestOnTriggerCharacters: true,
-        placeholder,
-      }}
+      options={options}
     />
   );
 }

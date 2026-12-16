@@ -6,6 +6,8 @@ export type TabKind = WorkspaceSnapshot["tabs"][number]["kind"];
 export type Accent = "neutral" | "slate" | "indigo" | "blue" | "teal" | "green" | "amber" | "orange" | "red" | "pink" | "purple";
 export type WorkspacePane = "sidebar" | "inspector" | "assistant";
 export type WorkspacePaneWidths = Partial<Record<WorkspacePane, number>>;
+export type SqlKeywordCase = "upper" | "lower";
+export type SqlIndentSize = 2 | 4;
 
 export interface WorkspaceTab {
   id: string;
@@ -35,6 +37,19 @@ interface WorkspaceState {
   pageSize: number;
   queryTimeout: number;
   defaultReadonly: boolean;
+  showTableComments: boolean;
+  showFieldTypes: boolean;
+  confirmSqlQuery: boolean;
+  confirmSqlInsert: boolean;
+  confirmSqlUpdate: boolean;
+  confirmSqlDelete: boolean;
+  editorFontSize: number;
+  editorLineNumbers: boolean;
+  editorHighlightLine: boolean;
+  editorWordWrap: boolean;
+  editorAutoComplete: boolean;
+  formatKeywordCase: SqlKeywordCase;
+  formatIndentSize: SqlIndentSize;
   openTab: (tab: Omit<WorkspaceTab, "id"> & { id?: string }) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
@@ -50,7 +65,24 @@ interface WorkspaceState {
   setAccent: (accent: Accent) => void;
   setNavigationPosition: (navigationPosition: "side" | "top") => void;
   setNavigationCollapsed: (navigationCollapsed: boolean) => void;
-  setSettings: (settings: Partial<Pick<WorkspaceState, "pageSize" | "queryTimeout" | "defaultReadonly">>) => void;
+  setSettings: (settings: Partial<Pick<WorkspaceState,
+    | "pageSize"
+    | "queryTimeout"
+    | "defaultReadonly"
+    | "showTableComments"
+    | "showFieldTypes"
+    | "confirmSqlQuery"
+    | "confirmSqlInsert"
+    | "confirmSqlUpdate"
+    | "confirmSqlDelete"
+    | "editorFontSize"
+    | "editorLineNumbers"
+    | "editorHighlightLine"
+    | "editorWordWrap"
+    | "editorAutoComplete"
+    | "formatKeywordCase"
+    | "formatIndentSize"
+  >>) => void;
   resetWorkspace: () => void;
   clearInitialSql: (tabId: string) => void;
 }
@@ -79,6 +111,19 @@ export const useWorkspace = create<WorkspaceState>()(
       pageSize: 100,
       queryTimeout: 30,
       defaultReadonly: false,
+      showTableComments: true,
+      showFieldTypes: true,
+      confirmSqlQuery: false,
+      confirmSqlInsert: true,
+      confirmSqlUpdate: true,
+      confirmSqlDelete: true,
+      editorFontSize: 13,
+      editorLineNumbers: false,
+      editorHighlightLine: false,
+      editorWordWrap: true,
+      editorAutoComplete: true,
+      formatKeywordCase: "upper",
+      formatIndentSize: 2,
       openTab: (tab) => {
         const existing = get().tabs.find(
           (candidate) =>
@@ -159,6 +204,19 @@ export const useWorkspace = create<WorkspaceState>()(
         pageSize: state.pageSize,
         queryTimeout: state.queryTimeout,
         defaultReadonly: state.defaultReadonly,
+        showTableComments: state.showTableComments,
+        showFieldTypes: state.showFieldTypes,
+        confirmSqlQuery: state.confirmSqlQuery,
+        confirmSqlInsert: state.confirmSqlInsert,
+        confirmSqlUpdate: state.confirmSqlUpdate,
+        confirmSqlDelete: state.confirmSqlDelete,
+        editorFontSize: state.editorFontSize,
+        editorLineNumbers: state.editorLineNumbers,
+        editorHighlightLine: state.editorHighlightLine,
+        editorWordWrap: state.editorWordWrap,
+        editorAutoComplete: state.editorAutoComplete,
+        formatKeywordCase: state.formatKeywordCase,
+        formatIndentSize: state.formatIndentSize,
       }),
     },
   ),

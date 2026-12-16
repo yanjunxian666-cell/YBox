@@ -15,7 +15,7 @@ import { cn } from "../../lib/utils";
 
 const destinations = [
   { id: "home", label: "首页", icon: House },
-  { id: "development", label: "开发", icon: Database },
+  { id: "database", label: "数据库", icon: Database },
   { id: "operations", label: "运维", icon: Monitor },
   { id: "testing", label: "测试", icon: FlaskConical },
   { id: "services", label: "软件服务", icon: Box },

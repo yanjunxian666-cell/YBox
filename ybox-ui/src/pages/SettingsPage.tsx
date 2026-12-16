@@ -17,9 +17,11 @@ import {
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useWorkspace, type Accent } from "../stores/workspace";
+import { useRedisPermission, agentKey, permission } from "../components/redis/redis-api";
 import { api, isTauri } from "../services/tauri";
 import { cn } from "../lib/utils";
 import { AssistantSettings } from "../components/assistant";
+import { formatSql } from "../components/sql-workspace/sql-utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select } from "../components/ui/Input";
 
@@ -67,6 +69,20 @@ const searchableSettings: { category: SettingsCategory; key: string; title: stri
   { category: "desktop", key: "tray_enabled", title: "启用系统托盘", keywords: "常规与托盘 系统托盘 任务栏 菜单栏 图标" },
   { category: "desktop", key: "minimize_to_tray", title: "关闭时最小化到托盘", keywords: "常规与托盘 最小化到托盘 关闭窗口 关闭 后台 托盘" },
   { category: "desktop", key: "launch_at_login", title: "开机自启动", keywords: "常规与托盘 开机自启动 登录时启动 自启动 登录 启动" },
+  { category: "database", key: "show_table_comments", title: "显示表注释", keywords: "数据库 表与查询结果 显示表注释 注释 表名 悬停 搜索" },
+  { category: "database", key: "show_field_types", title: "显示字段类型", keywords: "数据库 表与查询结果 显示字段类型 字段类型 数据表 结果表头 悬停" },
+  { category: "database", key: "confirm_query", title: "AI SQL 二次确认 · 查询", keywords: "数据库 AI SQL 二次确认 查询 SELECT SHOW DESC 只读 确认 弹窗" },
+  { category: "database", key: "confirm_insert", title: "AI SQL 二次确认 · 新增", keywords: "数据库 AI SQL 二次确认 新增 INSERT INTO 插入 确认 弹窗" },
+  { category: "database", key: "confirm_update", title: "AI SQL 二次确认 · 修改", keywords: "数据库 AI SQL 二次确认 修改 UPDATE 更新 确认 弹窗" },
+  { category: "database", key: "confirm_delete", title: "AI SQL 二次确认 · 删除", keywords: "数据库 AI SQL 二次确认 删除 DELETE FROM 确认 弹窗" },
+  { category: "database", key: "redis_auto", title: "Redis 自动执行", keywords: "数据库 Redis 自动执行 只读命令 GET TTL" },
+  { category: "database", key: "editor_font_size", title: "编辑器字号", keywords: "数据库 SQL 编辑器 编辑器字号 字号 字体 px" },
+  { category: "database", key: "editor_line_numbers", title: "显示行号", keywords: "数据库 SQL 编辑器 显示行号 行号" },
+  { category: "database", key: "editor_highlight_line", title: "高亮当前行", keywords: "数据库 SQL 编辑器 高亮当前行 当前行 光标" },
+  { category: "database", key: "editor_word_wrap", title: "自动换行", keywords: "数据库 SQL 编辑器 自动换行 折行" },
+  { category: "database", key: "editor_auto_complete", title: "自动补全", keywords: "数据库 SQL 编辑器 自动补全 补全 提示 表名 字段 关键字" },
+  { category: "database", key: "format_keyword_case", title: "SQL 格式化 · 关键字大小写", keywords: "数据库 SQL 格式化 关键字大小写 大小写 大写 小写 SELECT 预览" },
+  { category: "database", key: "format_indent_size", title: "SQL 格式化 · 缩进宽度", keywords: "数据库 SQL 格式化 缩进宽度 缩进 空格 预览" },
   { category: "database", key: "page_size", title: "默认每页行数", keywords: "数据库 默认每页行数 分页 数据表 行数 每页" },
   { category: "database", key: "query_timeout", title: "默认查询超时", keywords: "数据库 默认查询超时 超时 查询 秒" },
   { category: "database", key: "default_readonly", title: "新连接默认只读", keywords: "数据库 新连接默认只读 只读 保护 连接" },
@@ -314,7 +330,15 @@ function LayoutPicker({ value, onChange }: { value: NavigationLayout; onChange: 
 }
 
 export function SettingsPage() {
-  const { theme, setTheme, accent, setAccent, navigationPosition, setNavigationPosition, pageSize, queryTimeout, defaultReadonly, setSettings } = useWorkspace();
+  const {
+    theme, setTheme, accent, setAccent, navigationPosition, setNavigationPosition,
+    pageSize, queryTimeout, defaultReadonly,
+    showTableComments, showFieldTypes,
+    confirmSqlQuery, confirmSqlInsert, confirmSqlUpdate, confirmSqlDelete,
+    editorFontSize, editorLineNumbers, editorHighlightLine, editorWordWrap, editorAutoComplete,
+    formatKeywordCase, formatIndentSize,
+    setSettings,
+  } = useWorkspace();
   const client = useQueryClient();
   const native = isTauri();
   const [category, setCategory] = useState<SettingsCategory>("appearance");
@@ -341,7 +365,24 @@ export function SettingsPage() {
 
   async function saveDatabasePreferences() {
     try {
-      await api.setSetting("database_preferences", { pageSize, queryTimeout, defaultReadonly });
+      await api.setSetting("database_preferences", {
+        pageSize,
+        queryTimeout,
+        defaultReadonly,
+        showTableComments,
+        showFieldTypes,
+        confirmSqlQuery,
+        confirmSqlInsert,
+        confirmSqlUpdate,
+        confirmSqlDelete,
+        editorFontSize,
+        editorLineNumbers,
+        editorHighlightLine,
+        editorWordWrap,
+        editorAutoComplete,
+        formatKeywordCase,
+        formatIndentSize,
+      });
       toast.success("数据库偏好已保存");
     } catch (error) {
       toast.error("保存失败", { description: String(error) });
@@ -402,6 +443,160 @@ export function SettingsPage() {
       />
     </SettingRow>
   );
+  const showTableCommentsRow = (
+    <SettingRow label="显示表注释" description="在左侧表名旁显示注释，支持按注释搜索，悬停可查看完整内容。">
+      <Switch label="显示表注释" enabled={showTableComments} onChange={(value) => setSettings({ showTableComments: value })} />
+    </SettingRow>
+  );
+  const showFieldTypesRow = (
+    <SettingRow label="显示字段类型" description="在结果表头显示字段类型，关闭后仍可悬停查看。">
+      <Switch label="显示字段类型" enabled={showFieldTypes} onChange={(value) => setSettings({ showFieldTypes: value })} />
+    </SettingRow>
+  );
+  const tableDisplayBlock = (
+    <SettingsSection title="表与查询结果">
+      <div className="divide-y divide-border">
+        {showTableCommentsRow}
+        {showFieldTypesRow}
+      </div>
+    </SettingsSection>
+  );
+
+  const confirmQueryRow = (
+    <SettingRow label="查询" description="SELECT、SHOW、DESC 等只读语句">
+      <Switch label="查询" enabled={confirmSqlQuery} onChange={(value) => setSettings({ confirmSqlQuery: value })} />
+    </SettingRow>
+  );
+  const confirmInsertRow = (
+    <SettingRow label="新增" description="INSERT INTO 插入新记录">
+      <Switch label="新增" enabled={confirmSqlInsert} onChange={(value) => setSettings({ confirmSqlInsert: value })} />
+    </SettingRow>
+  );
+  const confirmUpdateRow = (
+    <SettingRow label="修改" description="UPDATE 更新已有记录">
+      <Switch label="修改" enabled={confirmSqlUpdate} onChange={(value) => setSettings({ confirmSqlUpdate: value })} />
+    </SettingRow>
+  );
+  const confirmDeleteRow = (
+    <SettingRow label="删除" description="DELETE FROM 删除记录">
+      <Switch label="删除" enabled={confirmSqlDelete} onChange={(value) => setSettings({ confirmSqlDelete: value })} />
+    </SettingRow>
+  );
+  const confirmNote = (
+    <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
+      查询设置作用于 Agent 自动执行的只读查询；新增、修改、删除作用于手动执行 SQL 与 Agent 写入，关闭后将直接执行。结构变更、含写入的多语句和无法识别的操作仍需确认。Agent 查询结果摘要可能发送给 AI 服务。
+    </p>
+  );
+  const confirmBlock = (
+    <SettingsSection title="AI SQL 二次确认" aside="开启后，执行前弹窗确认">
+      <div className="divide-y divide-border">
+        {confirmQueryRow}
+        {confirmInsertRow}
+        {confirmUpdateRow}
+        {confirmDeleteRow}
+      </div>
+      {confirmNote}
+    </SettingsSection>
+  );
+
+  const redisPermission = useRedisPermission();
+  const saveRedisPermission = useMutation({
+    mutationFn: (value: boolean) => api.setSetting(permission, value),
+    onSuccess: (_, value) => client.setQueryData(agentKey, value),
+    onError: error => toast.error("Redis 设置保存失败", { description: String(error) }),
+  });
+  const redisRow = (
+    <SettingRow label="Redis 只读命令" description="允许 Agent 在 Redis 页面执行 GET、TTL 等只读命令，命令和结果会发送给所选 AI 服务。">
+      <Switch label="Redis 只读命令" enabled={redisPermission.data === true} disabled={!native || saveRedisPermission.isPending} onChange={v => saveRedisPermission.mutate(v)} />
+    </SettingRow>
+  );
+  const redisBlock = (
+    <SettingsSection title="Redis 自动执行">
+      <div className="divide-y divide-border">{redisRow}</div>
+    </SettingsSection>
+  );
+
+  const editorFontSizeRow = (
+    <SettingRow label="编辑器字号" description="SQL 编辑器的默认字号。">
+      <Select aria-label="编辑器字号" value={editorFontSize} onChange={(event) => setSettings({ editorFontSize: Number(event.target.value) })}>
+        {[12, 13, 14, 15, 16].map((size) => <option key={size} value={size}>{size} px</option>)}
+      </Select>
+    </SettingRow>
+  );
+  const editorLineNumbersRow = (
+    <SettingRow label="显示行号" description="在编辑器左侧显示行号，方便定位报错。">
+      <Switch label="显示行号" enabled={editorLineNumbers} onChange={(value) => setSettings({ editorLineNumbers: value })} />
+    </SettingRow>
+  );
+  const editorHighlightLineRow = (
+    <SettingRow label="高亮当前行" description="用浅色背景标记光标所在行。">
+      <Switch label="高亮当前行" enabled={editorHighlightLine} onChange={(value) => setSettings({ editorHighlightLine: value })} />
+    </SettingRow>
+  );
+  const editorWordWrapRow = (
+    <SettingRow label="自动换行" description="长语句随编辑区宽度折行，不改变 SQL 内容。">
+      <Switch label="自动换行" enabled={editorWordWrap} onChange={(value) => setSettings({ editorWordWrap: value })} />
+    </SettingRow>
+  );
+  const editorAutoCompleteRow = (
+    <SettingRow label="自动补全" description="输入时提示表名、字段和关键字，关闭后仍可手动触发。">
+      <Switch label="自动补全" enabled={editorAutoComplete} onChange={(value) => setSettings({ editorAutoComplete: value })} />
+    </SettingRow>
+  );
+  const editorBlock = (
+    <SettingsSection title="SQL 编辑器">
+      <div className="divide-y divide-border">
+        {editorFontSizeRow}
+        {editorLineNumbersRow}
+        {editorHighlightLineRow}
+        {editorWordWrapRow}
+        {editorAutoCompleteRow}
+      </div>
+    </SettingsSection>
+  );
+
+  const formatKeywordCaseRow = (
+    <SettingRow label="关键字大小写" description="点击「格式化」时应用，保留表名和字段名的大小写。">
+      <Select
+        aria-label="关键字大小写"
+        value={formatKeywordCase}
+        onChange={(event) => setSettings({ formatKeywordCase: event.target.value === "lower" ? "lower" : "upper" })}
+      >
+        <option value="upper">大写 SELECT</option>
+        <option value="lower">小写 select</option>
+      </Select>
+    </SettingRow>
+  );
+  const formatIndentSizeRow = (
+    <SettingRow label="缩进宽度" description="用于编辑器缩进和 SQL 格式化。">
+      <Select
+        aria-label="缩进宽度"
+        value={formatIndentSize}
+        onChange={(event) => setSettings({ formatIndentSize: event.target.value === "4" ? 4 : 2 })}
+      >
+        <option value={2}>2 个空格</option>
+        <option value={4}>4 个空格</option>
+      </Select>
+    </SettingRow>
+  );
+  const formatPreviewBlock = (
+    <div className="mt-3 border-t border-border pt-3">
+      <p className="mb-2 text-[11px] text-muted-foreground">格式化预览</p>
+      <pre className="overflow-auto rounded-lg bg-panel-subtle px-3 py-2.5 font-mono text-[11px] leading-5 text-foreground">
+        {formatSql("select id, title, price from products where stock > 0", { keywordCase: formatKeywordCase, indentSize: formatIndentSize })}
+      </pre>
+    </div>
+  );
+  const formatBlock = (
+    <SettingsSection title="SQL 格式化">
+      <div className="divide-y divide-border">
+        {formatKeywordCaseRow}
+        {formatIndentSizeRow}
+      </div>
+      {formatPreviewBlock}
+    </SettingsSection>
+  );
+
   const readonlyBlock = (
     <SettingsSection title="连接保护">
       <div className="divide-y divide-border">
@@ -466,6 +661,11 @@ export function SettingsPage() {
   const databaseContent = (
     <div className="space-y-3">
       <SettingsCard>
+        {tableDisplayBlock}
+        {confirmBlock}
+        {redisBlock}
+        {editorBlock}
+        {formatBlock}
         <SettingsSection title="数据浏览">
           <div className="divide-y divide-border">
             {pageSizeRow}
@@ -576,6 +776,50 @@ export function SettingsPage() {
                       )}
                       {groupCategory.id === "database" && (
                         <SettingsCard>
+                          {(has("show_table_comments") || has("show_field_types")) && (
+                            <SettingsSection title="表与查询结果">
+                              <div className="divide-y divide-border">
+                                {has("show_table_comments") && showTableCommentsRow}
+                                {has("show_field_types") && showFieldTypesRow}
+                              </div>
+                            </SettingsSection>
+                          )}
+                          {(has("confirm_query") || has("confirm_insert") || has("confirm_update") || has("confirm_delete")) && (
+                            <SettingsSection title="AI SQL 二次确认" aside="开启后，执行前弹窗确认">
+                              <div className="divide-y divide-border">
+                                {has("confirm_query") && confirmQueryRow}
+                                {has("confirm_insert") && confirmInsertRow}
+                                {has("confirm_update") && confirmUpdateRow}
+                                {has("confirm_delete") && confirmDeleteRow}
+                              </div>
+                              {confirmNote}
+                            </SettingsSection>
+                          )}
+                          {has("redis_auto") && (
+                            <SettingsSection title="Redis 自动执行">
+                              <div className="divide-y divide-border">{redisRow}</div>
+                            </SettingsSection>
+                          )}
+                          {(has("editor_font_size") || has("editor_line_numbers") || has("editor_highlight_line") || has("editor_word_wrap") || has("editor_auto_complete")) && (
+                            <SettingsSection title="SQL 编辑器">
+                              <div className="divide-y divide-border">
+                                {has("editor_font_size") && editorFontSizeRow}
+                                {has("editor_line_numbers") && editorLineNumbersRow}
+                                {has("editor_highlight_line") && editorHighlightLineRow}
+                                {has("editor_word_wrap") && editorWordWrapRow}
+                                {has("editor_auto_complete") && editorAutoCompleteRow}
+                              </div>
+                            </SettingsSection>
+                          )}
+                          {(has("format_keyword_case") || has("format_indent_size")) && (
+                            <SettingsSection title="SQL 格式化">
+                              <div className="divide-y divide-border">
+                                {has("format_keyword_case") && formatKeywordCaseRow}
+                                {has("format_indent_size") && formatIndentSizeRow}
+                              </div>
+                              {formatPreviewBlock}
+                            </SettingsSection>
+                          )}
                           {(has("page_size") || has("query_timeout")) && (
                             <SettingsSection title="数据浏览">
                               <div className="divide-y divide-border">

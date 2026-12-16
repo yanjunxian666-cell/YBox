@@ -26,7 +26,7 @@ export function Topbar({ onSearch, onOverview, onSql, onEr, showInspectorToggle,
           <Database className="size-3.5 shrink-0 text-muted-foreground" />
           {connectionName && <span className="hidden max-w-[16ch] truncate text-muted-foreground @min-[530px]:inline">{connectionName}</span>}
           {connectionName && database && <ChevronRight className="hidden size-3 shrink-0 text-muted-foreground @min-[530px]:block" />}
-          <span className="truncate font-semibold">{database || connectionName || "数据库工作区"}</span>
+          <span className="truncate font-semibold">{database || connectionName || "SQL 工作区"}</span>
           {schema && schema !== database && <><ChevronRight className="hidden size-3 shrink-0 text-muted-foreground @min-[640px]:block" /><span className="hidden truncate text-muted-foreground @min-[640px]:inline">{schema}</span></>}
         </div>
       </div>

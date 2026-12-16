@@ -19,6 +19,8 @@ export interface AgentRun {
   trace: string[];
   log: (line: string) => void;
   refresh: () => void;
+  /** Resolve with false to reject an SQL step before it reaches the database. */
+  confirmSql?: (sql: string) => Promise<boolean>;
 }
 
 interface Step {
@@ -48,6 +50,7 @@ function redactRow(row: Record<string, unknown>) {
 }
 
 function describe(tool: unknown, table: unknown, command: unknown, sql: unknown) {
+  if (tool === "redis") return "Redis · " + JSON.stringify(command);
   if (tool === "tables") return "查看表名";
   if (tool === "columns") return typeof table === "string" && table ? `查看列 · ${table}` : "查看列";
   if (tool === "sql") return typeof sql === "string" && sql.trim() ? `SQL · ${sql}` : "SQL";
@@ -58,6 +61,8 @@ function describe(tool: unknown, table: unknown, command: unknown, sql: unknown)
 
 // A changed session cannot be recovered by the model, so it still ends the task.
 class SessionEnded extends Error {}
+// The user explicitly rejected an SQL step; stop the task instead of asking the model to retry.
+class SqlRejected extends Error {}
 
 async function verifySession(target: Target, signal: AbortSignal) {
   const sessions = await api.listSessions();
@@ -83,6 +88,12 @@ async function runTool(
   if (tool === "finish") throw new Error("finish 需要提供非空 answer");
   if (!target) throw new Error("当前没有已连接的数据库，可改用系统诊断或直接 finish");
   const { id, database, schema, connectedAt } = target;
+  if (target.dialect === "redis") {
+    if (tool !== "redis" || !Array.isArray(args.command) || !args.command.every(a => typeof a === "string")) {
+      throw new Error("请使用 Redis 只读命令数组");
+    }
+    return preview(await invoke("redis_agent_read", { token: connectedAt, args: args.command }));
+  }
   await verifySession(target, signal);
   if (tool === "tables") {
     const names = (await api.listTables(id, database, schema)).map(t => t.name);
@@ -104,6 +115,11 @@ async function runTool(
     // Whitespace-only edits are still the same statement.
     const key = sql.replace(/\s+/g, " ").trim();
     if (executed.has(key)) throw new Error("已阻止重复 SQL，请改写语句或直接 finish");
+    if (run.confirmSql && !(await run.confirmSql(sql))) {
+      signal.throwIfAborted();
+      throw new SqlRejected("已取消执行该 SQL，后续操作已停止");
+    }
+    signal.throwIfAborted();
     const queryId = crypto.randomUUID();
     const cancel = () => { void api.cancelQuery(queryId).catch(() => undefined); };
     signal.addEventListener("abort", cancel, { once: true });
@@ -157,7 +173,7 @@ export async function runAgent(config: AssistantConfig, task: string, run: Agent
       result = await runTool(tool, { table, command, sql }, run, executed);
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof SessionEnded) throw error;
+      if (error instanceof SessionEnded || error instanceof SqlRejected) throw error;
       result = `错误：${message(error)}`;
     }
     signal.throwIfAborted();

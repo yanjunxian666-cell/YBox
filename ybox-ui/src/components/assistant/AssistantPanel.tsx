@@ -2,13 +2,15 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { recentContext } from "./context";
 import { useQueryClient } from "@tanstack/react-query";
 import { runAgent, targetLabel, type AgentRun, type Target } from "./agent";
-import { Copy, LoaderCircle, Send, Sparkles, SquarePen, X } from "lucide-react";
+import { AlertTriangle, Copy, LoaderCircle, Send, Sparkles, SquarePen, X } from "lucide-react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { Button } from "../ui/Button";
 import { Textarea } from "../ui/Input";
 import { cn } from "../../lib/utils";
 import { isTauri } from "../../services/tauri";
+import { useWorkspace } from "../../stores/workspace";
+import { requiresAgentSqlConfirmation } from "../sql-workspace/sql-utils";
 import { assistantApi, assistantError, providers, useAssistantConfig, type AssistantConfig, type ChatMessage } from "./assistant-api";
 
 interface Conversation {
@@ -67,6 +69,8 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
   const [enabled, setEnabled] = useState(false);
   const [trace, setTrace] = useState<string[]>([]);
   const [runId, setRunId] = useState(0);
+  const [pendingSql, setPendingSql] = useState<string | null>(null);
+  const sqlConfirm = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const targetKey = JSON.stringify(target);
   useEffect(() => {
@@ -95,7 +99,30 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
 
   useEffect(() => {
     scrollTarget.current?.scrollIntoView({ block: "end" });
-  }, [messages, pending, error, trace]);
+  }, [messages, pending, error, trace, pendingSql]);
+
+  function settleSqlConfirm(confirmed: boolean) {
+    const current = sqlConfirm.current;
+    sqlConfirm.current = null;
+    setPendingSql(null);
+    current?.resolve(confirmed);
+  }
+
+  function confirmAgentSql(sql: string, signal: AbortSignal) {
+    const preferences = useWorkspace.getState();
+    const needed = requiresAgentSqlConfirmation(sql, target?.dialect, {
+      query: preferences.confirmSqlQuery,
+      insert: preferences.confirmSqlInsert,
+      update: preferences.confirmSqlUpdate,
+      delete: preferences.confirmSqlDelete,
+    });
+    if (!needed || signal.aborted) return Promise.resolve(!signal.aborted);
+    return new Promise<boolean>((resolve) => {
+      settleSqlConfirm(false);
+      sqlConfirm.current = { resolve };
+      setPendingSql(sql);
+    });
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -103,6 +130,7 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
     if (enabled) {
       const control = new AbortController();
       controller.current = control;
+      control.signal.addEventListener("abort", () => settleSqlConfirm(false), { once: true });
       setEnabled(false);
       setRunId((id) => id + 1);
       const lines = [targetLabel(target)];
@@ -111,6 +139,7 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
         target,
         signal: control.signal,
         trace: lines,
+        confirmSql: (sql) => confirmAgentSql(sql, control.signal),
         log: line => {
           if (control.signal.aborted) return;
           lines.push(line);
@@ -253,7 +282,7 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
               </label>
             )}
             {enabled && <p className="mt-1 break-all leading-5 text-muted-foreground">
-              {targetLabel(target)} · 本次自动执行 SQL（可修改或删除数据），并向 {configured.model} 发送表结构、SQL、查询结果（每次最多 20 行）和本机诊断结果，不再询问。
+              {target?.dialect === "redis" ? <>{targetLabel(target)} · 仅允许 Redis 只读命令，命令、结果及本机诊断结果会发送给 {configured.model}。</> : !target ? <>未授权数据库访问，仅可进行本机诊断，结果会发送给 {configured.model}。</> : <>{targetLabel(target)} · 本次由 Agent 自动执行 SQL（可修改或删除数据），是否二次确认取决于「设置 → 数据库 → AI SQL 二次确认」。将向 {configured.model} 发送表结构、SQL、查询结果（每次最多 20 行）和本机诊断结果。</>}
             </p>}
           </div>
           <Textarea
@@ -279,6 +308,34 @@ export function AssistantPanel({ onConfigure, onClose, target }: { onConfigure: 
             </Button>
           </div>
         </form>
+      )}
+
+      {pendingSql !== null && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4" role="presentation">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="agent-sql-confirm-title"
+            className="w-full max-w-xl overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
+          >
+            <div className="flex items-start gap-3 border-b border-border px-5 py-4">
+              <div className="rounded-lg bg-warning-soft p-2 text-warning">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 id="agent-sql-confirm-title" className="text-sm font-semibold">确认执行 Agent SQL</h2>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  Agent 请求执行以下 SQL，是否继续？只读连接仍会被后端拒绝，已执行的修改不会回滚。
+                </p>
+              </div>
+            </div>
+            <pre className="max-h-72 overflow-auto bg-background p-4 font-mono text-[11px] leading-5 text-foreground">{pendingSql}</pre>
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <Button type="button" variant="secondary" size="sm" onClick={() => settleSqlConfirm(false)}>取消</Button>
+              <Button type="button" variant="default" size="sm" onClick={() => settleSqlConfirm(true)}>确认执行</Button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

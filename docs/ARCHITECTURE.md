@@ -45,7 +45,9 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.94。前端使用 Vite 7
 
 浏览器预览环境没有 Tauri IPC。`isTauri()` 为 false 时，服务层会返回明确错误，而不是生成模拟数据库结果。
 
-连接向导的已支持类型、计划类型和服务器入口由前端目录集中声明。类型网格只允许 MySQL、PostgreSQL 和 SQLite 进入表单；URI 只解析这三种受支持协议。数据库/模式仍由 Rust 枚举并验证。
+连接向导的已支持类型、计划类型和服务器入口由前端目录集中声明。MySQL、PostgreSQL 和 SQLite 使用 SQL 连接表单，数据库与模式由 Rust 枚举并验证。
+
+Redis 使用独立的 RedisDialog 和 RedisPage。redis-api.ts 解析 redis:// 和 rediss:// 并按类型分页读取。redis_store.rs 管理独立凭据、配置和活动会话，切库或重连会更换令牌。后端按命令和连接只读属性校验请求，Agent 使用独立入口校验开关、只读命令和结果大小。
 
 ## 3. 后端模块
 
@@ -130,7 +132,7 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 - 标签页恢复与持久化。
 - 活动栏、连接/数据库侧栏、标签工作区、按需检查器和状态栏组合。
 
-`stores/workspace.ts` 使用 Zustand persist。`ybox-workspace` 键保存主题、分页/超时偏好和默认只读选项；完整标签页快照另外写入 Rust `workspace` 存储。快照中的每个标签页都带有 `connection_id`、`database` 和可选的 `schema`，恢复时沿用各标签页自己的目标上下文，旧快照缺少这些字段时才回退到全局值。
+`stores/workspace.ts` 使用 Zustand persist。`ybox-workspace` 键保存主题、导航、分页/超时、默认只读，以及表注释/字段类型显示、AI SQL 二次确认、SQL 编辑器（字号、行号、当前行高亮、换行、补全）和 SQL 格式化（关键字大小写、缩进宽度）偏好；完整标签页快照另外写入 Rust `workspace` 存储。快照中的每个标签页都带有 `connection_id`、`database` 和可选的 `schema`，恢复时沿用各标签页自己的目标上下文，旧快照缺少这些字段时才回退到全局值。
 
 数据库偏好通过 Zustand 接入数据浏览和 SQL 工作区：数据浏览器以偏好值初始化每页条数，SQL 执行以偏好值设置超时。设置页还可将偏好写入本地 `ybox.db`。
 
@@ -140,7 +142,7 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 
 `components/connections/` 将连接创建拆成独立模块：
 
-- `connection-catalog.ts`：连接类型目录、默认端口/用户名和可用性标记。MySQL、PostgreSQL、SQLite 可用；SQL Server、Oracle、MariaDB、MongoDB、Redis 和服务器工具均为计划类型。
+- `connection-catalog.ts`：连接类型目录、默认端口/用户名和可用性标记。MySQL、PostgreSQL、SQLite 和 Redis 可用。SQL Server、Oracle、MariaDB、MongoDB 和服务器工具均为计划类型。
 - `ConnectionTypePicker.tsx`：可搜索类型网格和编辑时的受支持类型切换。
 - `connection-uri.ts`：解析 MySQL、PostgreSQL/PostgreSQL SQL 和 SQLite URI；不支持的协议或错误地址返回明确错误。
 - `ConnectionDialog.tsx`：两步表单、常规/SSH 标签、密码显隐、高级选项、测试与保存。
@@ -184,7 +186,9 @@ ER 模块位于 `components/er-diagram/`：
 
 快捷键为 `F5` 或 `Ctrl/Cmd+Enter`；编辑器有选区时优先执行选中内容。执行计划每次只接受一条只读语句，通过添加 `EXPLAIN` 生成原始结果，不做图形化计划渲染。停止通过 `cancel_query` 发送客户端取消信号，语义见 3.4。
 
-每个工作区标签保存一条 SQL 草稿，按 `connectionId.database.schema` 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下；新建查询由应用外壳打开新标签。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据；格式化使用前端轻量规则，不保证覆盖所有数据库方言。
+每个工作区标签保存一条 SQL 草稿，按 `connectionId.database.schema` 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下；新建查询由应用外壳打开新标签。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据，编辑器字号、行号、当前行高亮、换行和补全开关读取工作区偏好；格式化由 `sql-utils.ts` 的 `formatSql` 完成，支持关键字大小写与缩进宽度（同时用于设置页预览），属于前端轻量规则，不保证覆盖所有数据库方言。
+
+执行 SQL 前按语句类别应用确认偏好：`SELECT/SHOW/DESC/WITH/EXPLAIN` 只读语句归为 read，`INSERT/REPLACE`、`UPDATE`、`DELETE` 分别归为 insert/update/delete，DDL 与无法识别的语句归为 structural。手动执行受写入开关控制，结构变更、含写入的多语句始终确认；Agent 执行则读取查询/新增/修改/删除四个开关，structure 始终确认。
 
 ### 4.8 AI 对话与 Agent
 
@@ -193,8 +197,19 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - `prepare_chat` 在后端注入系统提示并校验消息数量（32 条以内，含系统消息）、角色交替与 120 KB 体积上限；普通对话不带任何本地数据，Agent 模式使用独立的工具提示。
 - Agent 工具循环在 `agent.ts` 中执行：模型每轮返回一个 JSON 指令，支持 `tables`、`columns`、`sql`、`system`（Windows 固定只读诊断，由 `operations::agent_diagnostic` 执行）和 `finish`。最多 5 步，SQL 结果每次最多回传 20 行，空白等价重复 SQL 会被拦截；工具错误作为步骤结果回传模型修正，数据库会话断开或重连时直接终止。
 - `runAgent` 调用 `execute_sql` 时携带 `agent_session`（连接时间），后端要求会话未变化、单条 SQL 且拒绝 Dangerous/Unknown；只读连接仍由后端拒绝写入。
+- Agent 执行 SQL 前通过 `AgentRun.confirmSql` 回调按「AI SQL 二次确认」偏好请求确认；面板弹出确认框，用户拒绝会以 `SqlRejected` 终止当前任务，结构变更始终确认。
 - `ChatRequests` 以请求 ID 保存 `CancellationToken`。前端每轮模型调用生成请求 ID，点击「停止后续操作」时调用 `cancel_ai_chat` 触发取消，`send_ai_chat` 通过 `tokio::select!` 中断在途请求；前端同时取消当前 SQL 查询。
 - 执行记录保存在消息对象的 `trace` 字段中，仅在本地内存中保留；消息发送给 AI 前会裁剪为 `{role, content}`，不包含执行记录。
+
+### 4.9 工具箱
+
+`pages/ToolboxPage.tsx` 仅包含两个工具，组件与 IPC 封装位于 `components/toolbox/`：
+
+- **二维码**（`QrCodeTool.tsx`）：使用本地 npm 包 `qrcode` 在 WebView 内生成 PNG/SVG，不发起网络请求、不上传内容；支持尺寸、纠错级别、格式与边框调整，并对超长内容给出本地化错误提示。
+- **Wi-Fi 测速**（`SpeedTestTool.tsx` + Rust `speed_test.rs`）：提供国内节点（腾讯云开源镜像：延迟、下载）与国外节点（jsDelivr：延迟、下载；Cloudflare：上传，httpbun：小包备用）预设。前端按延迟 → 下载 → 上传分阶段调用 `wifi_speed_latency`、`wifi_speed_download`、`wifi_speed_upload`，阶段结果即时显示，各阶段共享 runId，停止或卸载时调用 wifi_speed_cancel 取消请求。预热后收集 3 至 5 个延迟样本。仅在主上传节点未发送数据时改用 httpbun 校验小包，结果标为 smallSample，国内节点不上传。
+- 可视化部分由 `SpeedGauge.tsx`（渐变弧形仪表盘与动态指针）和 `SpeedChart.tsx`（SVG 实时速度曲线）组成：后端在下载分块读取和流式上传过程中通过 `speed-test-progress` 事件按约 120 ms 间隔上报下载区间速度或上传累计估算速度，前端监听后驱动仪表盘与曲线；测速结束后可在下载 / 上传仪表间切换（国内节点无上传数据时禁用）。上传请求显式携带 `Content-Length` 以兼容公共测试节点。测速结果只保存在组件内存中，不写入本地存储。
+- **IP 信息**（`ip_info.rs` + 测速页顶部卡片）：进入 Wi-Fi 测速页自动调用 `lookup_ip_info`，依次尝试 `myip.ipip.net`（中文文本解析）与 `ipinfo.io/json`（JSON 解析），返回公网 IP、IPv4/IPv6、国家/地区、运营商、时区与数据来源，支持重新识别与复制 IP。查询地址固定为 HTTPS，沿用地址解析校验与地址固定、禁止重定向，响应体限制 64 KB。归属地卡片可点击触发 `open_ip_map`：后端校验并构造高德地图 URI 搜索链接（`uri.amap.com/search`），通过系统默认浏览器打开（Windows 使用 `rundll32 url.dll,FileProtocolHandler`，macOS `open`，Linux `xdg-open`）。
+- 测速地址固定为 HTTPS 公共节点，后端沿用 `checked_destination` 校验并固定解析地址、禁止重定向，避免访问内网或保留地址；单个指标失败不会丢弃其他已取得的结果。
 
 ## 5. 数据与安全边界
 

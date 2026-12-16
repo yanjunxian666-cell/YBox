@@ -30,7 +30,9 @@ anyhow = "1"
 sqlparser = "0.59"
 base64 = "0.22"
 url = "2"
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "json"] }
+futures-util = "0.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "json", "stream"] }
+redis = { version = "0.32.7", default-features = false, features = ["tokio-native-tls-comp"] }
 
 [dev-dependencies]
 tempfile = "3"

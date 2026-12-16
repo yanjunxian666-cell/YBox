@@ -28,7 +28,7 @@ const quickActions = [
   { id: "query", label: "新建查询", description: "打开 SQL 编辑器", icon: TerminalSquare },
   { id: "testing", label: "API 请求", description: "调试并保存 HTTP 用例", icon: FlaskConical },
   { id: "operations", label: "服务器运维", description: "SSH、文件与 Docker", icon: Monitor },
-  { id: "toolbox", label: "工具箱", description: "编码、格式化等常用工具", icon: Wrench },
+  { id: "toolbox", label: "工具箱", description: "二维码生成与 Wi-Fi 测速", icon: Wrench },
 ] as const;
 
 export function HomeDashboard({

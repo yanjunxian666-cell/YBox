@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,7 +45,7 @@ function session(activeDatabase: string, connectedDatabases: string[]): SessionI
   };
 }
 
-function renderTree() {
+function renderTree(filter = "") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const onOpenData = vi.fn();
   const onOpenTable = vi.fn();
@@ -60,7 +60,7 @@ function renderTree() {
         connection={connection}
         database={database}
         schema={schema}
-        filter=""
+        filter={filter}
         onOpenData={onOpenData}
         onOpenTable={onOpenTable}
         onOpenSql={onOpenSql}
@@ -79,6 +79,7 @@ function renderTree() {
 }
 
 beforeEach(() => {
+  useWorkspace.setState({ showTableComments: true });
   useWorkspace.getState().setConnection(connection.id, "primary", "public");
   vi.mocked(api.listSessions).mockResolvedValue([session("primary", ["primary"])]);
   vi.mocked(api.listDatabases).mockResolvedValue([{ name: "primary" }, { name: "analytics" }]);
@@ -169,6 +170,20 @@ describe("DatabaseTree", () => {
     expect(api.selectDatabase).not.toHaveBeenCalled();
     expect(api.disconnectDatabase).not.toHaveBeenCalled();
     expect(api.listTables).toHaveBeenCalledExactlyOnceWith(connection.id, "primary", "public");
+  });
+
+  it("shows table comments and matches them in the object filter", async () => {
+    vi.mocked(api.listTables).mockResolvedValue([
+      { name: "users", kind: "BASE TABLE", schema: "public", comment: "客户资料" },
+    ]);
+    renderTree("客户");
+
+    expect(await screen.findByTitle("users · 客户资料 · 浏览数据")).toBeVisible();
+    expect(screen.getByText("客户资料")).toBeVisible();
+
+    act(() => { useWorkspace.setState({ showTableComments: false }); });
+    expect(screen.queryByTitle("users · 客户资料 · 浏览数据")).not.toBeInTheDocument();
+    expect(screen.queryByText("客户资料")).not.toBeInTheDocument();
   });
 
   it("disconnects each database independently and leaves the catalog and tabs available", async () => {
