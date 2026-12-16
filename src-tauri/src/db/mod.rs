@@ -611,9 +611,14 @@ pub async fn get_overview(
             )
         }
         DatabaseType::Sqlite => {
-            let file = sqlx::query_scalar::<_, String>("SELECT file FROM pragma_database_list WHERE name='main'")
-                .fetch_optional(pool.any()?).await?;
-            let size = file.and_then(|path| std::fs::metadata(path).ok()).map(|value| value.len() as i64);
+            let file = sqlx::query_scalar::<_, String>(
+                "SELECT file FROM pragma_database_list WHERE name='main'",
+            )
+            .fetch_optional(pool.any()?)
+            .await?;
+            let size = file
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|value| value.len() as i64);
             (size, None, Some("UTF-8".into()))
         }
     };
@@ -795,7 +800,9 @@ pub async fn insert_row(
         &request.table,
     )
     .await?;
-    if !metadata.capabilities.insert { return Err(AppError::validation("Object does not support insert")); }
+    if !metadata.capabilities.insert {
+        return Err(AppError::validation("Object does not support insert"));
+    }
     if request.values.is_empty() {
         return Err(AppError::validation("At least one value is required"));
     }
@@ -806,14 +813,30 @@ pub async fn insert_row(
         &request.table,
     );
     // Older clients submitted null for generated fields. Keep intentional NULLs elsewhere.
-    let columns: Vec<&String> = request.values.iter().filter_map(|(name, value)| {
-        let generated = value.is_none() && metadata.columns.iter().any(|c| c.name == *name &&
-            (c.auto_increment || c.default_value.as_deref().is_some_and(|d| d.to_ascii_lowercase().starts_with("nextval("))));
-        (!generated).then_some(name)
-    }).collect();
+    let columns: Vec<&String> = request
+        .values
+        .iter()
+        .filter_map(|(name, value)| {
+            let generated = value.is_none()
+                && metadata.columns.iter().any(|c| {
+                    c.name == *name
+                        && (c.auto_increment
+                            || c.default_value
+                                .as_deref()
+                                .is_some_and(|d| d.to_ascii_lowercase().starts_with("nextval(")))
+                });
+            (!generated).then_some(name)
+        })
+        .collect();
     if columns.is_empty() {
-        let defaults = if database_type == DatabaseType::Mysql { "() VALUES ()" } else { "DEFAULT VALUES" };
-        return pool.execute(&format!("INSERT INTO {target} {defaults}"), &[]).await;
+        let defaults = if database_type == DatabaseType::Mysql {
+            "() VALUES ()"
+        } else {
+            "DEFAULT VALUES"
+        };
+        return pool
+            .execute(&format!("INSERT INTO {target} {defaults}"), &[])
+            .await;
     }
     let names = columns
         .iter()
@@ -833,7 +856,10 @@ pub async fn insert_row(
         .collect::<AppResult<Vec<_>>>()?
         .join(", ");
     let insert_sql = format!("INSERT INTO {target} ({names}) VALUES ({placeholders})");
-    let values: Vec<_> = columns.iter().map(|name| request.values[*name].as_deref()).collect();
+    let values: Vec<_> = columns
+        .iter()
+        .map(|name| request.values[*name].as_deref())
+        .collect();
     pool.execute(&insert_sql, &values).await
 }
 
@@ -857,7 +883,9 @@ pub async fn update_row(
         &request.table,
     )
     .await?;
-    if !metadata.capabilities.update { return Err(AppError::validation("Object does not support update")); }
+    if !metadata.capabilities.update {
+        return Err(AppError::validation("Object does not support update"));
+    }
     let target = qualified_table(
         database_type,
         &request.database,
@@ -904,7 +932,9 @@ pub async fn delete_rows(
         &request.table,
     )
     .await?;
-    if !metadata.capabilities.delete { return Err(AppError::validation("Object does not support delete")); }
+    if !metadata.capabilities.delete {
+        return Err(AppError::validation("Object does not support delete"));
+    }
     let target = qualified_table(
         database_type,
         &request.database,
@@ -1449,25 +1479,38 @@ mod tests {
         let token = CancellationToken::new();
         let sibling = CancellationToken::new();
         let other = CancellationToken::new();
-        sessions.register_query(
-            "query-one".into(),
-            "conn".into(),
-            "first".into(),
-            token.clone(),
-        ).unwrap();
-        sessions.register_query(
-            "query-two".into(),
-            "conn".into(),
-            "second".into(),
-            sibling.clone(),
-        ).unwrap();
-        sessions.register_query(
-            "query-three".into(),
-            "other-conn".into(),
-            "first".into(),
-            other.clone(),
-        ).unwrap();
-        assert!(sessions.register_query("query-one".into(), "other".into(), "db".into(), CancellationToken::new()).is_err());
+        sessions
+            .register_query(
+                "query-one".into(),
+                "conn".into(),
+                "first".into(),
+                token.clone(),
+            )
+            .unwrap();
+        sessions
+            .register_query(
+                "query-two".into(),
+                "conn".into(),
+                "second".into(),
+                sibling.clone(),
+            )
+            .unwrap();
+        sessions
+            .register_query(
+                "query-three".into(),
+                "other-conn".into(),
+                "first".into(),
+                other.clone(),
+            )
+            .unwrap();
+        assert!(sessions
+            .register_query(
+                "query-one".into(),
+                "other".into(),
+                "db".into(),
+                CancellationToken::new()
+            )
+            .is_err());
         sessions.cancel_scoped_queries("conn", Some("first"));
         assert!(token.is_cancelled());
         assert!(!sibling.is_cancelled());

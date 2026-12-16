@@ -415,7 +415,10 @@ async fn request_metadata(
         "--show-error",
         "--head",
         "--globoff",
-        "--noproxy", "*", "--connect-to", &connect,
+        "--noproxy",
+        "*",
+        "--connect-to",
+        &connect,
         "--proto",
         "=http,https",
         "--max-time",
@@ -450,7 +453,10 @@ async fn request_metadata(
 }
 
 #[tauri::command]
-pub async fn check_website(url: String, allow_private: Option<bool>) -> Result<WebsiteResult, String> {
+pub async fn check_website(
+    url: String,
+    allow_private: Option<bool>,
+) -> Result<WebsiteResult, String> {
     request_metadata(&url, false, allow_private.unwrap_or(false))
         .await
         .map(|(website, _)| website)

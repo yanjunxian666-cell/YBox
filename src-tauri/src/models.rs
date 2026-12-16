@@ -99,6 +99,8 @@ pub struct ColumnInfo {
     pub data_type: String,
     #[serde(skip)]
     pub postgres_bind_type: Option<String>,
+    #[serde(skip)]
+    pub postgres_generated_expression: Option<String>,
     pub length: Option<i64>,
     pub precision: Option<i64>,
     pub scale: Option<i64>,

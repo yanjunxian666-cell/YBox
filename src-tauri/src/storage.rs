@@ -89,7 +89,9 @@ impl Storage {
     }
 
     fn lock(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
-        self.connection.lock().map_err(|_| AppError::validation("Storage unavailable after an internal failure"))
+        self.connection
+            .lock()
+            .map_err(|_| AppError::validation("Storage unavailable after an internal failure"))
     }
 
     fn map_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
@@ -351,13 +353,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn poisoned_storage_returns_an_error() {
+        let storage = Storage::open(":memory:").unwrap();
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = storage.connection.lock().unwrap();
+            panic!("simulated storage failure");
+        });
+        assert!(storage.list_connections().is_err());
+    }
+
+    #[test]
     fn deduplicates_visits_without_schema() {
         let storage = Storage::open(":memory:").unwrap();
         for schema in [None, Some(String::new()), None] {
-            storage.add_recent_table(&RecentTable {
-                connection_id: "c".into(), database: "main".into(), table: "items".into(),
-                connection_name: "conn".into(), schema, visited_at: "now".into()
-            }).unwrap();
+            storage
+                .add_recent_table(&RecentTable {
+                    connection_id: "c".into(),
+                    database: "main".into(),
+                    table: "items".into(),
+                    connection_name: "conn".into(),
+                    schema,
+                    visited_at: "now".into(),
+                })
+                .unwrap();
         }
         assert_eq!(storage.list_recent_tables(10).unwrap().len(), 1);
     }
@@ -397,4 +415,3 @@ mod tests {
         assert!(!storage.list_sql_history(10).unwrap()[0].favorite);
     }
 }
-

@@ -132,6 +132,7 @@ YBox/
 | 调整 SQL 查询流程 | `SqlWorkspace.tsx` 提交查询并显示结果，`commands.rs` 记录执行历史，`db/query.rs` 负责分类、执行和取消。 |
 | 修改 API 测试界面和请求 | `TestingPage.tsx` 组织面板，`components/testing/` 管理请求和用例，`http_tools.rs` 在桌面端发出请求。 |
 | 调整 AI 对话或 Agent 执行 | `AssistantPanel.tsx` 管理对话状态，`components/assistant/agent.ts` 执行工具循环，`assistant.rs` 组装系统提示并转发请求。 |
+| 调整设置页分类、搜索或偏好 | `SettingsPage.tsx` 管理分类导航与设置项，`AssistantSettings.tsx` 管理 AI 配置，`workspace.ts` 与 `desktop.rs` 保存偏好。 |
 
 ## Windows 环境要求
 

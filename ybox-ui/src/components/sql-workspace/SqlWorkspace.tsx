@@ -380,7 +380,7 @@ export function SqlWorkspace({
         toast.error("执行计划仅支持 SELECT、SHOW、EXPLAIN 等只读语句");
         return;
       }
-    const statements = splitSqlStatements(sourceSql, connectionType);
+      const statements = splitSqlStatements(sourceSql, connectionType);
       if (!statements.length) {
         toast.error("没有可执行的 SQL 语句");
         return;

@@ -50,34 +50,55 @@ pub(crate) fn http_client(timeout: Duration) -> Result<Client, reqwest::Error> {
 fn allowed_address(ip: std::net::IpAddr, private: bool) -> bool {
     match ip.to_canonical() {
         std::net::IpAddr::V4(ip) => {
-            let [a,b,_,_] = ip.octets();
-            if a == 0 || a >= 224 || ip.is_link_local() || ip.is_documentation()
-                || (a == 100 && (64..=127).contains(&b)) || (a == 198 && matches!(b,18|19))
-                || (a == 192 && b == 0) || ip.octets() == [168,63,129,16] {
+            let [a, b, _, _] = ip.octets();
+            if a == 0
+                || a >= 224
+                || ip.is_link_local()
+                || ip.is_documentation()
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && matches!(b, 18 | 19))
+                || (a == 192 && b == 0)
+                || ip.octets() == [168, 63, 129, 16]
+            {
                 return false;
             }
             private || !(ip.is_loopback() || ip.is_private())
         }
         std::net::IpAddr::V6(ip) => {
-            let [a,b,..] = ip.segments();
+            let [a, b, ..] = ip.segments();
             (private && (ip.is_loopback() || ip.is_unique_local()))
-                || ((a & 0xe000) == 0x2000 && a != 0x2002 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8)))
+                || ((a & 0xe000) == 0x2000
+                    && a != 0x2002
+                    && !(a == 0x2001 && (b < 0x200 || b == 0xdb8)))
         }
     }
 }
 
 // Resolve once. Pin the validated destination while preserving the original host for TLS.
-pub(crate) async fn checked_destination(url: &Url, private: bool) -> Result<std::net::SocketAddr, String> {
-    let host = url.host_str().ok_or("缺少网络地址")?.trim_matches(['[',']']);
+pub(crate) async fn checked_destination(
+    url: &Url,
+    private: bool,
+) -> Result<std::net::SocketAddr, String> {
+    let host = url
+        .host_str()
+        .ok_or("缺少网络地址")?
+        .trim_matches(['[', ']']);
     let port = url.port_or_known_default().ok_or("端口无效")?;
-    let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
-        .await.map_err(|_| "地址解析超时")?.map_err(|_| "地址解析失败")?;
+    let addresses = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| "地址解析超时")?
+    .map_err(|_| "地址解析失败")?;
     let mut selected = None;
     for address in addresses {
         if !allowed_address(address.ip(), private) {
             return Err("已阻止访问本机、内网或保留地址".into());
         }
-        if selected.is_none() || address.is_ipv4() { selected = Some(address); }
+        if selected.is_none() || address.is_ipv4() {
+            selected = Some(address);
+        }
     }
     selected.ok_or_else(|| "未找到可用地址".into())
 }
@@ -106,7 +127,8 @@ fn request_headers(headers: Vec<HttpHeader>) -> Result<HeaderMap, String> {
             .map_err(|_| "请求头名称包含无效字符".to_owned())?;
         if matches!(
             name.as_str(),
-            "host" | "connection"
+            "host"
+                | "connection"
                 | "content-length"
                 | "keep-alive"
                 | "proxy-authorization"
@@ -172,9 +194,13 @@ pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, Str
     let headers = request_headers(request.headers)?;
     let timeout = Duration::from_millis(request.timeout_ms.clamp(1_000, 120_000));
     let destination = checked_destination(&url, request.allow_private).await?;
-    let client = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout).resolve(url.host_str().ok_or("缺少主机")?, destination)
-        .build().map_err(request_error)?;
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .resolve(url.host_str().ok_or("缺少主机")?, destination)
+        .build()
+        .map_err(request_error)?;
     let mut builder = client.request(method, url).headers(headers);
     if let Some(body) = payload {
         builder = builder.body(body);
@@ -273,7 +299,14 @@ mod tests {
 
     #[test]
     fn restricts_private_and_special_addresses() {
-        for host in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.1.1.2", "fd00::1", "169.254.169.254"] {
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "10.1.1.2",
+            "fd00::1",
+            "169.254.169.254",
+        ] {
             assert!(!allowed_address(host.parse().unwrap(), false));
         }
         assert!(allowed_address("10.1.1.2".parse().unwrap(), true));

@@ -35,9 +35,16 @@ pub fn column_definition_sql_no_primary_key(
 
 fn accepts_length(data_type: &str) -> bool {
     let upper = data_type.to_ascii_uppercase();
-    ["CHAR", "VARCHAR", "BINARY", "VARBINARY", "DECIMAL", "NUMERIC"]
-        .iter()
-        .any(|prefix| upper.starts_with(prefix))
+    [
+        "CHAR",
+        "VARCHAR",
+        "BINARY",
+        "VARBINARY",
+        "DECIMAL",
+        "NUMERIC",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
 }
 
 fn column_definition_sql_with_primary_key(
@@ -130,15 +137,21 @@ pub fn safe_data_type(data_type: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+fn numeric_literal(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, '.' | '-' | '+'))
+        && value.parse::<f64>().is_ok()
+}
+
 pub fn safe_default(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("NULL")
         || trimmed.eq_ignore_ascii_case("CURRENT_TIMESTAMP")
         || trimmed.eq_ignore_ascii_case("CURRENT_DATE")
         || trimmed.eq_ignore_ascii_case("CURRENT_TIME")
-        || trimmed
-            .chars()
-            .all(|character| character.is_ascii_digit() || matches!(character, '.' | '-' | '+'))
+        || numeric_literal(trimmed)
     {
         trimmed.to_string()
     } else {
@@ -242,7 +255,10 @@ pub fn mysql_create_table(
         primary_key
     );
     if let Some(charset) = charset.filter(|value| !value.trim().is_empty()) {
-        sql.push_str(&format!(" DEFAULT CHARACTER SET {}", safe_charset(charset)?));
+        sql.push_str(&format!(
+            " DEFAULT CHARACTER SET {}",
+            safe_charset(charset)?
+        ));
     }
     if let Some(collation) = collation.filter(|value| !value.trim().is_empty()) {
         sql.push_str(&format!(" COLLATE {}", safe_charset(collation)?));
@@ -327,7 +343,6 @@ pub fn mysql_create_index(
 ) -> AppResult<String> {
     create_index(
         DatabaseType::Mysql,
-        Some(database),
         database,
         table,
         name,
@@ -347,8 +362,7 @@ pub fn postgres_create_index(
 ) -> AppResult<String> {
     create_index(
         DatabaseType::Postgres,
-        Some(schema),
-        "",
+        schema,
         table,
         name,
         columns,
@@ -357,11 +371,9 @@ pub fn postgres_create_index(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Common dialect entry point mirrors the index request.
-pub fn create_index(
+fn create_index(
     database_type: DatabaseType,
-    schema: Option<&str>,
-    database: &str,
+    namespace: &str,
     table: &str,
     name: &str,
     columns: &[String],
@@ -379,20 +391,13 @@ pub fn create_index(
     for column in columns {
         validate_identifier(column)?;
     }
-    let target = super::qualified_table(database_type, database, schema, table);
+    let target = super::qualified_table(database_type, namespace, Some(namespace), table);
     let columns = columns
         .iter()
         .map(|column| quote_ident(column, database_type))
         .collect::<Vec<_>>()
         .join(", ");
-    let index_name = match database_type {
-        DatabaseType::Postgres => quote_ident(name, database_type),
-        _ => format!(
-            "{}.{}",
-            quote_ident(schema.unwrap_or(database), database_type),
-            quote_ident(name, database_type)
-        ),
-    };
+    let index_name = quote_ident(name, database_type);
     Ok(format!(
         "CREATE {} INDEX {} ON {} ({})",
         if unique { "UNIQUE" } else { "" },
@@ -481,6 +486,18 @@ mod tests {
     }
 
     #[test]
+    fn quotes_defaults_that_are_not_real_numbers() {
+        for value in ["-1", "0", "3.14", "+2"] {
+            assert_eq!(safe_default(value), value);
+        }
+        for value in ["--", "-", "+", ".", "1-2", "1.2.3", "abc"] {
+            assert_eq!(safe_default(value), quote_literal(value), "{value}");
+        }
+        assert_eq!(safe_default("current_timestamp"), "current_timestamp");
+        assert_eq!(safe_default("NULL"), "NULL");
+    }
+
+    #[test]
     fn rejects_invalid_column_length() {
         let column = ColumnDefinition {
             name: "name".into(),
@@ -510,6 +527,8 @@ mod tests {
         let postgres = postgres_column_definition(&column).unwrap();
         assert!(postgres.contains("VARCHAR(64)"));
         assert!(!postgres.contains("COMMENT"));
-        assert!(mysql_column_definition(&column).unwrap().contains("COMMENT 'display name'"));
+        assert!(mysql_column_definition(&column)
+            .unwrap()
+            .contains("COMMENT 'display name'"));
     }
 }

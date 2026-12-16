@@ -73,8 +73,7 @@ export function AssistantSettings() {
   }
 
   return (
-    <section aria-labelledby="assistant-settings-title" className="@container min-w-0 rounded-xl border border-border bg-panel p-4">
-      <h2 id="assistant-settings-title" className="mb-4 text-base font-semibold">AI 助手</h2>
+    <section aria-label="AI 助手" className="@container min-w-0 rounded-2xl border border-border bg-panel p-5">
       <form onSubmit={save} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border pb-4">
           <div>

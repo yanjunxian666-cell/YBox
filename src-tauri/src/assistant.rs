@@ -19,6 +19,18 @@ const MAX_MESSAGE_BYTES: usize = 120_000;
 #[derive(Default)]
 pub struct ChatRequests(Mutex<HashMap<String, CancellationToken>>);
 
+fn register_chat_request(
+    requests: &mut HashMap<String, CancellationToken>,
+    request_id: String,
+    token: CancellationToken,
+) -> AppResult<()> {
+    if requests.contains_key(&request_id) {
+        return Err(AppError::validation("AI 请求标识重复，请重试"));
+    }
+    requests.insert(request_id, token);
+    Ok(())
+}
+
 fn validated_request_id(input: &str) -> AppResult<String> {
     let input = input.trim();
     if input.is_empty()
@@ -100,13 +112,16 @@ impl AssistantConfig {
         Ok(endpoint)
     }
 
-    fn credential_entry(&self) -> AppResult<Entry> {
-        let account = format!(
+    fn credential_account(&self) -> AppResult<String> {
+        Ok(format!(
             "{}:{}",
             self.provider.credential_prefix(),
             self.completion_url()?
-        );
-        Ok(Entry::new(CREDENTIAL_SERVICE, &account)?)
+        ))
+    }
+
+    fn credential_entry(&self) -> AppResult<Entry> {
+        Ok(Entry::new(CREDENTIAL_SERVICE, &self.credential_account()?)?)
     }
 
     fn stored_key(&self) -> AppResult<Option<String>> {
@@ -316,6 +331,7 @@ pub fn save_ai_config(
     clear_key: Option<bool>,
 ) -> AppResult<AssistantSettings> {
     let config = config.validated()?;
+    let previous = load_config(&storage).ok().flatten();
     let entry = config.credential_entry()?;
     if clear_key.unwrap_or(false) {
         match entry.delete_credential() {
@@ -326,6 +342,16 @@ pub fn save_ai_config(
         entry.set_password(&key)?;
     }
     storage.set_setting(SETTING, &serde_json::to_value(&config)?)?;
+    let current_account = config.credential_account()?;
+    if let Some(previous) = previous {
+        let previous_account = previous.credential_account()?;
+        if previous_account != current_account {
+            // The endpoint or provider changed: drop the old secret instead of leaving it orphaned.
+            if let Ok(old_entry) = Entry::new(CREDENTIAL_SERVICE, &previous_account) {
+                let _ = old_entry.delete_credential();
+            }
+        }
+    }
     Ok(AssistantSettings {
         has_api_key: config.stored_key()?.is_some(),
         config,
@@ -360,21 +386,14 @@ pub async fn send_ai_chat(
         return Err(AppError::validation("AI 配置已变化，请重新打开对话"));
     }
     let key = required_key(&config, None)?;
-    let request_id = request_id
-        .map(|id| validated_request_id(&id))
-        .transpose()?;
+    let request_id = request_id.map(|id| validated_request_id(&id)).transpose()?;
     let Some(request_id) = request_id else {
         return complete(&config, &key, &messages, Duration::from_secs(90)).await;
     };
     let token = CancellationToken::new();
-    if requests
-        .0
-        .lock()
-        .await
-        .insert(request_id.clone(), token.clone())
-        .is_some()
     {
-        return Err(AppError::validation("AI 请求标识重复，请重试"));
+        let mut active = requests.0.lock().await;
+        register_chat_request(&mut active, request_id.clone(), token.clone())?;
     }
     let result = tokio::select! {
         biased;
@@ -428,9 +447,34 @@ mod tests {
         assert!(validated_request_id("").is_err());
         assert!(validated_request_id("id with space").is_err());
         assert!(validated_request_id(&"a".repeat(129)).is_err());
+        assert_eq!(validated_request_id("2f6c-4a1b").unwrap(), "2f6c-4a1b");
+    }
+
+    #[test]
+    fn duplicate_request_ids_keep_the_active_token() {
+        let mut active = HashMap::new();
+        let first = CancellationToken::new();
+        register_chat_request(&mut active, "same-id".into(), first.clone()).unwrap();
+        let second = CancellationToken::new();
+        assert!(register_chat_request(&mut active, "same-id".into(), second.clone()).is_err());
+        assert_eq!(active.len(), 1);
+        active.get("same-id").unwrap().cancel();
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+    }
+
+    #[test]
+    fn credential_accounts_are_scoped_by_provider_and_endpoint() {
+        let config = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: "https://api.example.com/v1/".into(),
+            model: "example-model".into(),
+        }
+        .validated()
+        .unwrap();
         assert_eq!(
-            validated_request_id("2f6c-4a1b").unwrap(),
-            "2f6c-4a1b"
+            config.credential_account().unwrap(),
+            "custom:https://api.example.com/v1/chat/completions"
         );
     }
 

@@ -35,17 +35,28 @@ pub async fn get_table_metadata(
         .bind(table).fetch_optional(pool).await?
         .ok_or_else(|| AppError::validation("Table or view not found"))?;
     let writable = kind == "table";
+    let primary_key_count = column_rows
+        .iter()
+        .filter_map(|row| row.try_get::<i64, _>("pk").ok())
+        .filter(|pk| *pk > 0)
+        .count();
+    let declares_autoincrement = table_sql.to_uppercase().contains("AUTOINCREMENT");
     let mut columns = Vec::new();
     for row in column_rows {
         let data_type: String = row.try_get("type").unwrap_or_default();
         let primary: i64 = row.try_get("pk")?;
         let default_value: Option<String> = row.try_get("dflt_value")?;
         let column_name: String = row.try_get("name")?;
-        let auto_increment = primary > 0 && table_sql.to_uppercase().contains("AUTOINCREMENT");
+        // SQLite only allows AUTOINCREMENT on a single INTEGER PRIMARY KEY column.
+        let auto_increment = primary > 0
+            && primary_key_count == 1
+            && data_type.trim().eq_ignore_ascii_case("INTEGER")
+            && declares_autoincrement;
         columns.push(ColumnInfo {
             name: column_name,
             data_type,
             postgres_bind_type: None,
+            postgres_generated_expression: None,
             length: None,
             precision: None,
             scale: None,
@@ -142,12 +153,11 @@ pub async fn get_object_counts(
         .iter()
         .filter(|table| table.kind.to_lowercase().contains("view"))
         .count() as i64;
-    let triggers = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'",
-    )
-    .fetch_one(pool)
-    .await
-    .ok();
+    let triggers =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'")
+            .fetch_one(pool)
+            .await
+            .ok();
     Ok(DatabaseObjectCounts {
         tables: table_count,
         views: view_count,
@@ -340,6 +350,8 @@ mod tests {
         .unwrap();
         let database_pool = DatabasePool::Any(pool.clone());
         let keys = value_map(&[("a", None), ("b", Some("1"))]);
+        let legacy = get_table_metadata(&pool, "main", "legacy").await.unwrap();
+        assert!(legacy.columns.iter().all(|column| !column.auto_increment));
         assert!(update_row(
             &database_pool,
             DatabaseType::Sqlite,
@@ -408,8 +420,8 @@ mod tests {
         assert_eq!(orders.foreign_keys.len(), 1);
         assert_eq!(orders.foreign_keys[0].referenced_table, "users");
         assert_eq!(orders.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));
-        assert!(get_table_metadata(&pool, "main", "missing")
-            .await.is_err());
+        assert!(!orders.columns[0].auto_increment);
+        assert!(get_table_metadata(&pool, "main", "missing").await.is_err());
 
         let database_pool = DatabasePool::Any(pool.clone());
         for name in ["Ada", "Grace", "Linus"] {
@@ -532,7 +544,7 @@ mod tests {
             DatabaseType::Sqlite,
             &SqlRequest {
                 confirm_unsafe: None,
-            query_id: None,
+                query_id: None,
                 ..write_request
             },
             false
@@ -568,17 +580,25 @@ mod tests {
         let logs = get_table_metadata(&pool, "main", "logs").await.unwrap();
         assert!(logs.ddl.unwrap().contains("CREATE TABLE"));
         assert!(logs.capabilities.insert);
-
     }
 
     #[tokio::test]
     async fn rejects_export_past_row_limit() {
         let pool = pool().await;
-        sqlx::query("CREATE TABLE numbers (n INTEGER PRIMARY KEY)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE numbers (n INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 100001) INSERT INTO numbers SELECT n FROM seq").execute(&pool).await.unwrap();
-        let result = crate::db::export_table(&DatabasePool::Any(pool), DatabaseType::Sqlite, &ExportRequest {
-            data: request("conn", "numbers", 1), format: "csv".into()
-        }).await;
+        let result = crate::db::export_table(
+            &DatabasePool::Any(pool),
+            DatabaseType::Sqlite,
+            &ExportRequest {
+                data: request("conn", "numbers", 1),
+                format: "csv".into(),
+            },
+        )
+        .await;
         assert!(result.unwrap_err().to_string().contains("100,000"));
     }
 
@@ -593,19 +613,21 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(
-            "CREATE TRIGGER users_touch AFTER UPDATE ON users BEGIN SELECT 1; END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("CREATE TRIGGER users_touch AFTER UPDATE ON users BEGIN SELECT 1; END")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let database_pool = DatabasePool::Any(pool.clone());
         let tables = crate::db::list_tables(&database_pool, DatabaseType::Sqlite, "main", None)
             .await
             .unwrap();
-        let view = get_table_metadata(&pool, "main", "active_users").await.unwrap();
-        assert!(!view.capabilities.insert && !view.capabilities.update && !view.capabilities.delete);
+        let view = get_table_metadata(&pool, "main", "active_users")
+            .await
+            .unwrap();
+        assert!(
+            !view.capabilities.insert && !view.capabilities.update && !view.capabilities.delete
+        );
         let counts = get_object_counts(&pool, &tables).await.unwrap();
         assert_eq!(counts.tables, 1);
         assert_eq!(counts.views, 1);

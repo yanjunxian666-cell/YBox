@@ -25,10 +25,22 @@ pub struct ClassifiedStatement {
     pub name: String,
     pub transaction_control: bool,
     returns_rows: bool,
+    limit_required: bool,
+}
+
+fn dialect_for(database_type: DatabaseType) -> Box<dyn sqlparser::dialect::Dialect> {
+    match database_type {
+        DatabaseType::Mysql => Box::new(MySqlDialect {}),
+        DatabaseType::Postgres => Box::new(PostgreSqlDialect {}),
+        DatabaseType::Sqlite => Box::new(GenericDialect {}),
+    }
 }
 
 fn query_writes(query: &Query) -> bool {
-    query.with.as_ref().is_some_and(|with| with.cte_tables.iter().any(|cte| query_writes(&cte.query)))
+    query
+        .with
+        .as_ref()
+        .is_some_and(|with| with.cte_tables.iter().any(|cte| query_writes(&cte.query)))
         || body_writes(&query.body)
 }
 
@@ -119,9 +131,9 @@ fn literal_number(expression: &Expr) -> Option<u64> {
     }
 }
 
-fn bounded_select_sql(sql: &str, max_rows: usize) -> Option<String> {
-    let dialect = GenericDialect {};
-    let mut statements = Parser::new(&dialect)
+fn bounded_select_sql(sql: &str, database_type: DatabaseType, max_rows: usize) -> Option<String> {
+    let dialect = dialect_for(database_type);
+    let mut statements = Parser::new(dialect.as_ref())
         .try_with_sql(sql)
         .ok()?
         .parse_statements()
@@ -164,7 +176,7 @@ fn bounded_select_sql(sql: &str, max_rows: usize) -> Option<String> {
             limit_by: vec![],
         },
     });
-    Some(statements[0].to_string())
+    statements.first().map(ToString::to_string)
 }
 
 pub fn parse_statements(
@@ -177,11 +189,7 @@ pub fn parse_statements(
     if sql.len() > 2_000_000 {
         return Err(AppError::validation("SQL exceeds the 2 MB limit"));
     }
-    let dialect: Box<dyn sqlparser::dialect::Dialect> = match database_type {
-        DatabaseType::Mysql => Box::new(MySqlDialect {}),
-        DatabaseType::Postgres => Box::new(PostgreSqlDialect {}),
-        DatabaseType::Sqlite => Box::new(GenericDialect {}),
-    };
+    let dialect = dialect_for(database_type);
     let statements = Parser::new(dialect.as_ref())
         .try_with_sql(sql)
         .map_err(|error| AppError::validation(error.to_string()))?
@@ -196,13 +204,21 @@ pub fn parse_statements(
         .into_iter()
         .map(|statement| {
             let kind = classify_statement(&statement);
-            let returns_rows =
-                kind == StatementKind::Read || matches!(&statement, Statement::Explain { .. }) || matches!(&statement, Statement::Query(q) if matches!(&*q.body, SetExpr::Select(select) if select.into.is_none()));
+            let (returns_rows, limit_required) = match &statement {
+                Statement::Explain { .. } => (true, false),
+                Statement::Query(query) => {
+                    let rows = kind == StatementKind::Read
+                        || matches!(&*query.body, SetExpr::Select(select) if select.into.is_none());
+                    (rows, rows)
+                }
+                _ => (kind == StatementKind::Read, false),
+            };
             Ok(ClassifiedStatement {
                 sql: statement.to_string(),
                 kind,
                 transaction_control: is_transaction_control(&statement),
                 returns_rows,
+                limit_required,
                 name: format!("{statement:?}")
                     .split_whitespace()
                     .next()
@@ -251,8 +267,12 @@ pub async fn execute_sql_cancellable(
             "Explicit transactions require a PostgreSQL SQL tab without a fixed schema.",
         ));
     }
-    if request.confirm_unsafe != Some(true) && statements.iter().any(|s| s.kind != StatementKind::Read) {
-        return Err(AppError::validation("This SQL modifies the database. Confirm the risk to continue."));
+    if request.confirm_unsafe != Some(true)
+        && statements.iter().any(|s| s.kind != StatementKind::Read)
+    {
+        return Err(AppError::validation(
+            "This SQL modifies the database. Confirm the risk to continue.",
+        ));
     }
     let mut results = Vec::new();
     let started = Instant::now();
@@ -289,12 +309,13 @@ pub async fn execute_sql_cancellable(
     let mut affected = 0u64;
     for (kind, result) in results {
         let result = result?;
-        affected += result.affected_rows.unwrap_or(0);
+        let statement_affected = result.affected_rows.unwrap_or(0);
+        affected += statement_affected;
         rows.extend(result.rows);
         messages.push(format!(
             "{}: {} row(s), {}",
             kind_label(&kind),
-            affected,
+            statement_affected,
             result.messages.join("; ")
         ));
     }
@@ -354,7 +375,13 @@ async fn execute_statement(
         None
     };
     if statement.returns_rows {
-        let sql = if statement.kind == StatementKind::Read { bounded_select_sql(&statement.sql, request.max_rows) } else { None }.unwrap_or_else(|| statement.sql.clone());
+        let sql = if statement.limit_required {
+            bounded_select_sql(&statement.sql, database_type, request.max_rows).ok_or_else(
+                || AppError::validation("无法为查询添加行数限制，已停止执行以避免返回过多数据"),
+            )?
+        } else {
+            statement.sql.clone()
+        };
         let result = if let Some(connection) = mysql.as_deref_mut() {
             let rows = sqlx::query(&sql).fetch_all(connection).await?;
             display_rows(&rows, request.max_rows, mysql_rows::decode)?
@@ -437,7 +464,15 @@ mod tests {
             let parsed = parse_statements(sql, DatabaseType::Postgres).unwrap();
             assert_eq!(parsed[0].kind, StatementKind::Write, "{sql}");
         }
-        assert_eq!(parse_statements("WITH ids AS (SELECT 1) SELECT * FROM ids", DatabaseType::Postgres).unwrap()[0].kind, StatementKind::Read);
+        assert_eq!(
+            parse_statements(
+                "WITH ids AS (SELECT 1) SELECT * FROM ids",
+                DatabaseType::Postgres
+            )
+            .unwrap()[0]
+                .kind,
+            StatementKind::Read
+        );
     }
 
     #[test]
@@ -485,5 +520,64 @@ mod tests {
     fn rejects_empty_and_oversized_statements() {
         assert!(parse_statements(" ", DatabaseType::Mysql).is_err());
         assert!(parse_statements(&" ".repeat(2_000_001), DatabaseType::Mysql).is_err());
+    }
+
+    #[test]
+    fn bounds_dialect_queries_and_marks_unbounded_writes_for_limits() {
+        let mysql =
+            bounded_select_sql("SELECT `id` FROM `items`", DatabaseType::Mysql, 10).unwrap();
+        assert!(mysql.to_ascii_uppercase().contains("LIMIT 11"), "{mysql}");
+        let cte = "WITH changed AS (DELETE FROM items RETURNING id) SELECT * FROM changed";
+        let bounded = bounded_select_sql(cte, DatabaseType::Postgres, 10).unwrap();
+        assert!(
+            bounded.to_ascii_uppercase().contains("LIMIT 11"),
+            "{bounded}"
+        );
+        assert!(bounded_select_sql("not sql", DatabaseType::Sqlite, 10).is_none());
+        let parsed = parse_statements(cte, DatabaseType::Postgres).unwrap();
+        assert!(parsed[0].returns_rows && parsed[0].limit_required);
+        let explain =
+            parse_statements("EXPLAIN UPDATE items SET n = 1", DatabaseType::Postgres).unwrap();
+        assert!(explain[0].returns_rows && !explain[0].limit_required);
+    }
+
+    #[tokio::test]
+    async fn multi_statement_messages_report_per_statement_affected_rows() {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (n INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let database = DatabasePool::Any(pool);
+        let request = SqlRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            sql: "INSERT INTO items VALUES (1); INSERT INTO items VALUES (2)".into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: Some(true),
+            query_id: None,
+        };
+        let result =
+            execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+                .await
+                .unwrap();
+        assert_eq!(result.statement_type, "MULTI");
+        assert_eq!(result.affected_rows, Some(2));
+        assert_eq!(result.messages.len(), 2);
+        assert!(
+            result
+                .messages
+                .iter()
+                .all(|message| message.starts_with("WRITE: 1 row(s)")),
+            "{:?}",
+            result.messages
+        );
     }
 }

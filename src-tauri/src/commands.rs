@@ -12,16 +12,34 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
         return Err(AppError::validation("Connection name is required"));
     }
     if matches!(input.connect_timeout_secs, Some(0 | 121..)) {
-        return Err(AppError::validation("Connection timeout must be 1-120 seconds"));
+        return Err(AppError::validation(
+            "Connection timeout must be 1-120 seconds",
+        ));
     }
     if input.database_type != DatabaseType::Sqlite {
         let host = input.host.as_deref().unwrap_or_default();
-        if input.port == Some(0) || host.chars().any(|c| c.is_control() || c.is_whitespace())
+        if input.port == Some(0)
+            || host.chars().any(|c| c.is_control() || c.is_whitespace())
             || host.contains(['/', '\\', '?', '#', '@', '%'])
-            || (host.contains([':', '[', ']']) && host.parse::<std::net::Ipv6Addr>().is_err()) {
+            || (host.contains([':', '[', ']']) && host.parse::<std::net::Ipv6Addr>().is_err())
+        {
             return Err(AppError::validation("Invalid database host or port"));
         }
-        if !matches!(input.ssl_mode.as_deref(), None | Some("prefer" | "preferred" | "disable" | "disabled" | "require" | "required" | "verify-ca" | "verify-full" | "verify_ca" | "verify_identity")) {
+        if !matches!(
+            input.ssl_mode.as_deref(),
+            None | Some(
+                "prefer"
+                    | "preferred"
+                    | "disable"
+                    | "disabled"
+                    | "require"
+                    | "required"
+                    | "verify-ca"
+                    | "verify-full"
+                    | "verify_ca"
+                    | "verify_identity"
+            )
+        ) {
             return Err(AppError::validation("Unsupported SSL mode"));
         }
     }
@@ -145,7 +163,9 @@ pub async fn save_connection(
     let _operation = lock_connection(&sessions, &id).await;
     let password = input.password.as_deref().filter(|p| !p.is_empty());
     if password.is_some() || input.clear_password == Some(true) {
-        security::with_password_change(&id, password, || storage.save_connection(&input, &id, &now))?;
+        security::with_password_change(&id, password, || {
+            storage.save_connection(&input, &id, &now)
+        })?;
     } else {
         storage.save_connection(&input, &id, &now)?;
     }
@@ -166,7 +186,9 @@ pub async fn delete_connection(
     if storage.get_connection(&connection_id)?.is_none() {
         return Err(AppError::validation("Connection was not found"));
     }
-    security::with_password_change(&connection_id, None, || storage.delete_connection(&connection_id))?;
+    security::with_password_change(&connection_id, None, || {
+        storage.delete_connection(&connection_id)
+    })?;
     let old_session = sessions.lock().await.remove(&connection_id);
     if let Some(session) = old_session {
         session.close().await;
@@ -584,8 +606,13 @@ pub async fn execute_sql(
             if parsed.len() != 1 {
                 return Err(AppError::validation("Agent 每次只允许执行一条 SQL"));
             }
-            if matches!(parsed[0].kind, db::StatementKind::Dangerous | db::StatementKind::Unknown) {
-                return Err(AppError::validation("Agent 不自动执行高风险或无法识别的语句"));
+            if matches!(
+                parsed[0].kind,
+                db::StatementKind::Dangerous | db::StatementKind::Unknown
+            ) {
+                return Err(AppError::validation(
+                    "Agent 不自动执行高风险或无法识别的语句",
+                ));
             }
         }
         manager.register_query(
@@ -898,27 +925,54 @@ mod tests {
         let pool = db::build_pool(&stored, Some(&secret), false).await?;
         let table = format!("ybox_test_{}", uuid::Uuid::new_v4().simple());
         let request = |sql: String| SqlRequest {
-            connection_id: stored.id.clone(), database: stored.database.clone(), schema: Some("public".into()),
-            sql, max_rows: 20, timeout_secs: 5, confirm_unsafe: Some(true), query_id: None,
+            connection_id: stored.id.clone(),
+            database: stored.database.clone(),
+            schema: Some("public".into()),
+            sql,
+            max_rows: 20,
+            timeout_secs: 5,
+            confirm_unsafe: Some(true),
+            query_id: None,
         };
-        let execute = |req, readonly| db::execute_sql(&pool, DatabaseType::Postgres, req, readonly);
-        execute(&request(format!("CREATE TABLE {table}(id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT NOT NULL)")), false).await?;
-        db::insert_row(&pool, DatabaseType::Postgres, &RowMutationRequest {
-            connection_id: stored.id.clone(), database: stored.database.clone(), schema: Some("public".into()), table: table.clone(),
-            values: [("id".into(), None), ("name".into(), Some("alice".into()))].into()
-        }, false).await?;
+        let execute = async |req: SqlRequest, readonly| {
+            db::execute_sql(&pool, DatabaseType::Postgres, &req, readonly).await
+        };
+        execute(request(format!("CREATE TABLE {table}(id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT NOT NULL)")), false).await?;
+        db::insert_row(
+            &pool,
+            DatabaseType::Postgres,
+            &RowMutationRequest {
+                connection_id: stored.id.clone(),
+                database: stored.database.clone(),
+                schema: Some("public".into()),
+                table: table.clone(),
+                values: [("id".into(), None), ("name".into(), Some("alice".into()))].into(),
+            },
+            false,
+        )
+        .await?;
         for sql in [
             format!("WITH changed AS (DELETE FROM {table} RETURNING id) SELECT * FROM changed"),
             format!("EXPLAIN ANALYZE DELETE FROM {table}"),
             format!("SELECT * INTO {table}_copy FROM {table}"),
         ] {
-            assert!(execute(&request(sql), true).await.unwrap_err().to_string().contains("read-only"));
+            assert!(execute(request(sql), true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("read-only"));
         }
-        let result = execute(&request(format!("SELECT name, current_setting('transaction_read_only') AS ro FROM {table}")), true).await?;
+        let result = execute(
+            request(format!(
+                "SELECT name, current_setting('transaction_read_only') AS ro FROM {table}"
+            )),
+            true,
+        )
+        .await?;
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.rows[0]["name"], "alice");
         assert_eq!(result.rows[0]["ro"], "on");
-        execute(&request(format!("DROP TABLE {table}")), false).await?;
+        execute(request(format!("DROP TABLE {table}")), false).await?;
         pool.close().await;
         Ok(())
     }

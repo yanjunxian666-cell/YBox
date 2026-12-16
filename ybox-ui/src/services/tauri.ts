@@ -111,8 +111,6 @@ export const api = {
   exportData: (request: TableDataRequest & { format: "csv" | "json" }) =>
     command<{ filename: string; content: string; mime_type: string }>("export_data", { request }),
   listSqlHistory: (limit = 100) => command<SqlHistoryEntry[]>("list_sql_history", { limit }),
-  addSqlHistory: (entry: Omit<SqlHistoryEntry, "id" | "executed_at">) =>
-    command<SqlHistoryEntry>("add_sql_history", { entry }),
   toggleSqlFavorite: (id: string, favorite: boolean) => command<void>("toggle_sql_favorite", { id, favorite }),
   deleteSqlHistory: (id: string) => command<void>("delete_sql_history", { id }),
   listRecentTables: () => command<RecentTable[]>("list_recent_tables"),

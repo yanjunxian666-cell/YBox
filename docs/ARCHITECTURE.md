@@ -28,7 +28,7 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.94。前端使用 Vite 7
 │ React 页面 → TanStack Query / Zustand        │
 │             │                               │
 │             ▼                               │
-│      services/taauri.ts                      │
+│      services/tauri.ts                       │
 │      invoke<T>(command, args)                │
 └─────────────┬──────────────────────────────┘
               │ Tauri IPC（CamelCase 参数）
@@ -56,9 +56,9 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.94。前端使用 Vite 7
 1. 获取 Tauri 应用数据目录。
 2. 打开或初始化 `ybox.db`。
 3. 将 `Storage` 放入 Tauri 托管状态。
-4. 创建由 Tokio Mutex 保护的 `SessionManager`。
+4. 创建由 Tokio Mutex 保护的 `SessionManager`、`DesktopState`、`TunnelManager` 和 `assistant::ChatRequests`。
 
-数据库连接池只保存在进程内存中，不跨启动恢复。应用重启后会读取工作区快照，尝试用上次的活动连接 ID 重新建立连接，再切换到快照记录的活动数据库并恢复标签页。连接配置和本地工作区仍然保留；重连失败时界面会提示手动连接。
+数据库连接池只保存在进程内存中，不跨启动恢复。应用启动时只读取工作区快照并恢复标签页（连接、数据库、模式），**不会自动建立任何数据库连接**；用户点击左侧连接或标签页上的「连接此数据库」后才真正调用 `connect_connection` 建连。断开连接或数据库时对应连接池立即关闭。
 
 ### 3.2 命令层
 
@@ -186,14 +186,27 @@ ER 模块位于 `components/er-diagram/`：
 
 每个工作区标签保存一条 SQL 草稿，按 `connectionId.database.schema` 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下；新建查询由应用外壳打开新标签。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据；格式化使用前端轻量规则，不保证覆盖所有数据库方言。
 
+### 4.8 AI 对话与 Agent
+
+AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_chat` 访问 OpenAI 兼容的 Chat Completions 接口：
+
+- `prepare_chat` 在后端注入系统提示并校验消息数量（32 条以内，含系统消息）、角色交替与 120 KB 体积上限；普通对话不带任何本地数据，Agent 模式使用独立的工具提示。
+- Agent 工具循环在 `agent.ts` 中执行：模型每轮返回一个 JSON 指令，支持 `tables`、`columns`、`sql`、`system`（Windows 固定只读诊断，由 `operations::agent_diagnostic` 执行）和 `finish`。最多 5 步，SQL 结果每次最多回传 20 行，空白等价重复 SQL 会被拦截；工具错误作为步骤结果回传模型修正，数据库会话断开或重连时直接终止。
+- `runAgent` 调用 `execute_sql` 时携带 `agent_session`（连接时间），后端要求会话未变化、单条 SQL 且拒绝 Dangerous/Unknown；只读连接仍由后端拒绝写入。
+- `ChatRequests` 以请求 ID 保存 `CancellationToken`。前端每轮模型调用生成请求 ID，点击「停止后续操作」时调用 `cancel_ai_chat` 触发取消，`send_ai_chat` 通过 `tokio::select!` 中断在途请求；前端同时取消当前 SQL 查询。
+- 执行记录保存在消息对象的 `trace` 字段中，仅在本地内存中保留；消息发送给 AI 前会裁剪为 `{role, content}`，不包含执行记录。
+
 ## 5. 数据与安全边界
 
 - CSP 在 `tauri.conf.json` 中配置，前端不依赖远程脚本。
 - CSP 显式允许 `worker-src 'self' blob:`，以满足 Monaco 编辑器等 WebView 内部 Worker 的需求。
-- 数据库凭据只从 Rust 层读取，不返回浏览器。
+- 数据库凭据与 AI API Key 只从 Rust 层访问，通过系统凭据管理器保存，不返回浏览器，也不写入 `ybox.db`；AI 凭据按服务商和补全地址区分，切换地址后会清理旧条目。
 - 前端确认提示用于降低误操作风险，真正的只读限制仍在后端执行。
 - 表名、字段名等标识符通过数据库对应引用方式处理；行值写入使用 SQLx 绑定参数。
+- `http_tools.rs` 的 API 请求与运维的网页/证书检查会先解析并校验目标地址，默认禁止访问本机、内网和保留地址，并固定已验证地址、禁止重定向以防 DNS 重绑定；只有用户显式允许时才可访问内网。
+- `operations.rs` 的 SSH/SFTP/Docker/诊断命令只接受经过校验的参数和固定脚本，拒绝选项注入、控制字符和通配符。
 - 数据导出在 Rust 内累积结果，设有 100,000 行上限，不是面向超大数据集的流式架构。
+- AI 请求只在用户主动发送时发生，外发范围：普通对话为对话文本与节选的最近上下文；Agent 模式还包括表名、字段、SQL 语句、SQL 结果（每次最多 20 行）和本机只读诊断结果。执行记录不会发送给 AI 服务。
 - 当前没有遥测、自动更新或云同步代码。
 
 ## 6. 目录与扩展点
@@ -227,14 +240,14 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 npm run build
 ```
 
-当前后端已有 SQL 解析、只读分类、凭据键和 SQLite 真实集成测试；前端尚无独立测试运行器。MySQL 8.0.45 已完成只读冒烟测试；更完整的 MySQL 写入矩阵和 PostgreSQL 真实服务器集成测试仍是下一阶段的重要质量工作。
+前端使用 Vitest 运行单元测试，覆盖 Agent 循环、上下文裁剪、SQL 工具、数据库树、行编辑对话框、首页与主题同步等场景；后端测试覆盖 SQL 解析与只读分类、DDL 生成、导出限制、凭据回滚、存储锁异常、HTTP 地址限制与 SQLite 真实读写流程。MySQL 8.0.45 已完成只读冒烟测试；更完整的 MySQL 写入矩阵和 PostgreSQL 真实服务器集成测试仍是下一阶段的重要质量工作。部分需要外部数据库夹具的 Rust 测试默认标记为 `ignored`。
 
 ## 8. 已知架构限制
 
 - `AnyPool` 屏蔽了连接差异，但各数据库的元数据、类型解码和 SQL 方言仍存在分支，不能假设完全同质。
 - 多语句执行缺少整体事务；取消和超时只停止客户端等待，不能保证服务器端语句已经停止或没有产生副作用。
 - 活动数据库是连接级状态。同一连接的多个数据库标签页共享连接池，未限定库名的 SQL 可能使用当前活动库而非标签页历史数据库。
-- 计划中的数据库类型、SSH 隧道和自然语言 SQL 没有可用实现，不应仅凭界面入口判断能力已交付。
+- 计划中的数据库类型、SSH 隧道和 SQL 工作区自然语言入口没有可用实现，不应仅凭界面入口判断能力已交付；自然语言数据库操作目前仅通过 AI 面板的 Agent 模式提供，且受单库、5 步、20 行回传和只读连接保护等边界约束。
 - 大型表导出和 SQL 结果均在内存中处理，需通过上限和筛选控制规模。
 - SQLite 元数据不提供列注释，DDL 中的 SQL 注释可能显示在 DDL 文本中，但不会解析成列注释。
 - 浏览器预览无法访问 Tauri 命令，不能作为数据库功能测试环境。
