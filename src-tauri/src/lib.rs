@@ -13,6 +13,7 @@ pub(crate) use error::AppResult;
 mod security;
 mod speed_test;
 mod storage;
+mod testing_storage;
 
 use db::SessionManager;
 use storage::Storage;
@@ -84,6 +85,8 @@ pub fn run() {
             commands::delete_er_layout,
             commands::get_setting,
             commands::set_setting,
+            testing_storage::get_testing_data,
+            testing_storage::save_testing_section,
             desktop::get_desktop_preferences,
             desktop::save_desktop_preferences,
             desktop::inspect_local_services,

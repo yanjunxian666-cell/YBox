@@ -124,7 +124,7 @@ function compareValue(actual: unknown, operator: ValueOperator, expected: string
   return operator === "equals" ? text === expected : text.includes(expected);
 }
 
-function readJsonPath(root: unknown, path: string): { found: boolean; value: unknown } {
+export function readJsonPath(root: unknown, path: string): { found: boolean; value: unknown } {
   const normalized = path.trim().replace(/^\$/, "").replace(/^\./, "");
   if (!normalized) return { found: true, value: root };
   const tokens: Array<string | number> = [];

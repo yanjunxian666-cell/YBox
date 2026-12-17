@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildHar } from "./har";
+import { buildHar, harJson, parseHar } from "./har";
 import type { CaptureEntry } from "./CaptureWorkspace";
 
 function entry(overrides: Partial<CaptureEntry> = {}): CaptureEntry {
@@ -57,5 +57,34 @@ describe("HAR export", () => {
     expect(item.response.status).toBe(0);
     expect(item.response._error).toBe("连接失败");
     expect(item.time).toBe(0);
+  });
+
+  it("imports HAR entries back into capture entries", () => {
+    const original = entry({
+      request: {
+        ...entry().request,
+        headers: [{ name: "Content-Type", value: "application/json" }, { name: "X-Test", value: "1" }],
+      },
+    });
+    const parsed = parseHar(harJson([original]));
+    expect(parsed.skipped).toBe(0);
+    const [item] = parsed.entries;
+    expect(item.request.method).toBe("POST");
+    expect(item.request.url).toBe("https://example.com/api/items?page=2&size=10");
+    expect(item.request.body).toBe("{\"name\":\"demo\"}");
+    expect(item.request.headers).toEqual([{ name: "Content-Type", value: "application/json" }, { name: "X-Test", value: "1" }]);
+    expect(item.outcome.response?.status).toBe(201);
+    expect(item.outcome.response?.body).toBe("{\"id\":1}");
+    expect(item.outcome.response?.duration_ms).toBe(42);
+    expect(item.at.toISOString()).toBe("2026-12-17T08:00:00.000Z");
+  });
+
+  it("imports failed HAR entries and skips invalid ones", () => {
+    const failed = entry({ request: { ...entry().request, headers: [] }, outcome: { error: "连接失败" } });
+    const parsed = parseHar(harJson([failed]));
+    expect(parsed.entries[0].outcome.error).toBe("连接失败");
+    expect(() => parseHar("{")).toThrow("JSON");
+    expect(() => parseHar(JSON.stringify({ log: {} }))).toThrow("log.entries");
+    expect(() => parseHar(JSON.stringify({ log: { entries: [{ request: { method: "BAD", url: "ftp://x" } }] } }))).toThrow("没有可导入");
   });
 });

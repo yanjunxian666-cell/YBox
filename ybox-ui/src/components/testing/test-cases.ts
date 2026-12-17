@@ -2,6 +2,8 @@ import {
   cloneAssertions, evaluateAssertions, legacyAssertions, validateAssertions,
   type Assertion, type AssertionOutcome, type ValueOperator,
 } from "./assertions";
+import type { DataRow } from "./data-driven";
+import { cloneExtractions, validateExtractions, type Extraction, type ExtractionOutcome } from "./extractions";
 import { isCredentialField, methods, newDraft, parseUrl, type Field, type HttpMethod, type HttpResponse, type RequestDraft } from "./http-client";
 
 export const caseGroups = [
@@ -25,6 +27,7 @@ export interface SavedCase {
   expectedText: string;
   expectedDurationMs?: number;
   assertions?: Assertion[];
+  extractions?: Extraction[];
 }
 
 export interface CaseResult {
@@ -37,6 +40,10 @@ export interface CaseResult {
   message?: string;
   attempts?: number;
   assertions?: AssertionOutcome[];
+  extractions?: ExtractionOutcome[];
+  caseId?: string;
+  dataRow?: number;
+  data?: DataRow;
 }
 
 export interface RunOptions {
@@ -50,6 +57,7 @@ export interface CaseReport {
   total: number;
   results: CaseResult[];
   options?: RunOptions;
+  dataRows?: number;
 }
 
 export const caseStorageKey = "ybox.testing.cases.v1";
@@ -189,6 +197,7 @@ export function exportCases(cases: SavedCase[]): string {
       group: entry.group,
       draft: sanitizeDraft(entry.draft),
       assertions: cloneAssertions(caseAssertions(entry)),
+      extractions: entry.extractions?.length ? cloneExtractions(entry.extractions) : undefined,
       expectedStatus: entry.expectedStatus,
       expectedText: entry.expectedText,
       expectedDurationMs: entry.expectedDurationMs,
@@ -228,6 +237,18 @@ function normalizeImportedAssertion(raw: unknown): Assertion | null {
     default:
       return null;
   }
+}
+
+function normalizeImportedExtraction(raw: unknown): Extraction | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Record<string, unknown>;
+  const id = typeof item.id === "string" && item.id ? item.id : crypto.randomUUID();
+  const enabled = item.enabled !== false;
+  const variable = typeof item.variable === "string" ? item.variable : "";
+  if (item.type === "json") return { id, enabled, type: "json", path: typeof item.path === "string" ? item.path : "", variable };
+  if (item.type === "regex") return { id, enabled, type: "regex", pattern: typeof item.pattern === "string" ? item.pattern : "", variable };
+  if (item.type === "header") return { id, enabled, type: "header", name: typeof item.name === "string" ? item.name : "", variable };
+  return null;
 }
 
 function importedFields(value: unknown): Field[] {
@@ -325,6 +346,13 @@ export function parseCases(text: string): { cases: SavedCase[]; skipped: number 
           typeof item.expectedText === "string" ? item.expectedText : "",
           typeof item.expectedDurationMs === "number" && item.expectedDurationMs > 0 ? item.expectedDurationMs : undefined,
         );
+    const rawExtractions = Array.isArray(item.extractions) ? item.extractions : [];
+    const parsedExtractions = rawExtractions
+      .map(normalizeImportedExtraction)
+      .filter((value): value is Extraction => value !== null);
+    const extractions = parsedExtractions.length && validateExtractions(parsedExtractions) === undefined
+      ? parsedExtractions
+      : undefined;
     const statusAssertion = assertions.find((assertion) => assertion.type === "status");
     const textAssertion = assertions.find((assertion) => assertion.type === "text");
     const durationAssertion = assertions.find((assertion) => assertion.type === "duration");
@@ -334,6 +362,7 @@ export function parseCases(text: string): { cases: SavedCase[]; skipped: number 
       group: caseGroups.find(({ id }) => id === item.group)?.id ?? "other",
       draft,
       assertions,
+      extractions,
       expectedStatus: statusAssertion?.type === "status" && Number.isInteger(Number(statusAssertion.min)) ? Number(statusAssertion.min) : 200,
       expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
       expectedDurationMs: durationAssertion?.type === "duration" && Number.isFinite(Number(durationAssertion.maxMs))
@@ -356,11 +385,16 @@ export function reportHtml(report: CaseReport): string {
   const incomplete = report.results.filter((entry) => entry.state === "incomplete").length;
   const stateLabels = { passed: "通过", failed: "失败", incomplete: "内容截断" } as const;
   const rows = report.results.map((result) => {
-    const details = (result.assertions ?? []).map((item) => {
+    const assertions = (result.assertions ?? []).map((item) => {
       const label = item.partial ? "截断" : item.passed ? "通过" : "失败";
       return `<li>[${label}] ${escapeHtml(item.description)}${item.actual ? ` · 实际：${escapeHtml(item.actual)}` : ""}</li>`;
     }).join("");
+    const extractions = (result.extractions ?? []).map((item) => `<li>[提取] ${escapeHtml(item.variable)} ${item.error ? `失败：${escapeHtml(item.error)}` : `= ${escapeHtml(item.value ?? "")}`}</li>`).join("");
+    const details = assertions || extractions ? `<ul>${assertions}${extractions}</ul>` : "";
     const message = result.message ? `<p>${escapeHtml(result.message)}</p>` : "";
+    const dataSummary = result.dataRow !== undefined
+      ? `<p>数据行 ${result.dataRow}${result.data ? `：${Object.entries(result.data).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(isCredentialField(key) ? "••••••••" : value)}`).join(", ")}` : ""}</p>`
+      : "";
     return `<tr>
 <td>${escapeHtml(result.name)}</td>
 <td>${escapeHtml(caseGroups.find(({ id }) => id === result.group)?.label ?? "其他")}</td>
@@ -368,7 +402,7 @@ export function reportHtml(report: CaseReport): string {
 <td>${result.status ?? "—"}</td>
 <td>${result.duration != null ? `${result.duration} ms` : "—"}</td>
 <td>${result.attempts ?? 1} 次</td>
-<td>${message}${details ? `<ul>${details}</ul>` : ""}</td>
+<td>${dataSummary}${message}${details}</td>
 </tr>`;
   }).join("\n");
   const options = report.options
@@ -380,6 +414,7 @@ export function reportHtml(report: CaseReport): string {
     `通过 ${passed}`,
     `失败 ${failed}`,
     `内容截断 ${incomplete}`,
+    report.dataRows ? `数据行 ${report.dataRows}` : "",
     options,
   ].filter(Boolean).map(escapeHtml).join(" · ");
   return `<!doctype html>
@@ -393,7 +428,7 @@ export function reportHtml(report: CaseReport): string {
 <h1>YBox 测试报告</h1>
 <p class="meta">${meta}</p>
 <table>
-<thead><tr><th>用例</th><th>分组</th><th>结果</th><th>状态码</th><th>耗时</th><th>尝试</th><th>断言与信息</th></tr></thead>
+<thead><tr><th>用例</th><th>分组</th><th>结果</th><th>状态码</th><th>耗时</th><th>尝试</th><th>断言、提取与信息</th></tr></thead>
 <tbody>
 ${rows}
 </tbody>

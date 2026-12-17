@@ -11,6 +11,7 @@ import { MethodLabel } from "./RequestEditor";
 import { benchmarkCsv } from "./benchmark-csv";
 import { buildRequest, type HttpRequest, type RequestDraft } from "./http-client";
 import { resolveDraft, type Environment } from "./test-cases";
+import { writeTestingSection } from "./testing-storage";
 
 const profiles = [
   { id: "smoke", title: "冒烟", requests: 8, concurrency: 1 },
@@ -233,7 +234,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
 
   const persistHistory = (next: BenchmarkReport[]) => {
     setHistory(next);
-    try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { toast.error("历史报告无法保存至本机"); }
+    writeTestingSection("benchmarks", next);
   };
 
   const saveReport = (report: BenchmarkReport) => {

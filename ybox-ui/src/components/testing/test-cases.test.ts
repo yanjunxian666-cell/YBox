@@ -98,3 +98,32 @@ it("renders escaped HTML reports with assertion details", () => {
   expect(html).toContain("实际：500");
   expect(html).toContain("尝试");
 });
+
+it("round-trips variable extractions in exported cases", () => {
+  const entry: SavedCase = {
+    id: "case-4", name: "提取", group: "positive", draft: { ...newDraft(), url: "https://example.org/" }, expectedStatus: 200, expectedText: "",
+    extractions: [
+      { id: "e1", enabled: true, type: "json", path: "$.data.id", variable: "itemId" },
+      { id: "e2", enabled: true, type: "regex", pattern: "\"id\":(\\d+)", variable: "rawId" },
+    ],
+  };
+  const parsed = parseCases(exportCases([entry]));
+  expect(parsed.cases[0].extractions).toEqual(entry.extractions);
+});
+
+it("includes data rows and extractions in HTML reports", () => {
+  const html = reportHtml({
+    id: "r2", date: "2026-12-17T08:00:00.000Z", total: 1, dataRows: 2,
+    results: [{
+      id: "a#1", caseId: "a", name: "登录", group: "positive", state: "passed", status: 200, duration: 10, attempts: 1,
+      dataRow: 1, data: { username: "alice", password: "secret" },
+      extractions: [{ id: "e1", variable: "token", value: "abc" }],
+    }],
+  });
+  expect(html).toContain("数据行 2");
+  expect(html).toContain("数据行 1");
+  expect(html).toContain("username=alice");
+  expect(html).toContain("password=••••••••");
+  expect(html).not.toContain("secret");
+  expect(html).toContain("[提取] token = abc");
+});

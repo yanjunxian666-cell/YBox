@@ -1,17 +1,16 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
   Activity, ArrowLeft, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code, Cookie, Copy, Download, Eraser, FileCode, FileText,
-  FlaskConical, FolderOpen, Gauge, History, ListChecks, Pencil, Plus, RotateCcw, Save, Send, Trash2, Variable,
+  FlaskConical, FolderOpen, Gauge, History, ListChecks, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Variable,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 import { cn, downloadFile } from "../lib/utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
 import {
-  buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests,
-  requestHistoryStorageKey, savedRequestsStorageKey, sendRequest,
+  buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests, sendRequest,
   type CodeLanguage, type HttpMethod, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
 } from "../components/testing/http-client";
 import {
@@ -21,13 +20,20 @@ import { CaptureWorkspace, createCaptureEntry, type CaptureEntry } from "../comp
 import { BenchmarkWorkspace } from "../components/testing/BenchmarkWorkspace";
 import { CasesWorkspace } from "../components/testing/CasesWorkspace";
 import { AssertionEditor } from "../components/testing/AssertionEditor";
+import { ExtractionEditor } from "../components/testing/ExtractionEditor";
 import { RequestSplit } from "../components/testing/RequestSplit";
 import {
   cloneAssertions, evaluateAssertions, newAssertion, validateAssertions,
   type Assertion,
 } from "../components/testing/assertions";
+import { applyExtractions, cloneExtractions, validateExtractions, type Extraction } from "../components/testing/extractions";
+import { activeEnvironment, activeVariables, readEnvironments, type EnvironmentState } from "../components/testing/environments";
+import { collectSetCookies, mergeCookies, readCookies, type StoredCookie } from "../components/testing/cookies";
+import { writeTestingSection } from "../components/testing/testing-storage";
+import { exportSavedRequests, parseSavedRequests } from "../components/testing/collection";
+import type { DataRow } from "../components/testing/data-driven";
 import {
-  caseAssertions, caseGroups, caseStorageKey, evaluateCase, readCaseReports, readCases, reportStorageKey, resolveDraft, snapshotCaseDraft, variableNamePattern,
+  caseAssertions, caseGroups, evaluateCase, readCaseReports, readCases, resolveDraft, snapshotCaseDraft, variableNamePattern,
   type CaseGroup, type CaseReport, type CaseResult, type Environment, type Outcome, type RunOptions, type SavedCase,
 } from "../components/testing/test-cases";
 
@@ -89,7 +95,12 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const captureScope = useRef({ active: false });
   const [cases, setCases] = useState(readCases);
   const [reports, setReports] = useState(readCaseReports);
-  const [variables, setVariables] = useState<Environment>({});
+  const [environmentState, setEnvironmentState] = useState(readEnvironments);
+  const environmentRef = useRef(environmentState);
+  const variables = useMemo(() => activeVariables(environmentState), [environmentState]);
+  const activeEnvName = activeEnvironment(environmentState)?.name ?? "默认环境";
+  const [cookies, setCookies] = useState<StoredCookie[]>(readCookies);
+  const cookiesRef = useRef(cookies);
   const [batchRunning, setBatchRunning] = useState(false);
   const [runOptions, setRunOptions] = useState<RunOptions>({ retries: 0, stopOnFailure: false });
   const [suiteProgress, setSuiteProgress] = useState<{ total: number; results: CaseResult[]; stopping: boolean }>();
@@ -99,6 +110,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [caseName, setCaseName] = useState("");
   const [caseGroup, setCaseGroup] = useState<CaseGroup>("positive");
   const [assertions, setAssertions] = useState<Assertion[]>(() => [newAssertion("status"), newAssertion("text")]);
+  const [extractions, setExtractions] = useState<Extraction[]>([]);
   const [testRun, setTestRun] = useState<TestRun | null>(null);
   const [assertionsOpen, setAssertionsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -111,12 +123,17 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [saveName, setSaveName] = useState("");
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [savedRequests, setSavedRequests] = useState(readSavedRequests);
+  const [collectionSearch, setCollectionSearch] = useState("");
+  const [editingSavedId, setEditingSavedId] = useState<string>();
+  const [editingSavedName, setEditingSavedName] = useState("");
+  const collectionFileInput = useRef<HTMLInputElement>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [codeLang, setCodeLang] = useState<CodeLanguage>("curl");
   const [codeText, setCodeText] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState(readRequestHistory);
   const [cookieOpen, setCookieOpen] = useState(false);
+  const [cookieTab, setCookieTab] = useState<"jar" | "request">("request");
   const [cookieRows, setCookieRows] = useState<KeyValueRow[]>([]);
   const [cookieError, setCookieError] = useState("");
   const [variablesOpen, setVariablesOpen] = useState(false);
@@ -129,6 +146,30 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const draft = drafts.find(({ id }) => id === activeId) ?? drafts[0];
   const result = results[draft.id];
+  const visibleSavedRequests = savedRequests.filter((entry) => {
+    const search = collectionSearch.trim().toLowerCase();
+    return !search || `${entry.name} ${entry.draft.method} ${entry.draft.url}`.toLowerCase().includes(search);
+  });
+
+  const updateEnvironmentState = (next: EnvironmentState) => {
+    environmentRef.current = next;
+    setEnvironmentState(next);
+    writeTestingSection("environments", next);
+  };
+
+  const updateActiveVariables = (nextVariables: Environment) => {
+    const current = environmentRef.current;
+    updateEnvironmentState({
+      ...current,
+      environments: current.environments.map((entry) => entry.id === current.activeId ? { ...entry, variables: nextVariables } : entry),
+    });
+  };
+
+  const updateCookies = (next: StoredCookie[]) => {
+    cookiesRef.current = next;
+    setCookies(next);
+    writeTestingSection("cookies", next);
+  };
 
   useEffect(() => {
     if (!visible || view !== "request") return;
@@ -167,10 +208,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     });
   };
 
-  const execute = async (target: RequestDraft, activityId = target.id): Promise<Outcome> => {
+  const execute = async (target: RequestDraft, activityId = target.id, variableOverride?: Environment): Promise<Outcome> => {
     let request;
     try {
-      request = buildRequest(resolveDraft(target, variables));
+      request = mergeCookies(buildRequest(resolveDraft(target, variableOverride ?? variables)), cookiesRef.current);
     } catch (error) {
       return { error: message(error) };
     }
@@ -181,7 +222,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     const scope = captureScope.current;
     const at = new Date();
     try {
-      outcome = { response: await sendRequest(request) };
+      const response = await sendRequest(request);
+      outcome = { response };
+      const nextCookies = collectSetCookies(cookiesRef.current, request.url, response);
+      if (nextCookies !== cookiesRef.current) updateCookies(nextCookies);
     } catch (error) {
       outcome = { error: message(error) };
     } finally {
@@ -190,7 +234,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }
     if (scope.active && scope === captureScope.current) {
       const entry = createCaptureEntry(request, outcome, at);
-      setCaptures((current) => [entry, ...current].slice(0, 50));
+      setCaptures((current) => [entry, ...current].slice(0, 100));
     }
     return outcome;
   };
@@ -204,11 +248,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       method: target.method,
       url: target.url.trim(),
     };
-    setHistory((current) => {
-      const next = [entry, ...current].slice(0, 50);
-      try { localStorage.setItem(requestHistoryStorageKey, JSON.stringify(next)); } catch { /* 忽略存储失败 */ }
-      return next;
-    });
+    const next = [entry, ...history].slice(0, 50);
+    setHistory(next);
+    writeTestingSection("request_history", next);
   };
 
   const send = async (event: FormEvent<HTMLFormElement>) => {
@@ -311,8 +353,8 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       const snapshot = snapshotCaseDraft(draft, variables);
       const entry: SavedRequest = { id: crypto.randomUUID(), name, at: new Date().toISOString(), draft: { ...snapshot, name } };
       const next = [entry, ...savedRequests].slice(0, 100);
-      localStorage.setItem(savedRequestsStorageKey, JSON.stringify(next));
       setSavedRequests(next);
+      writeTestingSection("saved_requests", next);
       setSaveOpen(false);
       toast.success("已保存到我的集合");
     } catch (error) {
@@ -323,7 +365,47 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const removeSavedRequest = (id: string) => {
     const next = savedRequests.filter((entry) => entry.id !== id);
     setSavedRequests(next);
-    try { localStorage.setItem(savedRequestsStorageKey, JSON.stringify(next)); } catch { /* 忽略存储失败 */ }
+    writeTestingSection("saved_requests", next);
+    if (editingSavedId === id) setEditingSavedId(undefined);
+  };
+
+  const renameSavedRequest = (id: string) => {
+    const name = editingSavedName.trim();
+    if (!name) {
+      toast.error("请输入请求名称。");
+      return;
+    }
+    const next = savedRequests.map((entry) => entry.id === id ? { ...entry, name, draft: { ...entry.draft, name } } : entry);
+    setSavedRequests(next);
+    writeTestingSection("saved_requests", next);
+    setEditingSavedId(undefined);
+    setEditingSavedName("");
+    toast.success("已重命名请求");
+  };
+
+  const importCollection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 2_000_000) throw new Error("集合文件不能超过 2 MB。");
+      const parsed = parseSavedRequests(await file.text());
+      const next = [...parsed.requests, ...savedRequests].slice(0, 100);
+      setSavedRequests(next);
+      writeTestingSection("saved_requests", next);
+      toast.success(`已导入 ${parsed.requests.length} 条请求${parsed.skipped ? `，跳过 ${parsed.skipped} 条无效记录` : ""}`);
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const exportCollection = () => {
+    try {
+      downloadFile(`ybox-collection-${Date.now()}.json`, exportSavedRequests(savedRequests), "application/json");
+      toast.success(`已导出 ${savedRequests.length} 条请求`);
+    } catch (error) {
+      toast.error(message(error));
+    }
   };
 
   const openSavedRequest = (entry: SavedRequest) => {
@@ -341,7 +423,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const clearHistory = () => {
     setHistory([]);
-    try { localStorage.removeItem(requestHistoryStorageKey); } catch { /* 忽略存储失败 */ }
+    writeTestingSection("request_history", []);
   };
 
   const openCookies = () => {
@@ -352,7 +434,15 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }) : [];
     setCookieRows([...rows, keyValueRow()]);
     setCookieError("");
+    setCookieTab(cookiesRef.current.length ? "jar" : "request");
     setCookieOpen(true);
+  };
+
+  const removeJarCookie = (target: StoredCookie) => {
+    const current = cookiesRef.current;
+    const index = current.indexOf(target);
+    if (index < 0) return;
+    updateCookies([...current.slice(0, index), ...current.slice(index + 1)]);
   };
 
   const saveCookies = () => {
@@ -385,9 +475,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       setVariableError("变量名不能重复。");
       return;
     }
-    setVariables(Object.fromEntries(defined));
+    updateActiveVariables(Object.fromEntries(defined));
     setVariablesOpen(false);
-    toast.success("已保存环境变量");
+    toast.success(`已保存环境「${activeEnvName}」的变量`);
   };
 
   const applyCurl = (value: string) => {
@@ -420,7 +510,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const persistCases = (next: SavedCase[]) => {
     try {
-      localStorage.setItem(caseStorageKey, JSON.stringify(next));
+      if (!writeTestingSection("cases", next)) throw new Error("无法保存测试用例");
       setCases(next);
       return true;
     } catch {
@@ -431,11 +521,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const persistReports = (next: CaseReport[]) => {
     setReports(next);
-    try {
-      localStorage.setItem(reportStorageKey, JSON.stringify(next));
-    } catch {
-      toast.error("报告无法保存到本机。");
-    }
+    if (!writeTestingSection("reports", next)) toast.error("报告无法保存到本机。");
   };
 
   const updateCase = (entry: SavedCase) => {
@@ -459,6 +545,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const openCaseDialog = () => {
     setCaseName(requestName(draft));
     setCaseGroup("positive");
+    setExtractions([]);
     setCaseOpen(true);
   };
 
@@ -467,6 +554,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       const name = caseName.trim();
       if (!name) throw new Error("请输入用例名称。");
       const checked = getCheckedAssertions();
+      const extractionError = validateExtractions(extractions);
+      if (extractionError) throw new Error(extractionError);
+      const checkedExtractions = cloneExtractions(extractions);
       const statusAssertion = checked.find((item) => item.type === "status");
       const textAssertion = checked.find((item) => item.type === "text");
       const durationAssertion = checked.find((item) => item.type === "duration");
@@ -476,6 +566,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         group: caseGroup,
         draft: snapshotCaseDraft(draft, variables),
         assertions: checked,
+        extractions: checkedExtractions.length ? checkedExtractions : undefined,
         expectedStatus: statusAssertion?.type === "status" ? Number(statusAssertion.min) : 200,
         expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
         expectedDurationMs: durationAssertion?.type === "duration" ? Math.round(Number(durationAssertion.maxMs)) : undefined,
@@ -489,48 +580,82 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }
   };
 
-  const runSavedCases = async (entries: SavedCase[], runningAll: boolean) => {
+  const runSavedCases = async (entries: SavedCase[], runningAll: boolean, dataRows?: DataRow[]) => {
     if (requestRunning.current || batch.current || !entries.length) return;
     const run = { stopped: false };
     batch.current = run;
     const options = runOptions;
+    const rows: Array<DataRow | undefined> = dataRows?.length ? dataRows : [undefined];
+    const total = entries.length * rows.length;
     setBatchRunning(runningAll);
-    if (runningAll) setSuiteProgress({ total: entries.length, results: [], stopping: false });
+    if (runningAll) setSuiteProgress({ total, results: [], stopping: false });
     const results: CaseResult[] = [];
     const date = new Date().toISOString();
     let stoppedByFailure = false;
+    let runVariables: Environment = { ...variables };
     try {
-      for (const entry of entries) {
+      for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
         if (run.stopped) break;
-        let result: CaseResult | undefined;
-        let attempts = 0;
-        while (!run.stopped) {
-          attempts += 1;
-          const outcome = await execute(entry.draft, entry.id);
-          result = { ...evaluateCase(entry, outcome), attempts };
-          if (result.state === "passed" || attempts > options.retries || run.stopped) break;
-        }
-        if (!result) break;
-        results.push(result);
-        if (runningAll) setSuiteProgress({ total: entries.length, results: [...results], stopping: run.stopped });
-        if (options.stopOnFailure && result.state === "failed") {
-          stoppedByFailure = true;
-          run.stopped = true;
-          break;
+        const row = rows[rowIndex];
+        if (row) runVariables = { ...variables, ...row };
+        for (const entry of entries) {
+          if (run.stopped) break;
+          let result: CaseResult | undefined;
+          let lastOutcome: Outcome | undefined;
+          let attempts = 0;
+          while (!run.stopped) {
+            attempts += 1;
+            const outcome = await execute(entry.draft, entry.id, runVariables);
+            lastOutcome = outcome;
+            result = { ...evaluateCase(entry, outcome), attempts };
+            if (result.state === "passed" || attempts > options.retries || run.stopped) break;
+          }
+          if (!result) break;
+          if (lastOutcome?.response && entry.extractions?.length) {
+            const applied = applyExtractions(entry.extractions, lastOutcome.response, runVariables);
+            runVariables = applied.variables;
+            result.extractions = applied.outcomes;
+            if (!row) {
+              const current = environmentRef.current;
+              updateEnvironmentState({
+                ...current,
+                environments: current.environments.map((item) => item.id === current.activeId ? { ...item, variables: runVariables } : item),
+              });
+            }
+          }
+          if (row) {
+            result = {
+              ...result,
+              id: `${entry.id}#${rowIndex + 1}`,
+              caseId: entry.id,
+              dataRow: rowIndex + 1,
+              data: row,
+            };
+          }
+          results.push(result);
+          if (runningAll) setSuiteProgress({ total, results: [...results], stopping: run.stopped });
+          if (options.stopOnFailure && result.state === "failed") {
+            stoppedByFailure = true;
+            run.stopped = true;
+            break;
+          }
         }
       }
     } finally {
       batch.current = null;
       setBatchRunning(false);
       setSuiteProgress(undefined);
-      const report: CaseReport = { id: crypto.randomUUID(), date, total: entries.length, results, options };
+      const report: CaseReport = {
+        id: crypto.randomUUID(),
+        date,
+        total,
+        results,
+        options,
+        ...(dataRows?.length ? { dataRows: dataRows.length } : {}),
+      };
       const next = [report, ...reports].slice(0, 30);
       setReports(next);
-      try {
-        localStorage.setItem(reportStorageKey, JSON.stringify(next));
-      } catch {
-        toast.error("报告已生成，但无法保存到本机。");
-      }
+      if (!writeTestingSection("reports", next)) toast.error("报告已生成，但无法保存到本机。");
       if (stoppedByFailure) toast.info("用例失败，已按策略停止后续运行");
     }
   };
@@ -545,6 +670,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     } catch (error) {
       toast.error(message(error));
     }
+  };
+
+  const importCaptures = (entries: CaptureEntry[]) => {
+    setCaptures((current) => [...entries, ...current].slice(0, 100));
   };
 
   const replayCapture = (entry: CaptureEntry) => {
@@ -722,6 +851,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             setCaptures([]);
           }}
           onReplay={replayCapture}
+          onImport={importCaptures}
         />
       </div>
 
@@ -755,7 +885,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         <CasesWorkspace
           cases={cases}
           reports={reports}
-          variables={variables}
+          environments={environmentState}
           runningId={loadingId}
           batchRunning={batchRunning}
           progress={suiteProgress}
@@ -770,6 +900,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           onRun={(entry) => void runSavedCases([entry], false)}
           onRunAll={() => void runSavedCases(cases, true)}
           onRunVisible={(entries) => void runSavedCases(entries, true)}
+          onRunDataRows={(entries, rows) => void runSavedCases(entries, true, rows)}
           onStop={() => {
             if (batch.current) batch.current.stopped = true;
             setSuiteProgress((current) => current && { ...current, stopping: true });
@@ -780,7 +911,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           onImport={importCases}
           onDeleteReport={deleteReport}
           onClearReports={clearReports}
-          onVariablesChange={setVariables}
+          onEnvironmentsChange={updateEnvironmentState}
         />
       </div>
 
@@ -795,21 +926,47 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       <Modal open={saveOpen} onOpenChange={setSaveOpen} title="保存到我的集合" description="请求保存在当前设备，授权字段会从保存内容中移除。" className="max-w-md" footer={<Button variant="default" onClick={saveRequestToCollection}>保存</Button>}>
         <label className="grid gap-2 text-xs">请求名称<Input value={saveName} onChange={(event) => setSaveName(event.target.value)} /></label>
       </Modal>
-      <Modal open={collectionOpen} onOpenChange={setCollectionOpen} title="我的集合" className="max-w-lg">
-        {savedRequests.length ? (
+      <Modal open={collectionOpen} onOpenChange={setCollectionOpen} title="我的集合" className="max-w-2xl">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <label className="relative min-w-40 flex-1">
+            <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+            <Input className="h-8 pl-8" placeholder="搜索集合" aria-label="搜索我的集合" value={collectionSearch} onChange={(event) => setCollectionSearch(event.target.value)} />
+          </label>
+          <input ref={collectionFileInput} type="file" accept="application/json,.json" className="hidden" aria-hidden="true" onChange={(event) => void importCollection(event)} />
+          <Button size="sm" onClick={() => collectionFileInput.current?.click()}>导入集合</Button>
+          <Button size="sm" disabled={!savedRequests.length} onClick={exportCollection}>导出集合</Button>
+        </div>
+        {visibleSavedRequests.length ? (
           <ul className="max-h-80 space-y-2 overflow-auto">
-            {savedRequests.map((entry) => (
+            {visibleSavedRequests.map((entry) => (
               <li key={entry.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2"><MethodLabel method={entry.draft.method} /><span className="truncate font-semibold">{entry.name}</span></div>
+                  {editingSavedId === entry.id ? (
+                    <div className="flex items-center gap-2">
+                      <MethodLabel method={entry.draft.method} />
+                      <Input aria-label={`重命名 ${entry.name}`} className="h-7" value={editingSavedName} onChange={(event) => setEditingSavedName(event.target.value)} />
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2"><MethodLabel method={entry.draft.method} /><span className="truncate font-semibold">{entry.name}</span></div>
+                  )}
                   <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{entry.draft.url}</p>
                 </div>
-                <Button size="sm" onClick={() => openSavedRequest(entry)}>打开</Button>
-                <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} onClick={() => removeSavedRequest(entry.id)}><Trash2 className="size-3.5" /></Button>
+                {editingSavedId === entry.id ? (
+                  <>
+                    <Button size="sm" variant="default" onClick={() => renameSavedRequest(entry.id)}>保存</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingSavedId(undefined)}>取消</Button>
+                  </>
+                ) : (
+                  <>
+                    <Button size="sm" onClick={() => openSavedRequest(entry)}>打开</Button>
+                    <Button size="icon-sm" variant="ghost" aria-label={`重命名 ${entry.name}`} title="重命名" onClick={() => { setEditingSavedId(entry.id); setEditingSavedName(entry.name); }}><Pencil className="size-3.5" /></Button>
+                    <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} onClick={() => removeSavedRequest(entry.id)}><Trash2 className="size-3.5" /></Button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
-        ) : <p className="py-6 text-center text-xs text-muted-foreground">还没有保存的请求，可在「更多 → 保存」中添加。</p>}
+        ) : <p className="py-6 text-center text-xs text-muted-foreground">{savedRequests.length ? "没有匹配的请求" : "还没有保存的请求，可在「更多 → 保存」中添加。"}</p>}
       </Modal>
       <Modal open={codeOpen} onOpenChange={setCodeOpen} title="生成代码" className="max-w-2xl" footer={<Button variant="default" onClick={() => void copyCode()}><Copy className="size-3.5" />复制代码</Button>}>
         <div className="mb-3 flex flex-wrap gap-1" role="tablist" aria-label="代码语言">
@@ -853,20 +1010,56 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           </ul>
         ) : <p className="py-6 text-center text-xs text-muted-foreground">暂无请求历史，发送请求后会自动记录。</p>}
       </Modal>
-      <Modal open={cookieOpen} onOpenChange={setCookieOpen} title="管理 Cookie" description="Cookie 会写入当前请求的 Cookie 请求头。" className="max-w-lg" footer={<Button variant="default" onClick={saveCookies}>保存 Cookie</Button>}>
-        <div className="space-y-2">
-          {cookieRows.map((row, index) => (
-            <div key={row.id} className="flex items-center gap-2">
-              <Input aria-label={`Cookie 名称 ${index + 1}`} placeholder="名称" value={row.name} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, name: event.target.value } : entry))} />
-              <Input aria-label={`Cookie 值 ${index + 1}`} placeholder="值" value={row.value} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
-              <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 Cookie ${index + 1}`} onClick={() => setCookieRows((rows) => rows.filter((entry) => entry.id !== row.id))}><Trash2 className="size-3.5" /></Button>
-            </div>
-          ))}
-          <Button size="sm" variant="secondary" onClick={() => setCookieRows((rows) => [...rows, keyValueRow()])}><Plus className="size-3.5" />添加 Cookie</Button>
+      <Modal
+        open={cookieOpen}
+        onOpenChange={setCookieOpen}
+        title="管理 Cookie"
+        description="自动 Cookie 会保存响应 Set-Cookie 并在后续请求中按域、路径与安全策略携带；当前请求 Cookie 会写入请求头。"
+        className="max-w-xl"
+        footer={cookieTab === "request"
+          ? <Button variant="default" onClick={saveCookies}>保存 Cookie</Button>
+          : cookies.length ? <Button variant="danger-ghost" onClick={() => updateCookies([])}>清空 Cookie Jar</Button> : undefined}
+      >
+        <div className="mb-3 flex gap-1" role="tablist" aria-label="Cookie 管理视图">
+          <button type="button" role="tab" aria-selected={cookieTab === "jar"} onClick={() => setCookieTab("jar")} className={cn("rounded-md px-2.5 py-1 text-xs", cookieTab === "jar" ? "bg-muted font-semibold text-foreground" : "text-muted-foreground hover:bg-muted/50")}>自动 Cookie ({cookies.length})</button>
+          <button type="button" role="tab" aria-selected={cookieTab === "request"} onClick={() => setCookieTab("request")} className={cn("rounded-md px-2.5 py-1 text-xs", cookieTab === "request" ? "bg-muted font-semibold text-foreground" : "text-muted-foreground hover:bg-muted/50")}>当前请求 Cookie</button>
         </div>
-        {cookieError && <p className="mt-2 text-xs text-danger" role="alert">{cookieError}</p>}
+        {cookieTab === "jar" ? (
+          cookies.length ? (
+            <ul className="max-h-80 space-y-2 overflow-auto">
+              {cookies.map((cookie, index) => (
+                <li key={`${cookie.domain}${cookie.path}${cookie.name}-${index}`} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{cookie.name}</span>
+                      <span className="min-w-0 break-all font-mono text-[11px] text-muted-foreground">{cookie.value}</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {cookie.domain}{cookie.path}{cookie.secure ? " · Secure" : ""}{cookie.httpOnly ? " · HttpOnly" : ""}{cookie.expiresAt ? ` · 过期 ${new Date(cookie.expiresAt).toLocaleString("zh-CN")}` : ""}
+                    </p>
+                  </div>
+                  <Button size="icon-sm" variant="danger-ghost" aria-label={`删除自动 Cookie ${cookie.name}`} onClick={() => removeJarCookie(cookie)}><Trash2 className="size-3.5" /></Button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="py-6 text-center text-xs text-muted-foreground">暂无自动保存的 Cookie，发送请求并收到 Set-Cookie 响应头后会出现在这里。</p>
+        ) : (
+          <>
+            <div className="space-y-2">
+              {cookieRows.map((row, index) => (
+                <div key={row.id} className="flex items-center gap-2">
+                  <Input aria-label={`Cookie 名称 ${index + 1}`} placeholder="名称" value={row.name} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, name: event.target.value } : entry))} />
+                  <Input aria-label={`Cookie 值 ${index + 1}`} placeholder="值" value={row.value} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
+                  <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 Cookie ${index + 1}`} onClick={() => setCookieRows((rows) => rows.filter((entry) => entry.id !== row.id))}><Trash2 className="size-3.5" /></Button>
+                </div>
+              ))}
+              <Button size="sm" variant="secondary" onClick={() => setCookieRows((rows) => [...rows, keyValueRow()])}><Plus className="size-3.5" />添加 Cookie</Button>
+            </div>
+            {cookieError && <p className="mt-2 text-xs text-danger" role="alert">{cookieError}</p>}
+          </>
+        )}
       </Modal>
-      <Modal open={variablesOpen} onOpenChange={setVariablesOpen} title="环境变量" description="在 URL、参数、请求头等位置使用 {{变量名}} 引用。" className="max-w-lg" footer={<Button variant="default" onClick={saveVariables}>保存环境变量</Button>}>
+      <Modal open={variablesOpen} onOpenChange={setVariablesOpen} title="环境变量" description={`编辑当前环境「${activeEnvName}」的变量；在 URL、参数、请求头等位置使用 {{变量名}} 引用。多环境切换与导入导出请在「测试用例 → 环境变量」中操作。`} className="max-w-lg" footer={<Button variant="default" onClick={saveVariables}>保存变量</Button>}>
         <div className="space-y-2">
           {variableRows.map((row, index) => (
             <div key={row.id} className="flex items-center gap-2">
@@ -879,14 +1072,20 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         </div>
         {variableError && <p className="mt-2 text-xs text-danger" role="alert">{variableError}</p>}
       </Modal>
-      <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-lg" footer={<Button variant="default" onClick={saveCase}>保存用例</Button>}>
+      <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-xl" footer={<Button variant="default" onClick={saveCase}>保存用例</Button>}>
         <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={caseName} onChange={(event) => setCaseName(event.target.value)} /></label>
         <label className="mb-4 grid gap-2 text-xs">用例分组
           <Select value={caseGroup} onChange={(event) => setCaseGroup(event.target.value as CaseGroup)}>
             {caseGroups.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </Select>
         </label>
-        <AssertionEditor assertions={assertions} onChange={setAssertions} />
+        <div className="mb-4">
+          <AssertionEditor assertions={assertions} onChange={setAssertions} />
+        </div>
+        <div>
+          <h3 className="mb-2 text-xs font-semibold">后置变量提取（可选）</h3>
+          <ExtractionEditor extractions={extractions} onChange={setExtractions} />
+        </div>
       </Modal>
     </section>
   );

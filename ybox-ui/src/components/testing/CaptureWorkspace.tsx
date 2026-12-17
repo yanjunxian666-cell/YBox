@@ -1,12 +1,13 @@
 import { Activity, ClipboardList, Copy, Download, Play, Search, Send, Square, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { cn, downloadFile } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { EmptyPanel, HeadersTable, MethodLabel, PanelTabs, ResponsePanel } from "./RequestEditor";
-import { curlFromRequest, isCredentialField, methods, type Header, type HttpMethod, type HttpRequest, type HttpResponse } from "./http-client";
-import { harJson } from "./har";
+import { maskHeaders, maskUrl } from "./capture-mask";
+import { curlFromRequest, methods, type Header, type HttpMethod, type HttpRequest, type HttpResponse } from "./http-client";
+import { harJson, parseHar } from "./har";
 
 export interface CaptureEntry {
   id: string;
@@ -14,38 +15,6 @@ export interface CaptureEntry {
   request: HttpRequest;
   bodyOmitted?: boolean;
   outcome: { response?: HttpResponse; error?: string };
-}
-
-const mask = "••••••••";
-const sensitiveNames = /^(?:(?:x-amz-|x-goog-)?(?:signature|credential)|x-auth|code|sig|key|session|auth)$/i;
-const urlHeaders = new Set(["location", "content-location", "referer", "referrer"]);
-
-function sensitive(name: string): boolean {
-  return isCredentialField(name) || sensitiveNames.test(name);
-}
-
-function maskUrl(value: string, base?: string): string {
-  try {
-    const url = new URL(value, base);
-    const parameters = [...url.searchParams];
-    const containsCredential = parameters.some(([name]) => sensitive(name));
-    if (!url.username && !url.password && !containsCredential) return value;
-    if (url.username) url.username = mask;
-    if (url.password) url.password = mask;
-    if (containsCredential) {
-      url.search = new URLSearchParams(parameters.map(([name, original]) => [name, sensitive(name) ? mask : original])).toString();
-    }
-    return url.href;
-  } catch {
-    return value;
-  }
-}
-
-function maskHeaders(headers: Header[], base: string): Header[] {
-  return headers.map(({ name, value }) => ({
-    name,
-    value: sensitive(name) ? mask : urlHeaders.has(name.toLowerCase()) ? maskUrl(value, base) : value,
-  }));
 }
 
 function contentKind(headers: Header[]): string | undefined {
@@ -142,17 +111,19 @@ function searchableText(entry: CaptureEntry): string {
   ].join("\n").toLowerCase();
 }
 
-export function CaptureWorkspace({ active, onToggle, entries, onClear, onReplay }: {
+export function CaptureWorkspace({ active, onToggle, entries, onClear, onReplay, onImport }: {
   active: boolean;
   onToggle: () => void;
   entries: readonly CaptureEntry[];
   onClear: () => void;
   onReplay?: (entry: CaptureEntry) => void;
+  onImport?: (entries: CaptureEntry[]) => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [methodFilter, setMethodFilter] = useState<"all" | HttpMethod>("all");
   const [selection, setSelection] = useState<string>();
+  const fileInput = useRef<HTMLInputElement>(null);
   const search = query.trim().toLowerCase();
   const haystacks = useMemo(() => new Map(entries.map((entry) => [entry.id, searchableText(entry)])), [entries]);
   const visible = entries.filter((entry) =>
@@ -175,6 +146,19 @@ export function CaptureWorkspace({ active, onToggle, entries, onClear, onReplay 
   const exportHar = () => {
     downloadFile(`ybox-capture-${Date.now()}.har`, harJson(entries), "application/json");
   };
+  const importHar = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onImport) return;
+    try {
+      if (file.size > 5_000_000) throw new Error("HAR 文件不能超过 5 MB。");
+      const parsed = parseHar(await file.text());
+      onImport(parsed.entries);
+      toast.success(`已导入 ${parsed.entries.length} 条抓包记录${parsed.skipped ? `，跳过 ${parsed.skipped} 条无效记录` : ""}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col px-3 pt-2.5 pb-3" aria-label="应用内抓包调试">
@@ -187,6 +171,10 @@ export function CaptureWorkspace({ active, onToggle, entries, onClear, onReplay 
         <Button size="sm" variant={active ? "secondary" : "default"} onClick={onToggle}>
           {active ? <Square className="size-3.5" /> : <Play className="size-3.5" />}
           {active ? "停止记录" : "开始记录"}
+        </Button>
+        <input ref={fileInput} type="file" accept="application/json,.har,.json" className="hidden" aria-hidden="true" onChange={(event) => void importHar(event)} />
+        <Button variant="ghost" size="sm" disabled={!onImport} onClick={() => fileInput.current?.click()} title="导入 HAR 文件到抓包列表">
+          <Download className="size-3.5 rotate-180" />导入 HAR
         </Button>
         <Button variant="ghost" size="sm" disabled={entries.length === 0} onClick={exportCaptures} title="导出抓包记录 JSON">
           <Download className="size-3.5" />导出 JSON
