@@ -12,9 +12,9 @@ import {
   Sparkles,
   Sun,
   X,
-  Zap,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import yboxLogo from "../assets/ybox-logo.png";
 import { toast } from "sonner";
 import { useWorkspace, type Accent } from "../stores/workspace";
 import { useRedisPermission, agentKey, permission } from "../components/redis/redis-api";
@@ -631,7 +631,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     <SettingsCard>
       <SettingsSection>
         <div className="flex items-center gap-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-foreground text-background"><Zap className="size-5" /></span>
+          <img src={yboxLogo} alt="" className="size-11 shrink-0 rounded-xl" draggable={false} />
           <div className="min-w-0">
             <p className="text-sm font-semibold leading-5">
               YBox{version && <span className="ml-2 text-xs font-normal text-muted-foreground">v{version}</span>}

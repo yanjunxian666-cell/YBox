@@ -42,6 +42,33 @@ const reasoningOptions: { value: ReasoningEffort | "default"; label: string }[] 
 ];
 const preferredModels = ["deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"];
 
+function modelTone(id: string) {
+  const lower = id.toLowerCase();
+  if (lower.includes("deepseek")) return "bg-blue-500";
+  if (lower.includes("qwen") || lower.includes("qwq")) return "bg-violet-500";
+  if (lower.includes("gpt") || lower.includes("openai") || lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4")) return "bg-emerald-500";
+  if (lower.includes("claude")) return "bg-orange-500";
+  if (lower.includes("glm")) return "bg-indigo-500";
+  if (lower.includes("gemini")) return "bg-sky-500";
+  return "bg-slate-500";
+}
+
+function ModelAvatar({ id, size = "md" }: { id: string; size?: "sm" | "md" }) {
+  const letter = (modelLabel(id).match(/[A-Za-z0-9]/)?.[0] ?? "M").toUpperCase();
+  return (
+    <span
+      className={cn(
+        "grid shrink-0 place-items-center rounded-lg font-semibold text-white",
+        size === "sm" ? "size-6 text-[10px]" : "size-8 text-xs",
+        modelTone(id),
+      )}
+      aria-hidden="true"
+    >
+      {letter}
+    </span>
+  );
+}
+
 function renderInline(text: string) {
   const parts = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
   return parts.map((part, index) => {
@@ -256,12 +283,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     try {
       const updated = await assistantApi.saveConfig(cleanAssistantConfig({ ...configuredConfig!, ...patch }));
       client.setQueryData(assistantConfigKey, updated);
-      setModelMenuOpen(false);
-      setModelSearch("");
-      setManualOpen(false);
-      toast.success("已更新模型设置", {
-        description: `${modelLabel(updated.model)} · ${updated.reasoningEffort ? reasoningEffortLabels[updated.reasoningEffort] : reasoningEffortLabels.default}`,
-      });
+      if (patch.model) setManualOpen(false);
     } catch (reason) {
       toast.error("更新模型失败", { description: assistantError(reason) });
     } finally {
@@ -272,10 +294,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   async function selectModel(model: string) {
     const next = model.trim();
     if (!next || next.length > 200 || savingConfig) return;
-    if (next === configured?.model) {
-      setModelMenuOpen(false);
-      return;
-    }
+    if (next === configured?.model) return;
     await updateAssistantConfig({ model: next });
   }
 
@@ -625,9 +644,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           role="menu"
           aria-label="选择模型"
           style={{ position: "fixed", right: menuPos.right, bottom: menuPos.bottom, zIndex: 90 }}
-          className="flex max-h-[440px] w-[320px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
+          className="flex max-h-[460px] w-[520px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
         >
-          <div className="shrink-0 p-2 pb-1">
+          <div className="shrink-0 p-2.5 pb-2">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -636,116 +655,142 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 placeholder="搜索模型"
                 aria-label="搜索模型"
                 autoFocus
-                className="h-8 w-full rounded-lg border border-border bg-panel pr-2 pl-8 text-xs outline-none transition-colors focus:border-primary/60"
+                className="h-9 w-full rounded-xl border border-border bg-panel pr-2 pl-8 text-xs outline-none transition-colors focus:border-primary/60"
               />
             </div>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-            <div className="flex items-center justify-between px-2 py-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                <Bot className="size-3.5 text-primary" />{providers[configured.provider].label}
-              </div>
-              <button
-                type="button"
-                aria-label="刷新模型列表"
-                title="刷新模型列表"
-                disabled={modelsQuery.isFetching}
-                onClick={() => void modelsQuery.refetch()}
-                className="grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-              >
-                <RefreshCw className={cn("size-3", modelsQuery.isFetching && "animate-spin")} />
-              </button>
-            </div>
-            {modelsQuery.isFetching && !modelsQuery.data && (
-              <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-muted-foreground">
-                <LoaderCircle className="size-3 animate-spin" />正在获取模型列表…
-              </p>
-            )}
-            {modelsQuery.isError && (
-              <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
-                <p className="break-words">无法获取模型列表：{assistantError(modelsQuery.error)}</p>
-                <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
-              </div>
-            )}
-            {modelOptions.map((id) => (
-              <button
-                key={id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={id === configured.model}
-                disabled={savingConfig}
-                onClick={() => void selectModel(id)}
-                className={cn(
-                  "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted disabled:opacity-50",
-                  id === configured.model && "bg-muted/70",
-                )}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium">{modelLabel(id)}</span>
-                  <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">{id}</span>
-                </span>
-                {id === configured.model && <Check className="mt-0.5 size-3.5 shrink-0 text-primary" />}
-              </button>
-            ))}
-            {!modelsQuery.isFetching && !modelsQuery.isError && modelOptions.length === 0 && (
-              <p className="px-2 py-2 text-[11px] text-muted-foreground">
-                {modelSearch.trim() ? "没有匹配的模型" : "未获取到模型，可手动输入模型 ID"}
-              </p>
-            )}
-            {manualOpen ? (
-              <div className="mt-1 flex items-center gap-1.5 px-1.5 py-1">
-                <input
-                  value={manualModel}
-                  onChange={(event) => setManualModel(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      void selectModel(manualModel);
-                    }
-                  }}
-                  placeholder="输入模型 ID"
-                  aria-label="手动输入模型 ID"
-                  autoFocus
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-panel px-2 font-mono text-xs outline-none focus:border-primary/60"
-                />
-                <Button type="button" size="sm" variant="default" disabled={!manualModel.trim() || savingConfig} onClick={() => void selectModel(manualModel)}>使用</Button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => { setManualOpen(true); setManualModel(configured.model); }}
-                className="mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <Pencil className="size-3.5" />手动输入模型 ID
-              </button>
-            )}
-            <div className="my-1.5 h-px bg-border" />
-            <div className="flex items-center justify-between px-2 py-1.5 text-[11px] font-medium">
-              <span>推理强度</span>
-              <span className="text-muted-foreground">
-                {configured.reasoningEffort ? reasoningEffortLabels[configured.reasoningEffort] : reasoningEffortLabels.default}
-              </span>
-            </div>
-            {reasoningOptions.map((option) => {
-              const active = (configured.reasoningEffort ?? "default") === option.value;
-              return (
+          <div className="flex min-h-0 flex-1 border-t border-border">
+            <div className="flex min-h-0 w-[292px] shrink-0 flex-col border-r border-border">
+              <div className="flex items-center justify-between px-3 py-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                  <Bot className="size-3.5 text-primary" />{providers[configured.provider].label}
+                </div>
                 <button
-                  key={option.value}
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={active}
-                  disabled={savingConfig}
-                  onClick={() => void selectReasoning(option.value)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted disabled:opacity-50",
-                    active && "bg-muted/70 font-medium",
-                  )}
+                  aria-label="刷新模型列表"
+                  title="刷新模型列表"
+                  disabled={modelsQuery.isFetching}
+                  onClick={() => void modelsQuery.refetch()}
+                  className="grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
-                  <span className="flex-1">{option.label}</span>
-                  {active && <Check className="size-3.5 shrink-0 text-primary" />}
+                  <RefreshCw className={cn("size-3", modelsQuery.isFetching && "animate-spin")} />
                 </button>
-              );
-            })}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+                {modelsQuery.isFetching && !modelsQuery.data && (
+                  <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-muted-foreground">
+                    <LoaderCircle className="size-3 animate-spin" />正在获取模型列表…
+                  </p>
+                )}
+                {modelsQuery.isError && (
+                  <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+                    <p className="break-words">无法获取模型列表：{assistantError(modelsQuery.error)}</p>
+                    <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
+                  </div>
+                )}
+                {modelOptions.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={id === configured.model}
+                    disabled={savingConfig}
+                    onClick={() => void selectModel(id)}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:opacity-50",
+                      id === configured.model && "bg-muted/80",
+                    )}
+                  >
+                    <ModelAvatar id={id} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium">{modelLabel(id)}</span>
+                      <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">{id}</span>
+                    </span>
+                    {id === configured.model && <Check className="size-3.5 shrink-0 text-primary" />}
+                  </button>
+                ))}
+                {!modelsQuery.isFetching && !modelsQuery.isError && modelOptions.length === 0 && (
+                  <p className="px-2 py-2 text-[11px] text-muted-foreground">
+                    {modelSearch.trim() ? "没有匹配的模型" : "未获取到模型，可手动输入模型 ID"}
+                  </p>
+                )}
+                {manualOpen ? (
+                  <div className="mt-1 flex items-center gap-1.5 px-1.5 py-1">
+                    <input
+                      value={manualModel}
+                      onChange={(event) => setManualModel(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void selectModel(manualModel);
+                        }
+                      }}
+                      placeholder="输入模型 ID"
+                      aria-label="手动输入模型 ID"
+                      autoFocus
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-panel px-2 font-mono text-xs outline-none focus:border-primary/60"
+                    />
+                    <Button type="button" size="sm" variant="default" disabled={!manualModel.trim() || savingConfig} onClick={() => void selectModel(manualModel)}>使用</Button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => { setManualOpen(true); setManualModel(configured.model); }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <Pencil className="size-3.5" />手动输入模型 ID
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto bg-panel-subtle/40 p-3">
+              <div className="flex items-start gap-2.5">
+                <ModelAvatar id={configured.model} />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold">{modelLabel(configured.model)}</div>
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{configured.model}</div>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-medium">
+                  <span>思考强度</span>
+                  <span className="font-normal text-muted-foreground">
+                    {configured.reasoningEffort ? reasoningEffortLabels[configured.reasoningEffort] : reasoningEffortLabels.default}
+                  </span>
+                </div>
+                <div role="group" aria-label="思考强度" className="mt-2 grid grid-cols-4 gap-0.5 rounded-lg bg-muted p-0.5">
+                  {reasoningOptions.map((option) => {
+                    const active = (configured.reasoningEffort ?? "default") === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={savingConfig}
+                        onClick={() => void selectReasoning(option.value)}
+                        className={cn(
+                          "h-7 rounded-md text-[11px] transition-colors disabled:opacity-50",
+                          active ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {option.value === "default" ? "默认" : option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[10px] leading-4 text-muted-foreground">仅在选择非默认强度时随请求发送 reasoning_effort，部分模型可能忽略该参数。</p>
+              </div>
+              <div className="rounded-lg border border-border bg-panel px-2.5 py-2 text-[10px] leading-4 text-muted-foreground">
+                <div className="flex items-center justify-between gap-2">
+                  <span>服务商</span>
+                  <span className="truncate text-foreground">{providers[configured.provider].label}</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <span>Base URL</span>
+                  <span className="max-w-[120px] truncate font-mono" title={configured.baseUrl}>{configured.baseUrl.replace(/^https?:\/\//, "")}</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>,
         document.body,

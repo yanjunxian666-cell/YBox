@@ -9,9 +9,9 @@ import {
   Settings,
   Sparkles,
   Wrench,
-  Zap,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import yboxLogo from "../../assets/ybox-logo.png";
 
 const destinations = [
   { id: "home", label: "首页", icon: House },
@@ -63,7 +63,7 @@ export function SuiteNavigation({
         aria-label="YBox 首页"
         title={narrow ? "YBox 首页" : undefined}
       >
-        <span className="grid size-9 place-items-center rounded-[10px] bg-foreground text-background"><Zap className="size-[19px]" /></span>
+        <img src={yboxLogo} alt="" className="size-9 shrink-0 rounded-[10px]" draggable={false} />
         {!narrow && <span className="text-[17px] font-bold tracking-tight">YBox</span>}
       </button>
 
