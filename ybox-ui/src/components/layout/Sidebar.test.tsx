@@ -100,9 +100,13 @@ it("shows connection counts, Redis databases, keys and opens the selected key", 
   await user.click(await screen.findByRole("button", { name: "item" }));
   expect(props.onOpenRedisKey).toHaveBeenCalledWith("item");
 
-  await user.click(screen.getByTitle("MySQL · 未连接"));
+  const mysqlRow = screen.getByTitle(/MySQL · 未连接/);
+  await user.click(mysqlRow);
   expect(props.onSelect).toHaveBeenCalledWith({ kind: "sql", id: "mysql-1" });
   expect(props.onOpenSqlConnection).not.toHaveBeenCalled();
+
+  await user.dblClick(mysqlRow);
+  expect(props.onOpenSqlConnection).toHaveBeenCalledWith(mysql);
 });
 
 it("uses a compact structured dialog when deleting a saved Redis connection", async () => {

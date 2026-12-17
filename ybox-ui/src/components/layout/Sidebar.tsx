@@ -318,11 +318,8 @@ export function Sidebar({
                   type="button"
                   onClick={() => {
                     if (busy) return;
-                    if (!connected) void connectSql(connection);
-                    else {
-                      if (!rowExpanded && !active) void onOpenSqlConnection(connection).catch(() => undefined);
-                      setRowExpanded(key, !rowExpanded);
-                    }
+                    if (connected) setRowExpanded(key, !rowExpanded);
+                    else onSelect({ kind: "sql", id: connection.id });
                   }}
                   disabled={busy}
                   aria-label={`${rowExpanded ? "收起" : "展开"} ${connection.name}`}
@@ -333,15 +330,10 @@ export function Sidebar({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onSelect({ kind: "sql", id: connection.id });
-                    if (connected) {
-                      setRowExpanded(key, true);
-                      void onOpenSqlConnection(connection).catch(() => undefined);
-                    }
-                  }}
+                  onClick={() => onSelect({ kind: "sql", id: connection.id })}
+                  onDoubleClick={() => { if (!busy) void connectSql(connection); }}
                   aria-current={rowSelected || undefined}
-                  title={connected ? `${connection.name} · 已连接` : `${connection.name} · 未连接`}
+                  title={connected ? `${connection.name} · 已连接 · 单击查看，双击打开` : `${connection.name} · 未连接 · 单击查看，双击连接`}
                   className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 text-left"
                 >
                   <ConnectionIcon type={connection.database_type as ConnectionTone} connected={connected} />
@@ -406,8 +398,8 @@ export function Sidebar({
                   type="button"
                   onClick={() => {
                     if (busy) return;
-                    if (!connected) void connectRedis(profile);
-                    else setRowExpanded(key, !rowExpanded);
+                    if (connected) setRowExpanded(key, !rowExpanded);
+                    else onSelect({ kind: "redis", id: profile.id });
                   }}
                   disabled={busy}
                   aria-label={`${rowExpanded ? "收起" : "展开"} ${profile.name}`}
@@ -418,15 +410,10 @@ export function Sidebar({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onSelect({ kind: "redis", id: profile.id });
-                    if (connected) {
-                      setRowExpanded(key, true);
-                      void onOpenRedisConnection(profile).catch(() => undefined);
-                    }
-                  }}
+                  onClick={() => onSelect({ kind: "redis", id: profile.id })}
+                  onDoubleClick={() => { if (!busy) void connectRedis(profile); }}
                   aria-current={rowSelected || undefined}
-                  title={connected ? `${profile.name} · 已连接` : `${profile.name} · 未连接`}
+                  title={connected ? `${profile.name} · 已连接 · 单击查看，双击打开` : `${profile.name} · 未连接 · 单击查看，双击连接`}
                   className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 text-left"
                 >
                   <ConnectionIcon type="redis" connected={connected} />

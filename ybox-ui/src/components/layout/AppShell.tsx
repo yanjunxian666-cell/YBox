@@ -659,12 +659,8 @@ export function AppShell() {
 
   const selectConnection = useCallback((next: ConnectionSelection) => {
     setSelectedConnection(next);
-    if (section !== "database") return;
-    const connected = next.kind === "sql"
-      ? sessions.some((session) => session.connection_id === next.id)
-      : redisSession?.profile.id === next.id;
-    if (!connected) setWorkbenchFocus(true);
-  }, [redisSession, section, sessions]);
+    if (section === "database") setWorkbenchFocus(true);
+  }, [section]);
 
   const connectWorkbench = useCallback(async (target: WorkbenchTarget) => {
     const key = `${target.kind}:${target.id}`;
