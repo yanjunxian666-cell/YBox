@@ -47,6 +47,44 @@ export function command<T = string>(token: string, ...args: string[]) {
   return invoke<T>("redis_command", { token, args });
 }
 
+export interface RedisInfo {
+  version?: string;
+  memory?: string;
+  clients?: string;
+  keyspace: Record<number, number>;
+}
+
+export function parseRedisInfo(value: unknown): RedisInfo {
+  const info: RedisInfo = { keyspace: {} };
+  if (typeof value !== "string") return info;
+  for (const raw of value.split(/\r?\n/)) {
+    const line = raw.trim();
+    const index = line.indexOf(":");
+    if (index <= 0) continue;
+    const key = line.slice(0, index);
+    const content = line.slice(index + 1).trim();
+    if (key === "redis_version") info.version = content;
+    else if (key === "used_memory_human") info.memory = content;
+    else if (key === "connected_clients") info.clients = content;
+    else {
+      const db = /^db(\d+)$/.exec(key);
+      const keys = /keys=(\d+)/.exec(content);
+      if (db && keys) info.keyspace[Number(db[1])] = Number(keys[1]);
+    }
+  }
+  return info;
+}
+
+export function useRedisInfo(token?: string) {
+  return useQuery({
+    queryKey: ["redis", token, "info"],
+    queryFn: async () => parseRedisInfo(await command(token!, "INFO")),
+    enabled: Boolean(token) && isTauri(),
+    retry: false,
+    staleTime: 5_000,
+  });
+}
+
 type KeyPage = [string, string[], string?];
 
 export async function findKeys(token: string, pattern: string, cursor: string, signal: AbortSignal): Promise<KeyPage> {

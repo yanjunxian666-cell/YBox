@@ -107,7 +107,7 @@ export const useWorkspace = create<WorkspaceState>()(
       theme: "light",
       accent: "neutral",
       navigationPosition: "side",
-      navigationCollapsed: false,
+      navigationCollapsed: true,
       pageSize: 100,
       queryTimeout: 30,
       defaultReadonly: false,
@@ -195,6 +195,11 @@ export const useWorkspace = create<WorkspaceState>()(
     }),
     {
       name: "ybox-workspace",
+      version: 1,
+      migrate: (persisted) => ({
+        ...(persisted as WorkspaceState),
+        navigationCollapsed: true,
+      }),
       partialize: (state) => ({
         theme: state.theme,
         accent: state.accent,

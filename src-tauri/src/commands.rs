@@ -661,6 +661,44 @@ pub async fn cancel_query(
 }
 
 #[tauri::command]
+pub async fn create_database(
+    storage: State<'_, Storage>,
+    sessions: State<'_, tokio::sync::Mutex<SessionManager>>,
+    request: CreateDatabaseRequest,
+) -> AppResult<()> {
+    let _ = storage;
+    let (access, stored) = {
+        let manager = sessions.lock().await;
+        let session = manager.get(&request.connection_id)?;
+        (session.database(None).ok(), session.stored.clone())
+    };
+    if let Some(access) = access {
+        return db::create_database(
+            &access.pool,
+            access.database_type,
+            &request,
+            access.readonly,
+        )
+        .await;
+    }
+    if stored.database_type == DatabaseType::Sqlite {
+        return Err(AppError::validation("SQLite 不支持通过 SQL 创建数据库"));
+    }
+    if stored.readonly {
+        return Err(AppError::validation(
+            "Connection is read-only; create database is not allowed",
+        ));
+    }
+    let password = connection_password(&stored)?;
+    let mut target = stored;
+    target.database.clear();
+    let pool = db::build_pool(&target, password.as_deref(), target.readonly).await?;
+    let result = db::create_database(&pool, target.database_type, &request, target.readonly).await;
+    pool.close().await;
+    result
+}
+
+#[tauri::command]
 pub async fn create_table(
     storage: State<'_, Storage>,
     sessions: State<'_, tokio::sync::Mutex<SessionManager>>,

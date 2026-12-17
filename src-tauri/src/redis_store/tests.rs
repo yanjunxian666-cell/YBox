@@ -52,6 +52,14 @@ fn policy_separates_agent_readonly_and_console() {
     assert!(validate(&args(&["LRANGE", "list", "0", "-1"]), false, false).is_err());
     assert!(validate(&args(&["DEL", "k1", "k2"]), false, false).is_err());
     assert!(validate(&args(&["sEt", "key", "value"]), false, false).is_ok());
+    assert!(validate(&args(&["INFO"]), true, false).is_ok());
+    assert!(validate(&args(&["INFO", "keyspace"]), false, true).is_ok());
+    assert!(validate(&args(&["INFO", "config"]), false, false).is_err());
+    assert!(validate(&args(&["RENAME", "old", "new"]), false, false).is_ok());
+    assert!(validate(&args(&["RENAME", "old", "new"]), true, false).is_err());
+    assert!(validate(&args(&["FLUSHDB"]), false, false).is_ok());
+    assert!(validate(&args(&["FLUSHDB"]), true, false).is_err());
+    assert!(validate(&args(&["FLUSHDB", "ASYNC"]), false, false).is_err());
     assert_eq!(
         render(Value::Int(i64::MAX)).unwrap(),
         json!(i64::MAX.to_string())

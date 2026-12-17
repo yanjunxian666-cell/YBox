@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -217,5 +217,16 @@ describe("DatabaseTree", () => {
     expect(api.disconnectDatabase).toHaveBeenNthCalledWith(1, connection.id, "primary");
     expect(api.disconnectDatabase).toHaveBeenNthCalledWith(2, connection.id, "analytics");
     expect(api.selectDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a create-database entry at the top of the tree", async () => {
+    const user = userEvent.setup();
+    renderTree();
+
+    const button = await screen.findByRole("button", { name: "新建数据库" });
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("新建数据库")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "创建数据库" })).toBeDisabled();
   });
 });

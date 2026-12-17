@@ -318,6 +318,14 @@ pub struct CreateTableRequest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct CreateDatabaseRequest {
+    pub connection_id: String,
+    pub name: String,
+    pub charset: Option<String>,
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct AddColumnRequest {
     pub connection_id: String,
     pub database: String,

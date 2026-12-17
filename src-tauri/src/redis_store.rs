@@ -320,6 +320,22 @@ fn validate(args: &[String], readonly: bool, agent: bool) -> Result<()> {
         "GET" | "TTL" | "PTTL" | "TYPE" | "EXISTS" | "STRLEN" | "HLEN" | "LLEN" | "SCARD"
         | "ZCARD" | "XLEN" => args.len() == 2,
         "HGET" | "HEXISTS" | "LINDEX" | "SISMEMBER" | "ZSCORE" => args.len() == 3,
+        "INFO" => {
+            args.len() == 1
+                || (args.len() == 2
+                    && matches!(
+                        args[1].to_ascii_lowercase().as_str(),
+                        "server"
+                            | "clients"
+                            | "memory"
+                            | "keyspace"
+                            | "stats"
+                            | "replication"
+                            | "cpu"
+                            | "all"
+                            | "default"
+                    ))
+        }
         _ => false,
     };
     if agent {
@@ -382,6 +398,18 @@ fn validate(args: &[String], readonly: bool, agent: bool) -> Result<()> {
                 return Err("只读连接不能修改数据".into());
             }
             args.len() >= 2 && (cmd != "DEL" || args.len() == 2)
+        }
+        "RENAME" => {
+            if readonly {
+                return Err("只读连接不能修改数据".into());
+            }
+            args.len() == 3
+        }
+        "FLUSHDB" => {
+            if readonly {
+                return Err("只读连接不能修改数据".into());
+            }
+            args.len() == 1
         }
         _ => false,
     };

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
+  Database,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -15,6 +16,7 @@ import { toast } from "sonner";
 import { api } from "../../services/tauri";
 import type { SavedConnection } from "../../types/domain";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { CreateDatabaseDialog } from "../database/CreateDatabaseDialog";
 
 export function ConnectionContextMenu({
   connection,
@@ -43,6 +45,7 @@ export function ConnectionContextMenu({
   const [testing, setTesting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [createDatabaseOpen, setCreateDatabaseOpen] = useState(false);
 
   const test = async () => {
     setTesting(true);
@@ -88,7 +91,7 @@ export function ConnectionContextMenu({
             type="button"
             aria-label={`${connection.name} 操作`}
             title="连接操作"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[state=open]:bg-muted"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-all hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:bg-muted data-[state=open]:opacity-100"
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>
@@ -132,6 +135,16 @@ export function ConnectionContextMenu({
             >
               <Pencil className="h-3.5 w-3.5" />编辑连接
             </Dropdown.Item>
+            {connection.database_type !== "sqlite" && (
+              <Dropdown.Item
+                onSelect={() => setCreateDatabaseOpen(true)}
+                disabled={!connected}
+                title={connected ? undefined : "请先连接后再新建数据库"}
+                className="flex items-center gap-2 rounded px-2 py-1.5 text-xs outline-none hover:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-45"
+              >
+                <Database className="h-3.5 w-3.5" />新建数据库
+              </Dropdown.Item>
+            )}
             {active && connected && (
               <>
                 <Dropdown.Item
@@ -167,6 +180,12 @@ export function ConnectionContextMenu({
         title="删除数据库连接？"
         description={`将从 YBox 中移除“${connection.name}”的连接配置及已保存密码，不会删除数据库中的任何数据。`}
         confirmText="删除连接"
+      />
+      <CreateDatabaseDialog
+        open={createDatabaseOpen}
+        onOpenChange={setCreateDatabaseOpen}
+        connectionId={connection.id}
+        connection={connection}
       />
     </>
   );

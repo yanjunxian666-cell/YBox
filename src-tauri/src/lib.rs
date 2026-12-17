@@ -64,6 +64,7 @@ pub fn run() {
             commands::cancel_query,
             commands::select_database,
             commands::disconnect_database,
+            commands::create_database,
             commands::create_table,
             commands::add_column,
             commands::create_index,

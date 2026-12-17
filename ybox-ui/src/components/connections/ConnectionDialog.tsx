@@ -31,7 +31,7 @@ import { Input, PasswordInput, Select } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import { databaseMeta } from "./connection-catalog";
 import { parseConnectionUri } from "./connection-uri";
-import { parseRedisUri } from "../redis/redis-api";
+import { parseRedisUri, type Session as RedisSession } from "../redis/redis-api";
 import { RedisDialog } from "../redis/RedisDialog";
 import { ConnectionTypePicker } from "./ConnectionTypePicker";
 import "./connection-wizard.css";
@@ -86,7 +86,7 @@ interface ConnectionDialogProps {
   defaultGroupName?: string;
   initialType?: DatabaseType;
   onConnected?: () => void;
-  onRedis?: () => void;
+  onRedis?: (session?: RedisSession | null) => void;
 }
 
 export function ConnectionDialog({ open, ...props }: ConnectionDialogProps) {
@@ -246,7 +246,7 @@ function ConnectionWizard({
   };
 
   if (redis && step === "details") return <RedisDialog initial={importedRedis?.profile} initialPassword={importedRedis?.password} close={() => onOpenChange(false)}
-    back={() => { setImportedRedis(undefined); setStep("type"); }} connected={() => onRedis?.()} />;
+    back={() => { setImportedRedis(undefined); setStep("type"); }} connected={(session) => onRedis?.(session)} />;
 
   const isSqlite = form.database_type === "sqlite";
   const typeLabel = databaseMeta[form.database_type].label;

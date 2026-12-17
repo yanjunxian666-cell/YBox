@@ -6,11 +6,11 @@ import { useWorkspace } from "../../stores/workspace";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { Input, PasswordInput } from "../ui/Input";
-import { redisKey, type Profile } from "./redis-api";
+import { redisKey, type Profile, type Session } from "./redis-api";
 import "../connections/connection-wizard.css";
 
 export function RedisDialog({ initial, close, connected, back, initialPassword = "" }: {
-  initialPassword?: string; initial?: Profile; close: () => void; connected: () => void; back?: () => void;
+  initialPassword?: string; initial?: Profile; close: () => void; connected: (session?: Session | null) => void; back?: () => void;
 }) {
   const client = useQueryClient();
   const [profile, setProfile] = useState<Profile>(() => initial ?? {
@@ -32,12 +32,12 @@ export function RedisDialog({ initial, close, connected, back, initialPassword =
     setError("");
     setNotice("");
     try {
-      await invoke("redis_open", { profile, password, clear, test });
+      const session = await invoke<Session | null>("redis_open", { profile, password, clear, test });
       if (test) setNotice("连接成功 · PONG");
       else {
         await client.invalidateQueries({ queryKey: redisKey });
         close();
-        connected();
+        connected(session);
       }
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }

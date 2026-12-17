@@ -217,6 +217,60 @@ pub fn safe_charset(value: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+fn validate_database_name(name: &str, database_type: DatabaseType) -> AppResult<()> {
+    let trimmed = name.trim();
+    validate_identifier(trimmed)?;
+    match database_type {
+        DatabaseType::Sqlite => {
+            return Err(AppError::validation("SQLite 不支持通过 SQL 创建数据库"));
+        }
+        DatabaseType::Mysql => {
+            if trimmed.chars().count() > 64 {
+                return Err(AppError::validation("数据库名不能超过 64 个字符"));
+            }
+            if trimmed.contains(['/', '\\', '.']) {
+                return Err(AppError::validation("数据库名不能包含 /、\\ 或 ."));
+            }
+        }
+        DatabaseType::Postgres => {
+            if trimmed.len() > 63 {
+                return Err(AppError::validation("数据库名不能超过 63 个字节"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn mysql_create_database(
+    name: &str,
+    charset: Option<&str>,
+    collation: Option<&str>,
+    readonly: bool,
+) -> AppResult<String> {
+    ensure_write_allowed(readonly, "create database")?;
+    validate_database_name(name, DatabaseType::Mysql)?;
+    let mut sql = format!(
+        "CREATE DATABASE {}",
+        quote_ident(name.trim(), DatabaseType::Mysql)
+    );
+    if let Some(charset) = charset.filter(|value| !value.trim().is_empty()) {
+        sql.push_str(&format!(" CHARACTER SET {}", safe_charset(charset)?));
+    }
+    if let Some(collation) = collation.filter(|value| !value.trim().is_empty()) {
+        sql.push_str(&format!(" COLLATE {}", safe_charset(collation)?));
+    }
+    Ok(sql)
+}
+
+pub fn postgres_create_database(name: &str, readonly: bool) -> AppResult<String> {
+    ensure_write_allowed(readonly, "create database")?;
+    validate_database_name(name, DatabaseType::Postgres)?;
+    Ok(format!(
+        "CREATE DATABASE {}",
+        quote_ident(name.trim(), DatabaseType::Postgres)
+    ))
+}
+
 pub fn mysql_create_table(
     database: &str,
     table: &str,
@@ -416,6 +470,29 @@ mod tests {
         assert!(safe_data_type("VARCHAR(10); DROP TABLE users").is_err());
         assert!(validate_identifier("users; DROP TABLE x").is_ok());
         assert_eq!(quote_literal("O'Reilly"), "'O''Reilly'");
+    }
+
+    #[test]
+    fn creates_databases_with_safe_identifiers() {
+        assert_eq!(
+            mysql_create_database("shop", None, None, false).unwrap(),
+            "CREATE DATABASE `shop`"
+        );
+        assert_eq!(
+            mysql_create_database("my`db", Some("utf8mb4"), Some("utf8mb4_unicode_ci"), false)
+                .unwrap(),
+            "CREATE DATABASE `my``db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        );
+        assert_eq!(
+            postgres_create_database("my\"db", false).unwrap(),
+            "CREATE DATABASE \"my\"\"db\""
+        );
+        assert!(mysql_create_database("a.b", None, None, false).is_err());
+        assert!(mysql_create_database(" ", None, None, false).is_err());
+        assert!(mysql_create_database("x", Some("utf8mb4; DROP"), None, false).is_err());
+        assert!(mysql_create_database("shop", None, None, true).is_err());
+        assert!(postgres_create_database(&"a".repeat(64), false).is_err());
+        assert!(postgres_create_database("shop", true).is_err());
     }
 
     #[test]

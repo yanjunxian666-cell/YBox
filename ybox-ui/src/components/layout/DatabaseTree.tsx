@@ -14,6 +14,7 @@ import {
   LoaderCircle,
   MoreHorizontal,
   Network,
+  Plus,
   Power,
   RefreshCw,
   Search,
@@ -25,6 +26,7 @@ import { api } from "../../services/tauri";
 import { useWorkspace } from "../../stores/workspace";
 import type { SavedConnection, SessionInfo, TableSummary } from "../../types/domain";
 import { cn, formatBytes } from "../../lib/utils";
+import { CreateDatabaseDialog } from "../database/CreateDatabaseDialog";
 
 const databaseMenuItem = "flex cursor-default select-none items-center gap-2 rounded px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-muted data-[disabled]:opacity-45";
 
@@ -95,6 +97,7 @@ export function DatabaseTree({
   const setSchema = useWorkspace((state) => state.setSchema);
   const activeTab = useWorkspace((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
   const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
+  const [createDatabaseOpen, setCreateDatabaseOpen] = useState(false);
   const [pendingDatabase, setPendingDatabase] = useState<string | null>(null);
   const pendingChange = useRef(false);
   const databaseType = connection?.database_type ?? "mysql";
@@ -225,6 +228,17 @@ export function DatabaseTree({
 
   return (
     <div className="mt-1 ml-3 pb-2 pl-1.5">
+      {connection && connection.database_type !== "sqlite" && (
+        <div className="mb-1 flex items-center px-1">
+          <button
+            type="button"
+            onClick={() => setCreateDatabaseOpen(true)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <Plus className="size-3.5" />新建数据库
+          </button>
+        </div>
+      )}
       {databasesQuery.isLoading && (
         <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
           <LoaderCircle className="h-3.5 w-3.5 animate-spin" />读取数据库…
@@ -293,6 +307,15 @@ export function DatabaseTree({
       </div>
       {normalizedFilter && visibleDatabases.length === 0 && databases.length > 0 && (
         <p className="px-3 py-3 text-[11px] text-muted-foreground">没有匹配的数据库</p>
+      )}
+      {connection && connection.database_type !== "sqlite" && (
+        <CreateDatabaseDialog
+          open={createDatabaseOpen}
+          onOpenChange={setCreateDatabaseOpen}
+          connectionId={connectionId}
+          connection={connection}
+          onCreated={() => { void databasesQuery.refetch(); }}
+        />
       )}
     </div>
   );

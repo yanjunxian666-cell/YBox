@@ -4,7 +4,7 @@
 
 # YBox
 
-YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页提供已保存的连接，「数据库」模块提供 SQL 和 Redis 两个工作区，另有服务器运维、API 测试、本机软件检测、实用工具和 AI 对话。当前版本为 **0.1.0**。
+YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：数据库工作台展示选中连接的卡片，SQL 和 Redis 以标签页工作区打开；另有服务器运维、API 测试、本机软件检测、实用工具和 AI 对话。当前版本为 **0.1.0**。
 
 数据库、HTTP 和 AI 请求由桌面应用发往各自配置的目标。数据库密码和 AI 密钥由系统凭据管理器保存。
 
@@ -13,7 +13,7 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 | 模块 | 已实现能力 |
 | --- | --- |
 | 连接管理 | 两步类型选择向导、URI 导入、MySQL/PostgreSQL/SQLite、可选默认库、连接分组、测试连接、只读开关、系统凭据存储 |
-| 数据库导航 | 连接后枚举数据库并自动选择可访问库，支持数据库树与模式切换、版本、对象数量、最近访问和 SQL 活动 |
+| 数据库导航 | 连接后枚举数据库并自动选择可访问库，支持数据库树与模式切换、版本、对象数量、最近访问和 SQL 活动；MySQL/PostgreSQL 支持新建数据库（基本设置与 SQL 预览） |
 | 结构浏览 | 字段、主键、索引、外键、DDL，可视化建表、新增字段、创建索引、删除对象 |
 | 数据浏览 | 分页、全字段搜索、条件筛选、排序、隐藏列、列宽调整、单元格详情 |
 | 数据编辑 | 新增记录、按主键编辑记录、批量删除、危险操作确认 |
@@ -81,10 +81,11 @@ YBox/
 │       ├── App.tsx                          # 挂载 AppShell 工作区外壳
 │       ├── assets/                          # 前端静态素材
 │       ├── pages/
-│       │   ├── HomePage.tsx                 # 首页与常用入口
+│       │   ├── HomePage.tsx                 # 数据库工作台首页与连接卡片
 │       │   ├── OverviewPage.tsx             # 数据库概览
 │       │   ├── DataBrowserPage.tsx          # 表数据浏览页面
 │       │   ├── SqlWorkspacePage.tsx         # SQL 工作区页面
+│       │   ├── RedisPage.tsx                # Redis 标签页工作区（命令、键值与结果）
 │       │   ├── OperationsPage.tsx           # 运维入口与操作区
 │       │   ├── TestingPage.tsx              # API 请求、记录、用例和本地基准入口
 │       │   ├── ServicesPage.tsx             # 本机软件服务检测
@@ -93,11 +94,12 @@ YBox/
 │       ├── components/
 │       │   ├── layout/                      # 应用导航、侧栏、数据库树、标签页和属性面板
 │       │   │   ├── AppShell.tsx             # 模块切换、工作区恢复与面板布局
+│       │   │   ├── Sidebar.tsx              # 统一连接侧栏（SQL 数据库树与 Redis DB/键树）
 │       │   │   ├── DatabaseTree.tsx         # 数据库独立连接、对象分组与右键菜单
 │       │   │   └── WorkspaceResizeHandle.tsx # 拖动、键盘调宽与双击复位
-│       │   ├── home/                        # 首页内容与最近使用入口
-│       │   ├── connections/                 # 连接向导、连接类型目录和 URI 解析
-│       │   ├── database/                    # 表结构查看与建表对话框
+│       │   ├── connections/                 # 连接向导、连接图标、连接类型目录和 URI 解析
+│       │   ├── redis/                       # Redis 会话封装、连接弹窗、DB/键树与 INFO 解析
+│       │   ├── database/                    # 表结构查看、建表对话框与新建数据库对话框
 │       │   ├── data-browser/                # 表格、分页、筛选、列管理和记录编辑
 │       │   ├── sql-workspace/               # Monaco 编辑器、SQL 执行、历史和结果查看
 │       │   ├── er-diagram/                  # 表关系图、图布局与导出
@@ -109,6 +111,7 @@ YBox/
 │       │   └── ui/                          # 按钮、输入框、对话框等基础组件
 │       ├── services/tauri.ts                # 数据库与工作区 IPC 客户端，统一处理调用错误
 │       ├── stores/workspace.ts              # Zustand 标签、活动库、主题与面板宽度状态
+│       ├── stores/redis.ts                  # Redis 侧栏与工作区共享的选中键和匹配模式
 │       ├── types/domain.ts                  # 与 Rust IPC 请求和结果对应的 TypeScript 类型
 │       ├── hooks/useTheme.ts                # 系统主题与应用主题同步
 │       ├── lib/utils.ts                     # 格式化、类名合并与 SQL 标识符引用等工具
@@ -260,7 +263,7 @@ npm run icons              # 重新生成 Tauri 图标
 
 ## 当前限制
 
-- Redis 支持单机连接、键搜索、六类数据浏览与编辑、过期时间管理和受限命令行。暂不支持 Cluster、Sentinel 或二进制值。
+- Redis 支持单机连接、侧栏 DB/键浏览、六类数据浏览与编辑、过期时间管理和受限命令行（INFO 用于版本与键数统计，RENAME/FLUSHDB 仅可写连接可用且需确认）。暂不支持 Cluster、Sentinel 或二进制值。
 - SQL Server、Oracle、MariaDB、MongoDB 和连接向导中的服务器类型尚未实现。SSH 隧道表单只是预览，启用时不能保存或测试连接。
 - MySQL 仅完成只读冒烟测试，写操作和更广泛的版本/SSL 组合仍需回归；PostgreSQL 尚需连接真实服务器验证。
 - SQL 多语句按顺序逐条执行，**没有自动事务包裹**。中途失败时，前面的语句可能已经提交。“停止”和超时都会停止客户端等待、取消后续语句的发送，但不能保证服务器端当前语句已经停止或没有副作用。

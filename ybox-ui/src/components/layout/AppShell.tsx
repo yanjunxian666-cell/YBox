@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Database, Layers3 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { Database } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
 import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "../../stores/workspace";
-import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "../../types/domain";
+import { useRedisUi } from "../../stores/redis";
+import type { DatabaseType, SavedConnection, SessionInfo, WorkspaceSnapshot } from "../../types/domain";
 import { useTheme } from "../../hooks/useTheme";
 import { toast } from "sonner";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
@@ -11,7 +13,7 @@ import { TableStructure } from "../database/TableStructure";
 import { CreateTableDialog } from "../database/CreateTableDialog";
 import { Inspector } from "./Inspector";
 import { SearchDialog } from "./SearchDialog";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, type ConnectionSelection } from "./Sidebar";
 import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
@@ -21,9 +23,10 @@ import { SettingsPage } from "../../pages/SettingsPage";
 import { DataBrowserPage } from "../../pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
-import { useRedisStatus, useRedisPermission } from "../redis/redis-api";
+import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "../redis/redis-api";
+import { RedisDialog } from "../redis/RedisDialog";
 import { RedisPage } from "../../pages/RedisPage";
-import { HomePage } from "../../pages/HomePage";
+import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
 import { OperationsPage } from "../../pages/OperationsPage";
 import { TestingPage } from "../../pages/TestingPage";
 import { ServicesPage } from "../../pages/ServicesPage";
@@ -33,15 +36,15 @@ import { cn, quoteIdent } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
+import type { ConnectionTone } from "../connections/ConnectionIcon";
 
-type DatabaseView = "sql" | "redis";
-type WorkspaceSection = Exclude<SuiteSection, "database"> | DatabaseView;
+type WorkspaceSection = SuiteSection;
 
 const SqlWorkspaceTab = lazy(async () => ({ default: (await import("./SqlWorkspaceTab")).SqlWorkspaceTab }));
 const ErDiagram = lazy(async () => ({ default: (await import("../er-diagram")).ErDiagram }));
 
 const paneLayouts = {
-  sidebar: { id: "workspace-sidebar", label: "调整数据库资源栏宽度", initial: 245, min: 172, max: 560 },
+  sidebar: { id: "workspace-sidebar", label: "调整连接侧栏宽度", initial: 232, min: 196, max: 460 },
   inspector: { id: "workspace-inspector", label: "调整属性面板宽度", initial: 260, min: 164, max: 540 },
   assistant: { id: "workspace-assistant", label: "调整 AI 面板宽度", initial: 380, min: 248, max: 860 },
 };
@@ -69,6 +72,17 @@ function getActiveDatabase(session?: SessionInfo) {
   return session?.active_database ?? session?.database ?? "";
 }
 
+function isWorkspaceTab(tab?: WorkspaceTab) {
+  return Boolean(tab && (tab.kind === "redis" || (tab.connectionId && tab.database)));
+}
+
+function sqlAddress(connection: SavedConnection) {
+  if (connection.database_type === "sqlite") {
+    return connection.database.split(/[\\/]/).pop() || connection.database || "SQLite";
+  }
+  return `${connection.host || "localhost"}:${connection.port ?? ""}`;
+}
+
 export function AppShell() {
   useTheme();
   const queryClient = useQueryClient();
@@ -80,14 +94,20 @@ export function AppShell() {
   const activeTabId = state.activeTabId;
   const [connectionDialog, setConnectionDialog] = useState(false);
   const [editingConnection, setEditingConnection] = useState<SavedConnection | null>(null);
+  const [editingRedis, setEditingRedis] = useState<RedisProfile | null>(null);
   const [initialConnectionType, setInitialConnectionType] = useState<DatabaseType>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [section, setSection] = useState<WorkspaceSection>("home");
-  const [databaseView, setDatabaseView] = useState<DatabaseView>("sql");
-  const redis = useRedisStatus(section === "redis").data?.session;
-  const redisAllowed = useRedisPermission(section === "redis").data === true;
+  const [selectedConnection, setSelectedConnection] = useState<ConnectionSelection | null>(null);
+  const [workbenchFocus, setWorkbenchFocus] = useState(false);
+  const [connectingTarget, setConnectingTarget] = useState<string | null>(null);
+  const databaseVisible = section === "home" || section === "database";
+  const redisQuery = useRedisStatus(databaseVisible);
+  const redisSession = redisQuery.data?.session;
+  const redisProfiles = redisQuery.data?.profiles ?? [];
+  const redisAllowed = useRedisPermission(section === "database").data === true;
   const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set(["home"]));
   const [assistantOpen, setAssistantOpen] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
@@ -99,8 +119,11 @@ export function AppShell() {
   const { data: connections = [] } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, enabled: isTauri() });
   const connection = connections.find((item) => item.id === activeConnectionId);
-  const agentSession = sessions.find(s => s.connection_id === activeConnectionId && s.connected_databases.includes(database));
+  const agentSession = sessions.find((item) => item.connection_id === activeConnectionId && item.connected_databases.includes(database));
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const hasWorkspaceTabs = tabs.some(isWorkspaceTab);
+  const workbenchShown = section === "home" || !hasWorkspaceTabs || workbenchFocus;
+  const databaseActive = section === "database" && hasWorkspaceTabs && !workbenchFocus;
   const databaseReady = Boolean(database && sessions.some((session) =>
     session.connection_id === activeConnectionId && session.connected_databases.includes(database),
   ));
@@ -109,14 +132,12 @@ export function AppShell() {
     session.connection_id === activeTab.connectionId && session.connected_databases.includes(activeTabDatabase),
   ));
   const isInScope = (tab: WorkspaceTab) => !tab.connectionId || (databaseReady && tab.connectionId === activeConnectionId && tab.database === database);
-  const canUseInspector = activeTab && isInScope(activeTab) && (activeTab.kind === "structure" || activeTab.kind === "data");
-  const sqlOpen = section === "sql";
-  const inspectorOpen = Boolean(state.inspectorOpen && canUseInspector);
-  const databaseOpen = sqlOpen || section === "redis";
-  const frameVisible = databaseOpen || assistantOpen;
+  const canUseInspector = Boolean(activeTab && activeTab.kind !== "redis" && isInScope(activeTab) && (activeTab.kind === "structure" || activeTab.kind === "data"));
+  const inspectorOpen = Boolean(state.inspectorOpen && canUseInspector && section === "database");
+  const frameVisible = databaseVisible || assistantOpen;
   const visiblePanes: WorkspacePane[] = [];
-  if (sqlOpen && state.sidebarOpen) visiblePanes.push("sidebar");
-  if (sqlOpen && inspectorOpen) visiblePanes.push("inspector");
+  if (databaseVisible && state.sidebarOpen) visiblePanes.push("sidebar");
+  if (inspectorOpen) visiblePanes.push("inspector");
   if (assistantOpen) visiblePanes.push("assistant");
   const { sizes: paneSizes, spare: paneSpare } = measurePanes(frameWidth, visiblePanes, state.paneWidths);
   const paneWidth = (pane: WorkspacePane) => paneSizes.find((entry) => entry.pane === pane)?.width ?? paneLayouts[pane].initial;
@@ -154,13 +175,14 @@ export function AppShell() {
   };
 
   const selectSection = useCallback((next: WorkspaceSection) => {
-    if (next === "sql" || next === "redis") setDatabaseView(next);
     setVisited((current) => current.has(next) ? current : new Set([...current, next]));
     setSection(next);
+    if (next === "database") setWorkbenchFocus(false);
   }, []);
 
   const openSqlWorkspace = useCallback(() => {
-    selectSection("sql");
+    selectSection("database");
+    setWorkbenchFocus(false);
   }, [selectSection]);
 
   const editConnection = useCallback((item: SavedConnection) => {
@@ -177,8 +199,8 @@ export function AppShell() {
 
   const openObject = useCallback((kind: "data" | "structure", table: string, targetSchema?: string) => {
     const workspace = useWorkspace.getState();
-    const { activeConnectionId: connectionId, database, schema } = workspace;
-    if (!connectionId || !database) {
+    const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
+    if (!connectionId || !activeDatabase) {
       toast.info("请先连接数据库");
       return;
     }
@@ -186,16 +208,16 @@ export function AppShell() {
       kind,
       title: kind === "data" ? `${table} · 数据` : table,
       table,
-      schema: targetSchema ?? schema,
-      database,
+      schema: targetSchema ?? activeSchema,
+      database: activeDatabase,
       connectionId,
     });
     const connectionName = queryClient.getQueryData<SavedConnection[]>(["connections"])?.find((item) => item.id === connectionId)?.name;
     void api.addRecentTable({
       connection_id: connectionId,
-      connection_name: connectionName ?? database,
-      database,
-      schema: targetSchema ?? schema,
+      connection_name: connectionName ?? activeDatabase,
+      database: activeDatabase,
+      schema: targetSchema ?? activeSchema,
       table,
       visited_at: new Date().toISOString(),
     }).then(() => queryClient.invalidateQueries({ queryKey: ["recentTables"] })).catch(() => undefined);
@@ -206,15 +228,15 @@ export function AppShell() {
 
   const openEr = useCallback(() => {
     const workspace = useWorkspace.getState();
-    const { activeConnectionId, database, schema } = workspace;
-    if (!activeConnectionId || !database) return toast.info("请先连接数据库");
-    workspace.openTab({ kind: "er", title: "ER 关系图", database, schema, connectionId: activeConnectionId });
+    const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
+    if (!connectionId || !activeDatabase) return toast.info("请先连接数据库");
+    workspace.openTab({ kind: "er", title: "ER 关系图", database: activeDatabase, schema: activeSchema, connectionId });
   }, []);
 
   const openSql = useCallback((initialSql?: string) => {
     const workspace = useWorkspace.getState();
-    const { activeConnectionId, database, schema } = workspace;
-    if (!activeConnectionId || !database) return toast.info("请先连接数据库");
+    const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
+    if (!connectionId || !activeDatabase) return toast.info("请先连接数据库");
     const sqlId = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const queryNumbers = workspace.tabs
       .filter((tab) => tab.kind === "sql")
@@ -222,9 +244,9 @@ export function AppShell() {
     const id = workspace.openTab({
       kind: "sql",
       title: `查询 ${Math.max(0, ...queryNumbers) + 1}`,
-      database,
-      schema,
-      connectionId: activeConnectionId,
+      database: activeDatabase,
+      schema: activeSchema,
+      connectionId,
       sqlId,
       initialSql,
     });
@@ -262,72 +284,141 @@ export function AppShell() {
     return session;
   }, [queryClient, rememberSession]);
 
-  const ensureSession = useCallback(async (connectionId: string, targetDatabase: string) => {
-    const session = await openDatabaseSession(connectionId, targetDatabase);
-    const selectedDatabase = getActiveDatabase(session);
-    useWorkspace.getState().setConnection(connectionId, selectedDatabase, "");
-    selectSection("sql");
-    return selectedDatabase;
-  }, [openDatabaseSession, selectSection]);
-
-  const openRecentTable = useCallback(async (recent: RecentTable) => {
+  const openSqlConnection = useCallback(async (item: SavedConnection) => {
     try {
-      const selectedDatabase = await ensureSession(recent.connection_id, recent.database);
+      const liveSessions = await api.listSessions();
+      let session = liveSessions.find((entry) => entry.connection_id === item.id);
+      if (!session) {
+        session = await api.connect(item.id);
+        await rememberSession(session);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+          queryClient.invalidateQueries({ queryKey: ["databases", item.id] }),
+          queryClient.invalidateQueries({ queryKey: ["schemas", item.id] }),
+        ]);
+      }
+      const selectedDatabase = getActiveDatabase(session);
       const workspace = useWorkspace.getState();
-      const id = workspace.openTab({
-        kind: "data",
-        title: `${recent.table} · 数据`,
-        table: recent.table,
-        schema: recent.schema,
-        database: selectedDatabase,
-        connectionId: recent.connection_id,
-      });
-      workspace.setActiveTab(id);
-      void api.addRecentTable({ ...recent, database: selectedDatabase, visited_at: new Date().toISOString() })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["recentTables"] }))
-        .catch(() => undefined);
+      workspace.setConnection(item.id, selectedDatabase, "");
+      setSelectedConnection({ kind: "sql", id: item.id });
+      setWorkbenchFocus(false);
+      selectSection("database");
+      if (selectedDatabase) {
+        const current = useWorkspace.getState();
+        const existing = current.tabs.find((tab) => tab.kind !== "redis" && tab.connectionId === item.id && tab.database === selectedDatabase);
+        if (existing) current.setActiveTab(existing.id);
+        else openSql();
+      }
     } catch (reason) {
-      toast.error("无法打开最近使用的表", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
     }
-  }, [ensureSession, queryClient]);
+  }, [openSql, queryClient, rememberSession, selectSection]);
 
-  const openSqlEntry = useCallback(async (entry: SqlHistoryEntry) => {
-    try {
-      const selectedDatabase = await ensureSession(entry.connection_id, entry.database);
-      const workspace = useWorkspace.getState();
-      const queryNumbers = workspace.tabs
-        .filter((tab) => tab.kind === "sql")
-        .map((tab) => Number(/^查询 (\d+)$/.exec(tab.title)?.[1] ?? 0));
-      const id = workspace.openTab({
-        kind: "sql",
-        title: `查询 ${Math.max(0, ...queryNumbers) + 1}`,
-        database: selectedDatabase,
-        schema: "",
-        connectionId: entry.connection_id,
-        sqlId: `history-${entry.id}-${Date.now()}`,
-        initialSql: entry.sql,
+  const openRedisSession = useCallback(async (session: RedisSession) => {
+    await queryClient.invalidateQueries({ queryKey: redisKey });
+    const workspace = useWorkspace.getState();
+    const title = session.profile.name || "Redis";
+    const existing = workspace.tabs.find((tab) => tab.kind === "redis" && tab.connectionId === session.profile.id);
+    if (existing) {
+      workspace.updateTab(existing.id, { title, database: String(session.profile.database) });
+      workspace.setActiveTab(existing.id);
+    } else {
+      workspace.openTab({
+        kind: "redis",
+        title,
+        connectionId: session.profile.id,
+        database: String(session.profile.database),
       });
-      workspace.setActiveTab(id);
-      const placeholder = workspace.tabs.find((tab) => tab.id === "welcome" && !tab.connectionId);
-      if (placeholder && placeholder.id !== id) workspace.closeTab(placeholder.id);
-    } catch (reason) {
-      toast.error("无法打开历史查询", { description: reason instanceof Error ? reason.message : String(reason) });
     }
-  }, [ensureSession]);
+    setSelectedConnection({ kind: "redis", id: session.profile.id });
+    setWorkbenchFocus(false);
+    selectSection("database");
+  }, [queryClient, selectSection]);
 
-  const openNewQuery = useCallback(() => {
-    if (!activeConnectionId) {
-      openNewConnection();
+  const connectRedis = useCallback(async (profile: RedisProfile) => {
+    const live = queryClient.getQueryData<RedisStatus>(redisKey)?.session;
+    if (live && live.profile.id === profile.id) {
+      await openRedisSession(live);
       return;
     }
-    if (!databaseReady) {
-      selectSection("sql");
-      toast.info("请在左侧连接要查询的数据库");
+    try {
+      const session = await invoke<RedisSession | null>("redis_open", { profile, password: null, clear: false, test: false });
+      if (session) await openRedisSession(session);
+    } catch (reason) {
+      toast.error("Redis 连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [openRedisSession, queryClient]);
+
+  const disconnectRedis = useCallback(async (profile: RedisProfile) => {
+    const live = queryClient.getQueryData<RedisStatus>(redisKey)?.session;
+    try {
+      if (live && live.profile.id === profile.id) {
+        await invoke("redis_disconnect", { token: live.token });
+      }
+      await queryClient.invalidateQueries({ queryKey: redisKey });
+      useRedisUi.getState().setSelectedKey(null);
+      const workspace = useWorkspace.getState();
+      const tab = workspace.tabs.find((entry) => entry.kind === "redis" && entry.connectionId === profile.id);
+      if (tab) workspace.closeTab(tab.id);
+      toast.success(`已断开 ${profile.name}`);
+    } catch (reason) {
+      toast.error("断开失败", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [queryClient]);
+
+  const redisRemoved = useCallback((id: string) => {
+    useRedisUi.getState().setSelectedKey(null);
+    const workspace = useWorkspace.getState();
+    const tab = workspace.tabs.find((entry) => entry.kind === "redis" && entry.connectionId === id);
+    if (tab) workspace.closeTab(tab.id);
+  }, []);
+
+  const openRedisKey = useCallback((key: string) => {
+    useRedisUi.getState().setSelectedKey(key);
+    const live = queryClient.getQueryData<RedisStatus>(redisKey)?.session;
+    if (live) void openRedisSession(live);
+  }, [openRedisSession, queryClient]);
+
+  useEffect(() => {
+    if (activeConnectionId && connections.some((item) => item.id === activeConnectionId)) {
+      setSelectedConnection({ kind: "sql", id: activeConnectionId });
+    }
+  }, [activeConnectionId, connections]);
+
+  useEffect(() => {
+    if (redisSession) setSelectedConnection({ kind: "redis", id: redisSession.profile.id });
+  }, [redisSession?.profile.id]);
+
+  useEffect(() => {
+    setWorkbenchFocus(false);
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!activeTab) return;
+    if (activeTab.kind === "redis") {
+      if (redisSession && activeTab.connectionId === redisSession.profile.id) {
+        setSelectedConnection({ kind: "redis", id: redisSession.profile.id });
+      }
       return;
     }
-    openSql();
-    selectSection("sql");
-  }, [activeConnectionId, databaseReady, openNewConnection, openSql, selectSection]);
+    if (activeTab.connectionId && connections.some((item) => item.id === activeTab.connectionId)) {
+      setSelectedConnection({ kind: "sql", id: activeTab.connectionId });
+    }
+    // 仅在活动标签变化时同步选中项，避免覆盖用户刚点击的未连接项。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!redisSession) return;
+    const workspace = useWorkspace.getState();
+    const tab = workspace.tabs.find((entry) => entry.kind === "redis" && entry.connectionId === redisSession.profile.id);
+    if (!tab) return;
+    const title = redisSession.profile.name || "Redis";
+    const tabDatabase = String(redisSession.profile.database);
+    if (tab.database !== tabDatabase || tab.title !== title) {
+      workspace.updateTab(tab.id, { database: tabDatabase, title });
+    }
+  }, [redisSession]);
 
   const changeSqlDatabase = useCallback(async (tab: WorkspaceTab, targetDatabase: string) => {
     const connectionId = tab.connectionId;
@@ -374,12 +465,12 @@ export function AppShell() {
 
   const openOverview = useCallback(() => {
     const workspace = useWorkspace.getState();
-    const { activeConnectionId, database, schema } = workspace;
-    if (!activeConnectionId || !database) {
+    const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
+    if (!connectionId || !activeDatabase) {
       workspace.openTab({ id: "welcome", kind: "overview", title: "概览" });
       return;
     }
-    workspace.openTab({ kind: "overview", title: "概览", database, schema, connectionId: activeConnectionId });
+    workspace.openTab({ kind: "overview", title: "概览", database: activeDatabase, schema: activeSchema, connectionId });
   }, []);
 
   useEffect(() => {
@@ -390,7 +481,7 @@ export function AppShell() {
     if (!databaseReady || previousConnection.current === activeConnectionId) return;
     previousConnection.current = activeConnectionId;
     if (activeTab?.connectionId === activeConnectionId && activeTab.database === database) return;
-    const existing = tabs.find((tab) => tab.connectionId === activeConnectionId && tab.database === database);
+    const existing = tabs.find((tab) => tab.kind !== "redis" && tab.connectionId === activeConnectionId && tab.database === database);
     if (existing) useWorkspace.getState().setActiveTab(existing.id);
     else openSql();
   }, [activeConnectionId, activeTab, database, databaseReady, openSql, tabs]);
@@ -467,17 +558,101 @@ export function AppShell() {
     return () => window.clearTimeout(timeout);
   }, [activeConnectionId, activeTabId, database, schema, tabs, workspaceReady]);
 
+  const selection = (() => {
+    if (selectedConnection) {
+      if (selectedConnection.kind === "sql" && connections.some((item) => item.id === selectedConnection.id)) return selectedConnection;
+      if (selectedConnection.kind === "redis" && redisProfiles.some((item) => item.id === selectedConnection.id)) return selectedConnection;
+    }
+    if (activeConnectionId && connections.some((item) => item.id === activeConnectionId)) return { kind: "sql" as const, id: activeConnectionId };
+    if (redisSession && redisProfiles.some((item) => item.id === redisSession.profile.id)) return { kind: "redis" as const, id: redisSession.profile.id };
+    if (connections[0]) return { kind: "sql" as const, id: connections[0].id };
+    if (redisProfiles[0]) return { kind: "redis" as const, id: redisProfiles[0].id };
+    return null;
+  })();
+
+  const workbenchTarget: WorkbenchTarget | undefined = (() => {
+    if (!selection) return undefined;
+    if (selection.kind === "sql") {
+      const item = connections.find((entry) => entry.id === selection.id);
+      if (!item) return undefined;
+      return {
+        kind: "sql",
+        id: item.id,
+        name: item.name,
+        address: sqlAddress(item),
+        tone: item.database_type as ConnectionTone,
+        connected: sessions.some((session) => session.connection_id === item.id),
+      };
+    }
+    const profile = redisProfiles.find((entry) => entry.id === selection.id);
+    if (!profile) return undefined;
+    return {
+      kind: "redis",
+      id: profile.id,
+      name: profile.name,
+      address: `${profile.host}:${profile.port}`,
+      tone: "redis",
+      connected: redisSession?.profile.id === profile.id,
+    };
+  })();
+
+  const selectConnection = useCallback((next: ConnectionSelection) => {
+    setSelectedConnection(next);
+    if (section !== "database") return;
+    const connected = next.kind === "sql"
+      ? sessions.some((session) => session.connection_id === next.id)
+      : redisSession?.profile.id === next.id;
+    if (!connected) setWorkbenchFocus(true);
+  }, [redisSession, section, sessions]);
+
+  const connectWorkbench = useCallback(async (target: WorkbenchTarget) => {
+    const key = `${target.kind}:${target.id}`;
+    setConnectingTarget(key);
+    try {
+      if (target.kind === "sql") {
+        const item = connections.find((entry) => entry.id === target.id);
+        if (item) await openSqlConnection(item);
+      } else {
+        const profile = redisProfiles.find((entry) => entry.id === target.id);
+        if (profile) await connectRedis(profile);
+      }
+    } finally {
+      setConnectingTarget(null);
+    }
+  }, [connectRedis, connections, openSqlConnection, redisProfiles]);
+
+  const editWorkbench = useCallback((target: WorkbenchTarget) => {
+    if (target.kind === "sql") {
+      const item = connections.find((entry) => entry.id === target.id);
+      if (item) editConnection(item);
+    } else {
+      const profile = redisProfiles.find((entry) => entry.id === target.id);
+      if (profile) setEditingRedis(profile);
+    }
+  }, [connections, editConnection, redisProfiles]);
+
+  const assistantTarget = activeTab?.kind === "redis"
+    ? (redisSession && redisAllowed ? {
+      id: redisSession.profile.id, name: redisSession.profile.name, database: "DB " + redisSession.profile.database,
+      schema: "", dialect: "redis", connectedAt: redisSession.token,
+    } : undefined)
+    : agentSession && connection ? {
+      id: connection.id, name: connection.name, database, schema,
+      dialect: agentSession.database_type, connectedAt: agentSession.connected_at,
+    } : undefined;
+
   const renderTab = (tab: WorkspaceTab, active: boolean) => {
     if (!tab.connectionId || !tab.database) {
       if (tab.kind === "settings") return <SettingsPage />;
       return <Welcome onNewConnection={openNewConnection} />;
     }
+    if (tab.kind === "redis") return <RedisPage profileId={tab.connectionId} />;
     const tabConnection = connections.find((item) => item.id === tab.connectionId);
     switch (tab.kind) {
       case "overview":
-        return <OverviewPage connectionId={tab.connectionId} database={tab.database} schema={tab.schema} connection={connections.find((item) => item.id === tab.connectionId)} onOpenTable={openTable} onOpenData={openData} onOpenEr={openEr} onOpenSql={openSql} />;
+        return <OverviewPage connectionId={tab.connectionId} database={tab.database} schema={tab.schema} connection={tabConnection} onOpenTable={openTable} onOpenData={openData} onOpenEr={openEr} onOpenSql={openSql} />;
       case "structure":
-        return <TableStructure connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={connections.find((item) => item.id === tab.connectionId)} onOpenData={() => openData(tab.table!, tab.schema)} onOpenEr={openEr} onOpenSql={openSql} />;
+        return <TableStructure connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={tabConnection} onOpenData={() => openData(tab.table!, tab.schema)} onOpenEr={openEr} onOpenSql={openSql} />;
       case "data":
         return <DataBrowserPage connectionId={tab.connectionId} database={tab.database} table={tab.table!} schema={tab.schema} connection={tabConnection} onOpenStructure={() => openTable(tab.table!, tab.schema)} onOpenQuery={() => {
           const type = tabConnection?.database_type;
@@ -491,7 +666,7 @@ export function AppShell() {
         return (
           <SqlWorkspaceTab
             workspaceTabId={tab.id}
-            active={active && section === "sql"}
+            active={active}
             connectionId={tab.connectionId}
             database={tab.database}
             schema={tab.schema}
@@ -508,12 +683,24 @@ export function AppShell() {
     }
   };
 
+  const workbench = (
+    <HomePage
+      target={workbenchTarget}
+      connecting={Boolean(workbenchTarget && connectingTarget === `${workbenchTarget.kind}:${workbenchTarget.id}`)}
+      onConnect={connectWorkbench}
+      onEdit={editWorkbench}
+      onNewConnection={() => openNewConnection()}
+    />
+  );
+
+  const activeIsRedis = activeTab?.kind === "redis";
+
   return (
     <div className={cn("flex h-full min-h-0 overflow-hidden bg-background text-foreground", state.navigationPosition === "top" && "flex-col")}>
       <SuiteNavigation
         position={state.navigationPosition}
-        section={section === "sql" || section === "redis" ? "database" : section}
-        onChange={next => selectSection(next === "database" ? databaseView : next)}
+        section={section}
+        onChange={selectSection}
         assistantOpen={assistantOpen}
         onToggleAssistant={() => setAssistantOpen((open) => !open)}
         collapsed={state.navigationCollapsed}
@@ -522,63 +709,33 @@ export function AppShell() {
       <div className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", frameVisible && "p-3 min-[1260px]:px-4")}>
         <div ref={workspaceFrame} className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", frameVisible && "rounded-xl border border-border bg-panel shadow-sm")}>
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-            <SuitePane visible={section === "home"} framed={false} label="首页">
-              <HomePage
-                onNewConnection={() => openNewConnection()}
-                onEditConnection={editConnection}
-                onOpenConnection={openSqlWorkspace}
-                onOpenRecentTable={(recent) => void openRecentTable(recent)}
-                onOpenSqlEntry={(entry) => void openSqlEntry(entry)}
-                onNewQuery={openNewQuery}
-                onOpenTesting={() => selectSection("testing")}
-                onOpenOperations={() => selectSection("operations")}
-                onOpenToolbox={() => selectSection("toolbox")}
-              />
-            </SuitePane>
-            {(visited.has("sql") || visited.has("redis")) && <SuitePane visible={databaseOpen} framed={false} label="数据库">
-              <header className="flex h-10 shrink-0 items-center border-b border-border bg-panel-subtle/50 px-2">
-                <nav aria-label="数据库工作区" className="flex h-full items-center gap-0.5">
-                  {([["sql", "SQL", Database], ["redis", "Redis", Layers3]] as const).map(([id, label, Icon]) => {
-                    const selected = section === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-pressed={selected}
-                        title={id === "sql" ? "SQL 工作区" : "Redis 工作区"}
-                        onClick={() => selectSection(id)}
-                        className={cn(
-                          "relative flex h-full items-center gap-2 rounded-t-md px-3 text-xs font-medium transition-colors",
-                          selected ? "text-primary" : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        <Icon className="size-3.5" />{label}
-                        {selected && <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-primary" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
-                </nav>
-              </header>
-              <div className="min-h-0 flex-1">
-                {visited.has("sql") && <SuitePane visible={sqlOpen} framed={false} label="SQL">
-                  <div className="flex min-h-0 flex-1">
+            {(visited.has("home") || visited.has("database")) && (
+              <SuitePane visible={databaseVisible} framed={false} label="数据库工作台">
+                <div className="flex min-h-0 flex-1">
+                  {state.sidebarOpen && (
                     <Sidebar
                       width={paneWidth("sidebar")}
-                      connectionId={activeConnectionId}
-                      database={database}
-                      schema={schema}
-                      connection={connection}
+                      selected={selection}
+                      onSelect={selectConnection}
                       onNewConnection={() => openNewConnection()}
+                      onOpenSqlConnection={openSqlConnection}
+                      onOpenRedisConnection={connectRedis}
+                      onEditSql={editConnection}
+                      onEditRedis={(profile) => setEditingRedis(profile)}
+                      onDisconnectRedis={disconnectRedis}
+                      onRedisRemoved={redisRemoved}
+                      onOpenRedisKey={openRedisKey}
                       onCreateTable={() => setCreateTableOpen(true)}
-                      onEditConnection={editConnection}
                       onOpenTable={openTable}
                       onOpenData={openData}
                       onOpenSql={openSql}
                       onOverview={openOverview}
                       onOpenEr={openEr}
                     />
-                    {sqlOpen && renderResizeHandle("sidebar")}
-                    <div className="flex min-w-0 flex-1 flex-col">
+                  )}
+                  {databaseVisible && state.sidebarOpen && renderResizeHandle("sidebar")}
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                    {section === "database" && !workbenchShown && !activeIsRedis && (
                       <Topbar
                         databaseReady={databaseReady}
                         connectionName={connection?.name}
@@ -590,37 +747,48 @@ export function AppShell() {
                         onEr={openEr}
                         showInspectorToggle={canUseInspector}
                       />
-                      {(activeConnectionId || activeTab?.connectionId || tabs.length > 1 || activeTab?.kind !== "overview") && <TabBar />}
-                      <div className="relative min-h-0 flex-1">
-                        {tabs.map((tab) => isInScope(tab) && (
-                          <DatabaseTabPanel key={tab.id} visible={tab.id === activeTab?.id} title={tab.title}>
-                            {renderTab(tab, tab.id === activeTab?.id)}
-                          </DatabaseTabPanel>
-                        ))}
-                        {activeTab && !isInScope(activeTab) && (
-                          <EmptyState
-                            icon={Database}
-                            title={activeTabDatabaseConnected ? "此标签属于另一个数据库" : "此标签的数据库已断开"}
-                            description={[connections.find((item) => item.id === activeTab.connectionId)?.name, activeTab.database, activeTab.schema].filter(Boolean).join(" / ")}
-                            action={activeTabDatabase && (
-                              <Button variant="default" onClick={() => void activateTabScope(activeTab)} disabled={switchingScope}>
-                                {switchingScope ? "正在打开…" : activeTabDatabaseConnected ? "切换到此数据库" : "连接此数据库"}
-                              </Button>
+                    )}
+                    {section === "database" && hasWorkspaceTabs && <TabBar onActivate={() => setWorkbenchFocus(false)} />}
+                    {hasWorkspaceTabs && (
+                      <div className={cn("flex min-h-0 flex-1 flex-col", (section === "home" || workbenchShown) && "hidden")}>
+                        <div className="relative min-h-0 flex-1">
+                          <div className={cn("h-full min-h-0", activeIsRedis && "hidden")}>
+                            {tabs.map((tab) => tab.kind !== "redis" && isInScope(tab) && (
+                              <DatabaseTabPanel key={tab.id} visible={databaseActive && tab.id === activeTab?.id} title={tab.title}>
+                                {renderTab(tab, databaseActive && tab.id === activeTab?.id)}
+                              </DatabaseTabPanel>
+                            ))}
+                            {!activeIsRedis && activeTab && !isInScope(activeTab) && (
+                              <EmptyState
+                                icon={Database}
+                                title={activeTabDatabaseConnected ? "此标签属于另一个数据库" : "此标签的数据库已断开"}
+                                description={[connections.find((item) => item.id === activeTab.connectionId)?.name, activeTab.database, activeTab.schema].filter(Boolean).join(" / ")}
+                                action={activeTabDatabase && (
+                                  <Button variant="default" onClick={() => void activateTabScope(activeTab)} disabled={switchingScope}>
+                                    {switchingScope ? "正在打开…" : activeTabDatabaseConnected ? "切换到此数据库" : "连接此数据库"}
+                                  </Button>
+                                )}
+                              />
                             )}
-                          />
-                        )}
+                          </div>
+                          {tabs.filter((tab) => tab.kind === "redis").map((tab) => (
+                            <DatabaseTabPanel key={tab.id} visible={databaseActive && tab.id === activeTab?.id} title={tab.title}>
+                              {renderTab(tab, databaseActive && tab.id === activeTab?.id)}
+                            </DatabaseTabPanel>
+                          ))}
+                        </div>
+                        {!activeIsRedis && activeTab?.kind !== "data" && <StatusBar />}
                       </div>
-                    </div>
-                    {inspectorOpen && <>
-                      {sqlOpen && renderResizeHandle("inspector")}
-                      <Inspector width={paneWidth("inspector")} />
-                    </>}
+                    )}
+                    {workbenchShown && workbench}
                   </div>
-                  {activeTab?.kind !== "data" && <StatusBar />}
-                </SuitePane>}
-                {visited.has("redis") && <SuitePane visible={section === "redis"} framed={false} label="Redis"><RedisPage /></SuitePane>}
-              </div>
-            </SuitePane>}
+                  {inspectorOpen && <>
+                    {section === "database" && renderResizeHandle("inspector")}
+                    <Inspector width={paneWidth("inspector")} />
+                  </>}
+                </div>
+              </SuitePane>
+            )}
             {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
               <OperationsPage key={dockerNavigation} initialTab={dockerNavigation ? "docker" : undefined} visible={section === "operations"} />
             </SuitePane>}
@@ -643,20 +811,28 @@ export function AppShell() {
             className="min-h-0 shrink-0 overflow-hidden bg-panel"
           >
             <AssistantPanel
-              target={section === "redis" ? (redis && redisAllowed ? {
-                id: redis.profile.id, name: redis.profile.name, database: "DB " + redis.profile.database,
-                schema: "", dialect: "redis", connectedAt: redis.token,
-              } : undefined) : agentSession && connection ? {
-                id: connection.id, name: connection.name, database, schema,
-                dialect: agentSession.database_type, connectedAt: agentSession.connected_at,
-              } : undefined}
+              target={assistantTarget}
               onConfigure={() => selectSection("settings")}
               onClose={() => setAssistantOpen(false)}
             />
           </aside>
         </div>
       </div>
-      <ConnectionDialog open={connectionDialog} onOpenChange={setConnectionDialog} connection={editingConnection} initialType={initialConnectionType} onRedis={() => selectSection("redis")} onConnected={openSqlWorkspace} />
+      <ConnectionDialog
+        open={connectionDialog}
+        onOpenChange={setConnectionDialog}
+        connection={editingConnection}
+        initialType={initialConnectionType}
+        onRedis={(session) => { if (session) void openRedisSession(session); }}
+        onConnected={openSqlWorkspace}
+      />
+      {editingRedis && (
+        <RedisDialog
+          initial={editingRedis}
+          close={() => setEditingRedis(null)}
+          connected={(session) => { if (session) void openRedisSession(session); }}
+        />
+      )}
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} onOpenData={openData} onOpenSql={openSql} />
       {activeConnectionId && databaseReady && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
         openData(table, schema);

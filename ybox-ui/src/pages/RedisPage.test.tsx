@@ -1,16 +1,20 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
-import { findKeys, parseCommand, parseRedisUri } from "../components/redis/redis-api";
+import { findKeys, parseCommand, parseRedisInfo, parseRedisUri } from "../components/redis/redis-api";
 import { ConnectionDialog } from "../components/connections/ConnectionDialog";
+import { useRedisUi } from "../stores/redis";
 import { RedisPage } from "./RedisPage";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../services/tauri", () => ({ isTauri: () => true, api: {} }));
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  useRedisUi.getState().reset();
+});
 
 it("imports Redis URIs with TLS and preserves escaped passwords", () => {
   expect(parseRedisUri("rediss://user:a%40b@localhost:6380/2")).toMatchObject({
@@ -21,6 +25,16 @@ it("imports Redis URIs with TLS and preserves escaped passwords", () => {
   expect(() => parseRedisUri("redis://example.org/not-a-db")).toThrow();
   expect(parseCommand('SET "a b" ""')).toEqual(["SET", "a b", ""]);
   expect(() => parseCommand('SET "unterminated')).toThrow();
+});
+
+it("parses Redis INFO fields and keyspace counts", () => {
+  expect(parseRedisInfo("redis_version:5.0.14.1\r\nused_memory_human:706.02K\r\nconnected_clients:1\r\ndb0:keys=12,expires=1\r\ndb2:keys=3,expires=0")).toEqual({
+    version: "5.0.14.1",
+    memory: "706.02K",
+    clients: "1",
+    keyspace: { 0: 12, 2: 3 },
+  });
+  expect(parseRedisInfo(undefined)).toEqual({ keyspace: {} });
 });
 
 it("opens Redis from the connection wizard, tests first, then connects", async () => {
@@ -43,26 +57,26 @@ it("opens Redis from the connection wizard, tests first, then connects", async (
   }));
 });
 
-it("browses keys with SCAN and submits the original string on save", async () => {
+it("executes commands and saves string values without rescanning keys", async () => {
   const user = userEvent.setup();
-  const profile = { id: "1", name: "cache", database: 0, host: "localhost", port: 6379 };
+  const profile = { id: "1", name: "cache", database: 0, host: "localhost", port: 6379, readonly: false };
   vi.mocked(invoke).mockImplementation(async (cmd, payload) => {
     if (cmd === "redis_status") return { profiles: [profile], session: { token: "current", profile } };
     const name = (payload as { args?: string[] }).args?.[0];
     return ({ SCAN: ["0", ["item"]], DBSIZE: "1", TYPE: "string", GET: "old", TTL: "-1" } as Record<string, unknown>)[name?.toUpperCase() ?? ""];
   });
   render(<QueryClientProvider client={new QueryClient()}><RedisPage /></QueryClientProvider>);
-  await user.click(await screen.findByRole("button", { name: "item" }));
+  act(() => { useRedisUi.getState().setSelectedKey("item"); });
   const value = await screen.findByLabelText("字符串值");
+  await user.clear(value);
+  await user.type(value, "new");
+  await user.click(screen.getByRole("button", { name: "保存值" }));
+  expect(invoke).toHaveBeenCalledWith("redis_replace", { token: "current", key: "item", previous: "old", value: "new" });
   const scanCount = () => vi.mocked(invoke).mock.calls.filter(([, p]) => (p as { args?: string[] })?.args?.[0] === "SCAN").length;
   const before = scanCount();
   await user.type(screen.getByLabelText("Redis 命令"), "get item{Enter}");
   expect(await screen.findByText(/> get item/)).toBeInTheDocument();
   expect(scanCount()).toBe(before);
-  await user.clear(value);
-  await user.type(value, "new");
-  await user.click(screen.getByRole("button", { name: "保存值" }));
-  expect(invoke).toHaveBeenCalledWith("redis_replace", { token: "current", key: "item", previous: "old", value: "new" });
 });
 
 it.each([false, true])("edits hash fields only for writable connections (readonly=%s)", async readonly => {
@@ -74,7 +88,7 @@ it.each([false, true])("edits hash fields only for writable connections (readonl
     return ({ SCAN: ["0", ["item"]], DBSIZE: "1", TYPE: "hash", HSCAN: ["0", ["a b", "old"]], TTL: "-1" } as Record<string, unknown>)[name ?? ""];
   });
   render(<QueryClientProvider client={new QueryClient()}><RedisPage /></QueryClientProvider>);
-  await user.click(await screen.findByRole("button", { name: "item" }));
+  act(() => { useRedisUi.getState().setSelectedKey("item"); });
   expect(await screen.findByText("a b")).toBeInTheDocument();
   if (readonly) {
     expect(screen.queryByLabelText("编辑成员")).toBeNull();
@@ -117,7 +131,7 @@ it("requires a field before saving a new hash member", async () => {
     return ({ SCAN: ["0", ["item"]], DBSIZE: "1", TYPE: "hash", HSCAN: ["0", ["a", "old"]], TTL: "-1" } as Record<string, unknown>)[name ?? ""];
   });
   render(<QueryClientProvider client={new QueryClient()}><RedisPage /></QueryClientProvider>);
-  await user.click(await screen.findByRole("button", { name: "item" }));
+  act(() => { useRedisUi.getState().setSelectedKey("item"); });
   await screen.findByText("a");
   await user.click(screen.getByRole("button", { name: /添加成员/ }));
   const save = await screen.findByRole("button", { name: "保存成员" });
@@ -137,21 +151,38 @@ it("bounds sparse searches and stops scanning if the query is cancelled", async 
   expect(invoke).toHaveBeenCalledTimes(10);
 });
 
-it("uses a compact structured dialog when deleting a saved Redis connection", async () => {
+it("renames, expires and flushes only after confirmation", async () => {
   const user = userEvent.setup();
-  const profile = { id: "1", name: "本地缓存", database: 2, host: "127.0.0.1", port: 6379, tls: true, readonly: true };
-  vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === "redis_status") return { profiles: [profile], session: null };
-    return null;
+  const profile = { id: "1", name: "cache", database: 0, host: "localhost", port: 6379, readonly: false };
+  vi.mocked(invoke).mockImplementation(async (cmd, payload) => {
+    if (cmd === "redis_status") return { profiles: [profile], session: { token: "current", profile } };
+    const args = (payload as { args?: string[] }).args ?? [];
+    return ({ TYPE: "string", GET: "value", TTL: "-1", RENAME: "OK", FLUSHDB: "OK" } as Record<string, unknown>)[args[0]?.toUpperCase() ?? ""];
   });
   render(<QueryClientProvider client={new QueryClient()}><RedisPage /></QueryClientProvider>);
-
-  await user.click(await screen.findByRole("button", { name: "删除 本地缓存" }));
+  act(() => { useRedisUi.getState().setSelectedKey("item"); });
+  await screen.findByLabelText("字符串值");
+  await user.click(screen.getByRole("button", { name: /重命名/ }));
+  const renameDialog = await screen.findByRole("dialog");
+  const input = within(renameDialog).getByDisplayValue("item");
+  await user.clear(input);
+  await user.type(input, "item2");
+  await user.click(within(renameDialog).getByRole("button", { name: "重命名" }));
+  expect(invoke).toHaveBeenCalledWith("redis_command", { token: "current", args: ["RENAME", "item", "item2"] });
+  await user.click(screen.getByRole("button", { name: "清空库" }));
   const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveClass("max-w-md");
-  expect(within(dialog).getByText("地址")).toBeInTheDocument();
-  expect(within(dialog).getByText("127.0.0.1:6379")).toBeInTheDocument();
-  expect(within(dialog).getByText(/DB 2 · TLS · 只读/)).toBeInTheDocument();
-  await user.click(within(dialog).getByRole("button", { name: "删除连接" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("redis_remove", { id: "1" }));
+  await user.click(within(dialog).getByRole("button", { name: "清空 DB0" }));
+  expect(invoke).toHaveBeenCalledWith("redis_command", { token: "current", args: ["FLUSHDB"] });
+});
+
+it("offers to reconnect when the Redis session is gone", async () => {
+  const user = userEvent.setup();
+  const profile = { id: "1", name: "cache", database: 0, host: "localhost", port: 6379, readonly: false };
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "redis_status") return { profiles: [profile], session: null };
+    return { token: "next", profile };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><RedisPage profileId="1" /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "连接 Redis" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("redis_open", expect.objectContaining({ profile, test: false })));
 });

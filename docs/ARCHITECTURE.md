@@ -47,7 +47,7 @@ Rust 最低版本由 `src-tauri/Cargo.toml` 声明为 1.94。前端使用 Vite 7
 
 连接向导的已支持类型、计划类型和服务器入口由前端目录集中声明。MySQL、PostgreSQL 和 SQLite 使用 SQL 连接表单，数据库与模式由 Rust 枚举并验证。
 
-Redis 使用独立的 RedisDialog 和 RedisPage。redis-api.ts 解析 redis:// 和 rediss:// 并按类型分页读取。redis_store.rs 管理独立凭据、配置和活动会话，切库或重连会更换令牌。后端按命令和连接只读属性校验请求，Agent 使用独立入口校验开关、只读命令和结果大小。
+Redis 使用独立的 RedisDialog 和 RedisPage。redis-api.ts 解析 redis:// 和 rediss:// 并按类型分页读取，同时解析 INFO 获取版本、内存、客户端数与各 DB 键数。redis_store.rs 管理独立凭据、配置和活动会话，切库或重连会更换令牌。后端按命令和连接只读属性校验请求：INFO 为只读命令（仅允许固定 section），RENAME/FLUSHDB 仅可写连接可用；Agent 使用独立入口校验开关、只读命令和结果大小。Redis 连接作为 `redis` 类型的标签页与 SQL 标签共存，左侧统一连接侧栏显示其 DB 树与键列表。
 
 ## 3. 后端模块
 
@@ -68,7 +68,7 @@ Redis 使用独立的 RedisDialog 和 RedisPage。redis-api.ts 解析 redis:// �
 
 - 连接：保存、删除、测试、连接、断开、会话列表、活动数据库切换、查询取消。
 - 元数据：数据库、模式、表、字段、索引、外键、DDL、概览、对象计数、ER 模型。
-- 结构修改：创建数据表、新增字段、创建索引、删除对象。
+- 结构修改：创建数据库（MySQL/PostgreSQL）、创建数据表、新增字段、创建索引、删除对象。
 - 数据：分页读取、新增、更新、删除、CSV/JSON 导出。
 - SQL：执行、历史、收藏和删除历史。
 - 工作区：最近访问、ER 布局、设置、标签页快照。
@@ -128,9 +128,11 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 `components/layout/AppShell.tsx` 负责：
 
 - 活动连接、数据库和模式的全局状态。
-- 打开概览、结构、数据、ER、SQL 和设置标签页。
-- 标签页恢复与持久化。
-- 活动栏、连接/数据库侧栏、标签工作区、按需检查器和状态栏组合。
+- 打开概览、结构、数据、ER、SQL、Redis 和设置标签页。
+- 标签页恢复与持久化（Redis 标签恢复后若会话已断开，会显示重新连接入口）。
+- 活动栏、统一连接侧栏、数据库工作台/标签工作区、按需检查器和状态栏组合。
+
+首页与「数据库」模块共用 `components/layout/Sidebar.tsx` 统一连接侧栏：顶部提供搜索、刷新与新建，展示「数据库连接 · N / 已连接 M」计数；列表同时包含 SQL 连接与 Redis 配置，带类型图标、地址和连接状态点。展开已连接的 SQL 连接时渲染 `DatabaseTree`；展开已连接的 Redis 连接时渲染 `components/redis/RedisDbTree.tsx`，按 INFO keyspace 显示 DB0 起的键数量，选中 DB 后通过 `redis_select` 切换并按当前匹配模式扫描键，点击/双击键会在 Redis 标签页打开键详情。`pages/HomePage.tsx` 是「数据库工作台」：没有打开的工作区标签或选中未连接项时，展示插画、标题与选中连接的卡片，提供连接、编辑连接和新建连接入口。`stores/redis.ts` 保存跨侧栏与工作区共享的选中键和键名匹配模式。
 
 `stores/workspace.ts` 使用 Zustand persist。`ybox-workspace` 键保存主题、导航、分页/超时、默认只读，以及表注释/字段类型显示、AI SQL 二次确认、SQL 编辑器（字号、行号、当前行高亮、换行、补全）和 SQL 格式化（关键字大小写、缩进宽度）偏好；完整标签页快照另外写入 Rust `workspace` 存储。快照中的每个标签页都带有 `connection_id`、`database` 和可选的 `schema`，恢复时沿用各标签页自己的目标上下文，旧快照缺少这些字段时才回退到全局值。
 
@@ -174,15 +176,19 @@ ER 模块位于 `components/er-diagram/`：
 
 关系来自 `TableMetadata.foreign_keys`。节点 ID 优先使用 `schema.table`，避免同名表冲突。保存的布局记录坐标和视口，不保存业务数据。
 
-### 4.6 创建数据表
+### 4.6 创建数据表与数据库
 
 `components/database/CreateTableDialog.tsx` 提供基础建表流程：定义表名和字段、选择类型、长度、可空性、主键、自增、默认值和注释，然后生成 SQL 预览并调用 `create_table`。后端按数据库类型生成真实 `CREATE TABLE`，并再次检查只读权限和标识符。
 
+`components/database/CreateDatabaseDialog.tsx` 提供「新建数据库」弹窗，入口位于已连接的 MySQL/PostgreSQL 连接操作菜单与数据库树顶部。弹窗包含「基本设置 / SQL 预览」两个标签：数据库名为空或非法时禁用「创建数据库」按钮，SQL 预览显示真实 `CREATE DATABASE` 语句或普通提示文本，不会把校验错误写成 `-- Error` 注释。MySQL 可选字符集与排序规则，PostgreSQL 使用服务器默认模板与编码。后端 `create_database` 在连接存在已连接数据库池时复用该池，否则临时建立无默认库连接；SQLite 和只读连接直接拒绝，数据库名经标识符校验、长度校验与安全引用后再执行。
+
 当前对话框只处理基础列定义，不提供外键、索引或复合主键编辑。前端预览用于人工核对，最终执行以 Rust 后端生成的语句为准。
 
-### 4.7 SQL 工作区
+### 4.7 SQL 与 Redis 工作区
 
-`components/sql-workspace/` 采用上下分栏布局：上方 Monaco 编辑器，下方结果区，中间分隔条支持拖动调整高度。顶部工具栏包含数据库选择器、执行、停止、新建查询、执行计划、格式化、查询记录、刷新和清空。
+`components/sql-workspace/` 采用上下分栏布局：上方 Monaco 编辑器，下方结果区，中间分隔条支持拖动调整高度。顶部工具栏包含数据库选择器、执行、停止、新建查询、执行计划、格式化、查询记录、刷新和清空。SQL 工作区不再内嵌连接侧栏，连接与数据库树统一由应用壳的 `Sidebar` 提供；SQL 标签与 `redis` 标签共用顶部 `TabBar`，关闭 Redis 标签会断开对应 Redis 会话。
+
+`pages/RedisPage.tsx` 作为 Redis 标签页工作区：顶部工具栏提供执行、添加 Key、重命名、TTL、删除、刷新、键名匹配输入、清空库和清空命令，并提示 F5 执行；命令区显示当前 `DB` 编号，支持 Enter/Ctrl+Enter/F5 执行单条受支持命令；结果区展示服务端 INFO 徽标（版本、内存、客户端数）、命令输出或选中键的详情与编辑表单。清空库（FLUSHDB）与删除键均需确认，只读连接禁用所有写入入口。
 
 快捷键为 `F5` 或 `Ctrl/Cmd+Enter`；编辑器有选区时优先执行选中内容。执行计划每次只接受一条只读语句，通过添加 `EXPLAIN` 生成原始结果，不做图形化计划渲染。停止通过 `cancel_query` 发送客户端取消信号，语义见 3.4。
 

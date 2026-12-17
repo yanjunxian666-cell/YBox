@@ -1276,6 +1276,28 @@ pub async fn export_table(
     export::export_table(pool, database_type, request, false).await
 }
 
+pub async fn create_database(
+    pool: &DatabasePool,
+    database_type: DatabaseType,
+    request: &CreateDatabaseRequest,
+    readonly: bool,
+) -> AppResult<()> {
+    let sql = match database_type {
+        DatabaseType::Sqlite => {
+            return Err(AppError::validation("SQLite 不支持通过 SQL 创建数据库"));
+        }
+        DatabaseType::Mysql => ddl::mysql_create_database(
+            &request.name,
+            request.charset.as_deref(),
+            request.collation.as_deref(),
+            readonly,
+        )?,
+        DatabaseType::Postgres => ddl::postgres_create_database(&request.name, readonly)?,
+    };
+    pool.execute(&sql, &[]).await?;
+    Ok(())
+}
+
 pub async fn create_table(
     pool: &DatabasePool,
     database_type: DatabaseType,

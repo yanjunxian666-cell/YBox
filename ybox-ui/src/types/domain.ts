@@ -212,6 +212,13 @@ export interface CreateTableRequest {
   collation?: string;
 }
 
+export interface CreateDatabaseRequest {
+  connection_id: string;
+  name: string;
+  charset?: string;
+  collation?: string;
+}
+
 export interface AddColumnRequest {
   connection_id: string;
   database: string;
@@ -316,7 +323,7 @@ export interface WorkspaceSnapshot {
   schema?: string;
   tabs: Array<{
     id: string;
-    kind: "overview" | "structure" | "data" | "er" | "sql" | "settings";
+    kind: "overview" | "structure" | "data" | "er" | "sql" | "redis" | "settings";
     title: string;
     table?: string;
     schema?: string;
