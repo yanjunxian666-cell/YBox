@@ -85,14 +85,17 @@ export function applySetCookies(jar: StoredCookie[], requestUrl: string, setCook
     let secure = false;
     let httpOnly = false;
     let expired = false;
+    let invalid = false;
     for (const attribute of attributes) {
       const index = attribute.indexOf("=");
       const key = (index < 0 ? attribute : attribute.slice(0, index)).trim().toLowerCase();
       const rawValue = index < 0 ? "" : attribute.slice(index + 1).trim();
       if (key === "domain" && rawValue) {
         const requested = rawValue.replace(/^\./, "").toLowerCase();
-        if (!requested || !domainMatches(host, requested)) {
-          expired = true;
+        const singleLabel = !requested.includes(".") && requested !== host;
+        const ipDomain = /^[\d.]+$/.test(requested) && requested !== host;
+        if (!requested || !domainMatches(host, requested) || singleLabel || ipDomain) {
+          invalid = true;
           break;
         }
         domain = requested;
@@ -100,6 +103,7 @@ export function applySetCookies(jar: StoredCookie[], requestUrl: string, setCook
       } else if (key === "path" && rawValue.startsWith("/")) {
         path = rawValue;
       } else if (key === "max-age") {
+        if (rawValue === "") continue;
         const seconds = Number(rawValue);
         if (Number.isFinite(seconds)) {
           if (seconds <= 0) expired = true;
@@ -117,6 +121,7 @@ export function applySetCookies(jar: StoredCookie[], requestUrl: string, setCook
         httpOnly = true;
       }
     }
+    if (invalid) continue;
     next = next.filter((cookie) => !(cookie.name === name && cookie.domain === domain && cookie.path === path));
     if (!expired) next.push({ name, value, domain, path, expiresAt, secure, httpOnly, hostOnly });
   }

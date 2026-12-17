@@ -14,6 +14,25 @@ export const testingStorageKeys: Record<TestingSection, string> = {
 };
 
 const sections = Object.keys(testingStorageKeys) as TestingSection[];
+const pendingWrites: Partial<Record<TestingSection, Promise<unknown>>> = {};
+
+function queueBackendWrite(section: TestingSection, data: unknown): Promise<unknown> {
+  const previous = pendingWrites[section];
+  if (!previous) {
+    const current = invoke("save_testing_section", { section, data }).catch(() => undefined);
+    pendingWrites[section] = current;
+    void current.finally(() => {
+      if (pendingWrites[section] === current) delete pendingWrites[section];
+    });
+    return current;
+  }
+  const next = previous
+    .catch(() => undefined)
+    .then(() => invoke("save_testing_section", { section, data }))
+    .catch(() => undefined);
+  pendingWrites[section] = next;
+  return next;
+}
 
 export function writeTestingSection(section: TestingSection, data: unknown): boolean {
   let stored = false;
@@ -24,9 +43,7 @@ export function writeTestingSection(section: TestingSection, data: unknown): boo
     // localStorage 不可用时仍尝试写入后端存储。
   }
   if (isTauri()) {
-    void invoke("save_testing_section", { section, data }).catch(() => {
-      // 后端持久化失败时保留当前会话内的 localStorage 数据。
-    });
+    void queueBackendWrite(section, data);
     return true;
   }
   return stored;
@@ -54,7 +71,7 @@ export async function hydrateTestingStorage(): Promise<void> {
     if (local === null) continue;
     try {
       const parsed: unknown = JSON.parse(local);
-      migrations.push(invoke("save_testing_section", { section, data: parsed }).catch(() => undefined));
+      migrations.push(queueBackendWrite(section, parsed));
     } catch {
       // 旧数据不是合法 JSON 时跳过迁移。
     }

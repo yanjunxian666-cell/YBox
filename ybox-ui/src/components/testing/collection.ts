@@ -1,4 +1,4 @@
-import { methods, newDraft, type Field, type HttpMethod, type RequestDraft, type SavedRequest } from "./http-client";
+import { isCredentialField, methods, newDraft, type Field, type HttpMethod, type RequestDraft, type SavedRequest } from "./http-client";
 import { snapshotCaseDraft } from "./test-cases";
 
 export const collectionExportFormat = "ybox-request-collection";
@@ -23,8 +23,23 @@ function sanitizeDraft(draft: RequestDraft): RequestDraft {
   try {
     return snapshotCaseDraft(draft, {});
   } catch {
+    let url = draft.url;
+    try {
+      const parsed = new URL(url);
+      parsed.username = "";
+      parsed.password = "";
+      for (const key of [...parsed.searchParams.keys()]) {
+        if (isCredentialField(key)) parsed.searchParams.delete(key);
+      }
+      url = parsed.toString();
+    } catch {
+      // 地址无法解析时保留原值，其余凭据字段仍会被移除。
+    }
     return {
       ...draft,
+      url,
+      params: draft.params.filter(({ name }) => !isCredentialField(name)),
+      headers: draft.headers.filter(({ name }) => !isCredentialField(name)),
       bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
       bodyFile: undefined,
       authType: "none",

@@ -154,6 +154,30 @@ describe("createAgentControl", () => {
     localStorage.removeItem("ybox.testing.cases.v1");
   });
 
+  it("uses the active environment and applies variable extractions when running cases", async () => {
+    const { control } = setup();
+    const draft = {
+      id: "d1", name: "req", method: "GET" as const, url: "{{baseUrl}}/items", params: [], headers: [],
+      bodyType: "none" as const, body: "", authType: "none" as const, token: "", username: "", password: "", timeoutSeconds: 30,
+    };
+    localStorage.setItem("ybox.testing.environments.v1", JSON.stringify({
+      activeId: "e1",
+      environments: [{ id: "e1", name: "测试", variables: { baseUrl: "https://example.com" } }],
+    }));
+    localStorage.setItem("ybox.testing.cases.v1", JSON.stringify([
+      {
+        id: "case-1", name: "提取", group: "positive", draft, expectedStatus: 200, expectedText: "token",
+        extractions: [{ id: "x1", enabled: true, type: "json", path: "$.token", variable: "token" }],
+      },
+    ]));
+    vi.mocked(invoke).mockResolvedValueOnce({ status: 200, status_text: "OK", headers: [], body: "{\"token\":\"abc\"}", bytes_received: 15, truncated: false, duration_ms: 5 });
+    const result = await control.run("testing.cases.run", { name: "提取" });
+    expect(invoke).toHaveBeenCalledWith("send_http_request", { request: expect.objectContaining({ url: "https://example.com/items" }) });
+    expect(result).toMatchObject({ result: { state: "passed", extractions: [{ variable: "token", value: "abc" }] } });
+    localStorage.removeItem("ybox.testing.environments.v1");
+    localStorage.removeItem("ybox.testing.cases.v1");
+  });
+
   it("manages SSH tunnels and sessions with confirmation", async () => {
     const { control } = setup();
     localStorage.setItem("ybox.ops.servers", JSON.stringify([{ id: "s1", name: "prod", host: "10.0.0.5", port: 22, username: "root" }]));

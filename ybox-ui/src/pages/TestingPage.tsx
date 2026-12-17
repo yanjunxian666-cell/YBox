@@ -926,7 +926,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       <Modal open={saveOpen} onOpenChange={setSaveOpen} title="保存到我的集合" description="请求保存在当前设备，授权字段会从保存内容中移除。" className="max-w-md" footer={<Button variant="default" onClick={saveRequestToCollection}>保存</Button>}>
         <label className="grid gap-2 text-xs">请求名称<Input value={saveName} onChange={(event) => setSaveName(event.target.value)} /></label>
       </Modal>
-      <Modal open={collectionOpen} onOpenChange={setCollectionOpen} title="我的集合" className="max-w-2xl">
+      <Modal open={collectionOpen} onOpenChange={(open) => { setCollectionOpen(open); if (!open) { setEditingSavedId(undefined); setEditingSavedName(""); } }} title="我的集合" className="max-w-2xl">
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <label className="relative min-w-40 flex-1">
             <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />

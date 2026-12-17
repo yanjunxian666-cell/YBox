@@ -307,6 +307,19 @@ fn rate_offset(index: usize, rate: u32) -> Duration {
     Duration::from_nanos((index as u64).saturating_mul(1_000_000_000) / u64::from(rate))
 }
 
+fn scheduled_start(
+    started: Instant,
+    deadline: Option<Instant>,
+    index: usize,
+    rate: u32,
+) -> Instant {
+    let scheduled = started + rate_offset(index, rate);
+    match deadline {
+        Some(deadline) if scheduled >= deadline => deadline,
+        _ => scheduled,
+    }
+}
+
 fn target_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "请求超时".to_owned()
@@ -475,7 +488,7 @@ async fn run_target(
                     break;
                 }
                 if let Some(rate) = rate {
-                    let scheduled = started + rate_offset(index, rate);
+                    let scheduled = scheduled_start(started, deadline, index, rate);
                     if scheduled > Instant::now() {
                         tokio::select! {
                             _ = cancel.cancelled() => break,
@@ -649,5 +662,16 @@ mod tests {
         assert_eq!(rate_offset(0, 100), Duration::ZERO);
         assert_eq!(rate_offset(1, 100), Duration::from_millis(10));
         assert_eq!(rate_offset(9, 100), Duration::from_millis(90));
+    }
+
+    #[test]
+    fn rate_schedule_is_capped_at_deadline() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(1);
+        assert_eq!(
+            scheduled_start(started, Some(deadline), 1, 100),
+            started + Duration::from_millis(10)
+        );
+        assert_eq!(scheduled_start(started, Some(deadline), 100, 1), deadline);
     }
 }

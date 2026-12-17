@@ -17,6 +17,17 @@ describe("cookie jar", () => {
     expect(cookieHeaderFor(jar, "https://sub.api.example.com/v1", now)).toBe("");
   });
 
+  it("ignores invalid domain cookies without deleting existing cookies", () => {
+    let jar = applySetCookies([], "https://api.example.com/", ["sid=keep; Path=/"], now);
+    jar = applySetCookies(jar, "https://api.example.com/", [
+      "sid=evil; Domain=other.example.com; Path=/",
+      "sid=evil2; Domain=com; Path=/",
+      "sid=keep; Path=/; Max-Age=",
+    ], now);
+    expect(jar).toEqual([{ name: "sid", value: "keep", domain: "api.example.com", path: "/", expiresAt: undefined, secure: false, httpOnly: false, hostOnly: true }]);
+    expect(cookieHeaderFor(jar, "https://api.example.com/", now)).toBe("sid=keep");
+  });
+
   it("updates, expires and deletes cookies", () => {
     let jar = applySetCookies([], "https://example.com/", ["a=1; Path=/"], now);
     jar = applySetCookies(jar, "https://example.com/", ["a=2; Path=/"], now);

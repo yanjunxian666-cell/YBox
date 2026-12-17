@@ -24,6 +24,22 @@ it("round-trips saved request collections and strips credentials", () => {
   expect(parsed.requests[0].draft.url).toBe("https://example.com/login");
 });
 
+it("strips credentials when sanitizing file-body drafts", () => {
+  const draft = newDraft();
+  draft.name = "上传";
+  draft.method = "POST";
+  draft.url = "https://example.com/upload?token=abc&page=1";
+  draft.headers = [
+    { id: "h1", enabled: true, name: "Authorization", value: "Bearer secret" },
+    { id: "h2", enabled: true, name: "X-Test", value: "1" },
+  ];
+  draft.bodyType = "file";
+  const exported = exportSavedRequests([{ id: "r1", name: "上传", at: "2026-12-17T08:00:00.000Z", draft }]);
+  expect(exported).not.toContain("secret");
+  expect(exported).not.toContain("abc");
+  expect(exported).toContain("page=1");
+});
+
 it("skips invalid collection entries", () => {
   const parsed = parseSavedRequests(JSON.stringify({
     requests: [

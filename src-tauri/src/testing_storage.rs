@@ -25,8 +25,13 @@ fn section_key(section: &str) -> AppResult<String> {
 pub(crate) fn read_testing_data(storage: &Storage) -> AppResult<Value> {
     let mut map = Map::new();
     for section in SECTIONS {
-        if let Some(value) = storage.get_setting(&format!("testing.{section}"))? {
-            map.insert(section.to_owned(), value);
+        // Skip a corrupted section instead of blocking hydration of the remaining data.
+        match storage.get_setting(&format!("testing.{section}")) {
+            Ok(Some(value)) => {
+                map.insert(section.to_owned(), value);
+            }
+            Ok(None) => {}
+            Err(_) => {}
         }
     }
     Ok(Value::Object(map))

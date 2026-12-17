@@ -94,7 +94,7 @@ export function harJson(entries: readonly CaptureEntry[]): string {
   return JSON.stringify(buildHar(entries), null, 2);
 }
 
-const harMaxEntries = 200;
+const harMaxEntries = 100;
 
 function harHeaders(raw: unknown): Header[] {
   if (!Array.isArray(raw)) return [];

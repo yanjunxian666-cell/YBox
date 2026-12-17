@@ -8,6 +8,8 @@ import { redisKey, type Profile as RedisProfile, type Session as RedisSession, t
 import type { QrConfig, QrErrorLevel, QrFormat } from "../toolbox/QrCodeTool";
 import type { SpeedTestNode } from "../toolbox/speed-test-api";
 import { buildRequest, sendRequest } from "../testing/http-client";
+import { activeVariables, readEnvironments } from "../testing/environments";
+import { applyExtractions } from "../testing/extractions";
 import { evaluateCase, readCases, resolveDraft, type Environment, type Outcome } from "../testing/test-cases";
 import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./agent";
 
@@ -265,13 +267,17 @@ function variablesFrom(value: unknown): Environment {
 }
 
 async function runCase(entry: ReturnType<typeof findCase>, args: Record<string, unknown>) {
-  const resolved = resolveDraft(entry.draft, variablesFrom(args.variables));
+  const baseVariables = { ...activeVariables(readEnvironments()), ...variablesFrom(args.variables) };
+  const resolved = resolveDraft(entry.draft, baseVariables);
   const request = buildRequest(resolved);
   const outcome: Outcome = await sendRequest(request).then(
     (response) => ({ response }),
     (error) => ({ error: error instanceof Error ? error.message : String(error) }),
   );
   const result = evaluateCase(entry, outcome);
+  if (outcome.response && entry.extractions?.length) {
+    result.extractions = applyExtractions(entry.extractions, outcome.response, baseVariables).outcomes;
+  }
   return {
     case: entry.name,
     group: entry.group,

@@ -234,7 +234,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
 
   const persistHistory = (next: BenchmarkReport[]) => {
     setHistory(next);
-    writeTestingSection("benchmarks", next);
+    if (!writeTestingSection("benchmarks", next)) toast.error("历史报告无法保存至本机");
   };
 
   const saveReport = (report: BenchmarkReport) => {

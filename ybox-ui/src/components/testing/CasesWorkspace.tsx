@@ -230,7 +230,7 @@ export function CasesWorkspace({
       setEnvDraft(parsed);
       setEnvRows(rowsFromVariables(active.variables));
       setEnvError("");
-      toast.success(`已导入 ${parsed.environments.length} 个环境`);
+      toast.success(`已导入 ${parsed.environments.length} 个环境，点击「保存环境」后生效`);
     } catch (error) {
       setEnvError(error instanceof Error ? error.message : String(error));
     }
@@ -283,6 +283,7 @@ export function CasesWorkspace({
   function runDataDriven() {
     try {
       const rows = parseDataRows(dataText);
+      if (visible.length * rows.length > 2000) throw new Error("数据驱动运行总次数不能超过 2000（用例数 × 数据行数）。");
       onRunDataRows(visible, rows);
       setDataOpen(false);
       setDataError("");
@@ -332,13 +333,14 @@ export function CasesWorkspace({
             <select
               aria-label="当前环境"
               value={environments.activeId}
+              disabled={optionsLocked}
               onChange={(event) => onEnvironmentsChange({ ...environments, activeId: event.target.value })}
-              className="h-7 max-w-32 rounded-lg border border-border bg-panel px-2 text-xs text-foreground"
+              className="h-7 max-w-32 rounded-lg border border-border bg-panel px-2 text-xs text-foreground disabled:opacity-50"
             >
               {environments.environments.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
             </select>
           </label>
-          <Button variant="ghost" size="sm" onClick={openEnvironmentManager}>环境变量 {Object.keys(activeVariables(environments)).length} 项</Button>
+          <Button variant="ghost" size="sm" disabled={optionsLocked} onClick={openEnvironmentManager}>环境变量 {Object.keys(activeVariables(environments)).length} 项</Button>
         </div>
       </div>
       {tab === "cases" && (
@@ -547,7 +549,7 @@ export function CasesWorkspace({
         open={Boolean(envDraft)}
         onOpenChange={(open) => { if (!open) setEnvDraft(null); }}
         title="环境变量"
-        description="管理多套环境及其变量；请求中使用 {{变量名}} 引用当前环境。"
+        description="管理多套环境及其变量；请求中使用 {{变量名}} 引用当前环境。导出的环境文件包含变量明文，请妥善保管。"
         className="max-w-2xl"
         footer={<Button variant="default" onClick={saveEnvironments}>保存环境</Button>}
       >

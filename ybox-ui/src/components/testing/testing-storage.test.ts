@@ -34,6 +34,23 @@ describe("testing storage", () => {
     expect(invokeMock).toHaveBeenCalledWith("save_testing_section", { section: "cookies", data: [{ name: "sid" }] });
   });
 
+  it("serializes backend writes per section", async () => {
+    state.tauri = true;
+    const calls: unknown[] = [];
+    const resolvers: Array<() => void> = [];
+    invokeMock.mockImplementation((_command: string, args: { data: unknown }) => {
+      calls.push(args.data);
+      return new Promise<void>((resolve) => resolvers.push(resolve));
+    });
+    writeTestingSection("cases", ["first"]);
+    writeTestingSection("cases", ["second"]);
+    expect(calls).toEqual([["first"]]);
+    resolvers[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toEqual([["first"], ["second"]]);
+    resolvers[1]();
+  });
+
   it("hydrates from backend and migrates local sections", async () => {
     state.tauri = true;
     invokeMock.mockImplementation((command: string) => {
