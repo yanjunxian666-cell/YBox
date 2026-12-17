@@ -34,6 +34,7 @@ pub fn run() {
             app.manage(operations::TunnelManager::default());
             app.manage(assistant::ChatRequests::default());
             app.manage(speed_test::SpeedTests::default());
+            app.manage(local_benchmark::BenchmarkState::default());
             app.manage(redis_store::RedisState::default());
             if let Err(error) = desktop::restore_tray(app.handle()) {
                 eprintln!("Could not restore the YBox tray icon: {error}");
@@ -104,6 +105,8 @@ pub fn run() {
             ip_info::lookup_ip_info,
             ip_info::open_ip_map,
             local_benchmark::run_local_benchmark,
+            local_benchmark::run_target_benchmark,
+            local_benchmark::cancel_target_benchmark,
             assistant::get_ai_config,
             assistant::list_ai_models,
             assistant::save_ai_config,

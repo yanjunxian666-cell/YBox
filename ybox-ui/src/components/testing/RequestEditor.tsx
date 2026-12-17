@@ -1,6 +1,6 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
-  ArrowDownToLine, ArrowUp, ArrowDown, Braces, Check, ChevronDown, Copy, File, LoaderCircle,
+  ArrowDownToLine, ArrowUp, ArrowDown, Check, ChevronDown, Copy, File, LoaderCircle,
   Plus, Search, Trash2, WrapText, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -22,18 +22,29 @@ const sections = [
   { id: "settings", label: "设置" },
 ] as const;
 
+export function methodColor(method: HttpMethod) {
+  switch (method) {
+    case "GET": return "text-emerald-600 dark:text-emerald-400";
+    case "POST": return "text-orange-500 dark:text-orange-400";
+    case "PUT": return "text-sky-600 dark:text-sky-400";
+    case "PATCH": return "text-violet-600 dark:text-violet-400";
+    case "DELETE": return "text-rose-600 dark:text-rose-400";
+    default: return "text-muted-foreground";
+  }
+}
+
 export function MethodLabel({ method }: { method: HttpMethod }) {
-  return <span className={cn("font-mono text-[11px] font-bold", method === "GET" && "text-success")}>{method}</span>;
+  return <span className={cn("font-mono text-[11px] font-bold", methodColor(method))}>{method}</span>;
 }
 
 export function PanelTabs<T extends string>({ tabs, active, onChange }: {
-  tabs: ReadonlyArray<{ id: T; label: string; badge?: string | number }>;
+  tabs: ReadonlyArray<{ id: T; label: string; badge?: string | number; icon?: ReactNode }>;
   active: T;
   onChange: (tab: T) => void;
 }) {
   return (
     <div className="flex min-h-10 shrink-0 items-stretch gap-4 overflow-x-auto whitespace-nowrap border-b border-border px-3">
-      {tabs.map(({ id, label, badge }) => (
+      {tabs.map(({ id, label, badge, icon }) => (
         <button
           key={id}
           type="button"
@@ -44,6 +55,7 @@ export function PanelTabs<T extends string>({ tabs, active, onChange }: {
             active === id ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
           )}
         >
+          {icon}
           {label}
           {badge !== undefined && (
             <span aria-hidden="true" className="rounded bg-muted px-1 py-0.5 text-[10px] leading-none tabular-nums text-muted-foreground">{badge}</span>
@@ -271,6 +283,22 @@ export function EmptyPanel({ children }: { children: ReactNode }) {
   return <div className="grid h-full min-h-30 place-items-center px-4 py-6 text-center text-xs text-muted-foreground">{children}</div>;
 }
 
+function RequestEmptyIllustration() {
+  return (
+    <svg viewBox="0 0 160 120" className="h-24 w-32 text-foreground" aria-hidden="true">
+      <circle cx="80" cy="60" r="46" fill="var(--panel-subtle)" />
+      <rect x="48" y="38" width="64" height="44" rx="8" fill="var(--panel)" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M48 50 H112" stroke="currentColor" strokeWidth="1.2" />
+      <circle cx="56" cy="44" r="1.8" fill="currentColor" />
+      <circle cx="62" cy="44" r="1.8" fill="currentColor" />
+      <path d="M68 60 L62 66 L68 72 M92 60 L98 66 L92 72 M84 58 L76 74" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M28 34 l0 8 M24 38 l8 0" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <path d="M130 80 l0 8 M126 84 l8 0" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <circle cx="126" cy="34" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function ResponsePanel({ result, error, loading }: { result?: HttpResponse; error?: string; loading?: boolean }) {
   const [section, setSection] = useState<(typeof responseTabs)[number]["id"]>("body");
   const [bodyMode, setBodyMode] = useState<"pretty" | "raw">("pretty");
@@ -294,14 +322,20 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
   if (!result || loading || error) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-auto">
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-panel-subtle px-3 text-xs font-semibold">响应</div>
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-panel px-3 text-xs font-semibold">响应</div>
         <div className="min-h-0 flex-1">
           {loading ? (
             <EmptyPanel><span role="status" className="inline-flex items-center gap-2"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />正在发送请求…</span></EmptyPanel>
           ) : error ? (
             <div className="m-3 break-words rounded-lg border border-danger/20 bg-danger-soft px-3 py-2.5 text-xs leading-6 text-danger" role="alert">{error}</div>
           ) : (
-            <EmptyPanel><span className="grid justify-items-center gap-2"><Braces className="size-5 text-muted-foreground/65" aria-hidden="true" />请求尚未开始</span></EmptyPanel>
+            <EmptyPanel>
+              <span className="grid justify-items-center gap-1.5">
+                <RequestEmptyIllustration />
+                <span className="text-xs font-semibold text-foreground">等待发送请求</span>
+                <span className="text-[11px] text-muted-foreground">输入 URL 或粘贴 cURL，在地址栏按 Enter 发送</span>
+              </span>
+            </EmptyPanel>
           )}
         </div>
       </div>
@@ -445,19 +479,25 @@ export function RequestStrip({ drafts, activeId, loadingId, onOpen, onClose, onA
   onAdd: () => void;
 }) {
   return (
-    <div role="group" aria-label="已打开的请求" className="flex h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-border bg-panel-subtle px-2 pt-1">
+    <div role="group" aria-label="已打开的请求" className="flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-panel px-3">
       {drafts.map((draft) => (
-        <div key={draft.id} className={cn("flex h-full max-w-50 shrink-0 items-center rounded-t-lg border border-b-0", draft.id === activeId ? "border-border bg-panel" : "border-transparent")}>
-          <button type="button" className="flex h-full min-w-0 items-center gap-2 px-3 text-xs" aria-current={draft.id === activeId ? "page" : undefined} onClick={() => onOpen(draft.id)}>
+        <div
+          key={draft.id}
+          className={cn(
+            "flex h-8 max-w-52 shrink-0 items-center rounded-lg border transition-colors",
+            draft.id === activeId ? "border-border bg-panel-subtle/70 shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/50",
+          )}
+        >
+          <button type="button" className="flex h-full min-w-0 items-center gap-2 px-2.5 text-xs" aria-current={draft.id === activeId ? "page" : undefined} onClick={() => onOpen(draft.id)}>
             <MethodLabel method={draft.method} /><span className="truncate font-medium" title={draft.name || "未命名"}>{draft.name || "未命名"}</span>
             {loadingId === draft.id && <LoaderCircle className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="正在发送" role="img" />}
           </button>
-          <Button variant="ghost" size="icon-sm" disabled={loadingId === draft.id} title="关闭请求" aria-label={`关闭请求 ${draft.name || "未命名"}`} onClick={() => onClose(draft.id)} className="mr-1">
+          <Button variant="ghost" size="icon-sm" disabled={loadingId === draft.id} title="关闭请求" aria-label={`关闭请求 ${draft.name || "未命名"}`} onClick={() => onClose(draft.id)} className="mr-0.5 size-6">
             <X className="size-3.5" />
           </Button>
         </div>
       ))}
-      <Button variant="secondary" size="icon" onClick={onAdd} className="shrink-0 rounded-b-none border-b-0 bg-muted/50" title="新建请求" aria-label="新建请求"><Plus className="size-4" /></Button>
+      <Button variant="ghost" size="icon-sm" onClick={onAdd} className="shrink-0 text-muted-foreground" title="新建请求" aria-label="新建请求"><Plus className="size-4" /></Button>
     </div>
   );
 }

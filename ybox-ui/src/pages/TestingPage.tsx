@@ -1,41 +1,62 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { ArrowLeft, ChevronRight, Clipboard, Copy, FlaskConical, Maximize2, Minimize2, Save } from "lucide-react";
+import {
+  Activity, ArrowLeft, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code, Cookie, Copy, Download, Eraser, FileCode, FileText,
+  FlaskConical, FolderOpen, Gauge, History, ListChecks, Pencil, Plus, RotateCcw, Save, Send, Trash2, Variable,
+} from "lucide-react";
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { toast } from "sonner";
-import { cn } from "../lib/utils";
+import { cn, downloadFile } from "../lib/utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
 import {
-  buildRequest, importCurl, isCurl, methods, newDraft, sendRequest,
-  type HttpMethod, type RequestDraft,
+  buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests,
+  requestHistoryStorageKey, savedRequestsStorageKey, sendRequest,
+  type CodeLanguage, type HttpMethod, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
 } from "../components/testing/http-client";
 import {
-  EmptyPanel, MethodLabel, PanelTabs, RequestDetails, RequestStrip, ResponsePanel, ResponseStatus,
+  EmptyPanel, MethodLabel, PanelTabs, RequestDetails, RequestStrip, ResponsePanel, ResponseStatus, methodColor,
 } from "../components/testing/RequestEditor";
 import { CaptureWorkspace, createCaptureEntry, type CaptureEntry } from "../components/testing/CaptureWorkspace";
 import { BenchmarkWorkspace } from "../components/testing/BenchmarkWorkspace";
 import { CasesWorkspace } from "../components/testing/CasesWorkspace";
+import { AssertionEditor } from "../components/testing/AssertionEditor";
 import { RequestSplit } from "../components/testing/RequestSplit";
 import {
-  caseGroups, caseStorageKey, evaluateCase, readCaseReports, readCases, reportStorageKey, resolveDraft, snapshotCaseDraft,
-  type CaseGroup, type CaseResult, type Environment, type Outcome, type SavedCase,
+  cloneAssertions, evaluateAssertions, newAssertion, validateAssertions,
+  type Assertion,
+} from "../components/testing/assertions";
+import {
+  caseAssertions, caseGroups, caseStorageKey, evaluateCase, readCaseReports, readCases, reportStorageKey, resolveDraft, snapshotCaseDraft, variableNamePattern,
+  type CaseGroup, type CaseReport, type CaseResult, type Environment, type Outcome, type RunOptions, type SavedCase,
 } from "../components/testing/test-cases";
 
 const views = [
-  { id: "request", label: "API 请求" },
-  { id: "inspect", label: "抓包调试" },
-  { id: "test", label: "接口测试" },
-  { id: "cases", label: "测试用例" },
+  { id: "inspect", label: "抓包调试", icon: Activity },
+  { id: "request", label: "API 请求", icon: Send },
+  { id: "test", label: "接口测试", icon: Gauge },
+  { id: "cases", label: "测试用例", icon: ListChecks },
 ] as const;
+
+const viewTabs = views.map(({ id, label, icon: Icon }) => ({ id, label, icon: <Icon className="size-3.5" aria-hidden="true" /> }));
+
+const codeLanguages = [
+  { id: "curl", label: "cURL" },
+  { id: "fetch", label: "JavaScript fetch" },
+  { id: "python", label: "Python requests" },
+] as const;
+
+const menuItemClass = "flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 outline-none focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
+
+type KeyValueRow = { id: string; name: string; value: string };
+const keyValueRow = (name = "", value = ""): KeyValueRow => ({ id: crypto.randomUUID(), name, value });
 
 export type TestingView = (typeof views)[number]["id"];
 type View = TestingView;
 
 interface TestRun {
   name: string;
-  expectedStatus: number;
-  expectedText: string;
+  assertions: Assertion[];
   outcome: Outcome;
 }
 
@@ -70,19 +91,37 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [reports, setReports] = useState(readCaseReports);
   const [variables, setVariables] = useState<Environment>({});
   const [batchRunning, setBatchRunning] = useState(false);
+  const [runOptions, setRunOptions] = useState<RunOptions>({ retries: 0, stopOnFailure: false });
   const [suiteProgress, setSuiteProgress] = useState<{ total: number; results: CaseResult[]; stopping: boolean }>();
   const batch = useRef<{ stopped: boolean } | null>(null);
   const requestRunning = useRef(false);
   const [caseOpen, setCaseOpen] = useState(false);
   const [caseName, setCaseName] = useState("");
   const [caseGroup, setCaseGroup] = useState<CaseGroup>("positive");
-  const [expectedStatus, setExpectedStatus] = useState("200");
-  const [expectedText, setExpectedText] = useState("");
+  const [assertions, setAssertions] = useState<Assertion[]>(() => [newAssertion("status"), newAssertion("text")]);
   const [testRun, setTestRun] = useState<TestRun | null>(null);
   const [assertionsOpen, setAssertionsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importValue, setImportValue] = useState("");
   const [importError, setImportError] = useState("");
+  const [rawOpen, setRawOpen] = useState(false);
+  const [rawValue, setRawValue] = useState("");
+  const [rawError, setRawError] = useState("");
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const [savedRequests, setSavedRequests] = useState(readSavedRequests);
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [codeLang, setCodeLang] = useState<CodeLanguage>("curl");
+  const [codeText, setCodeText] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState(readRequestHistory);
+  const [cookieOpen, setCookieOpen] = useState(false);
+  const [cookieRows, setCookieRows] = useState<KeyValueRow[]>([]);
+  const [cookieError, setCookieError] = useState("");
+  const [variablesOpen, setVariablesOpen] = useState(false);
+  const [variableRows, setVariableRows] = useState<KeyValueRow[]>([]);
+  const [variableError, setVariableError] = useState("");
   const [focusResponse, setFocusResponse] = useState(false);
   const testingRoot = useRef<HTMLElement>(null);
   const requestForm = useRef<HTMLFormElement>(null);
@@ -156,6 +195,22 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     return outcome;
   };
 
+  const recordHistory = (target: RequestDraft) => {
+    if (!target.url.trim() || isCurl(target.url)) return;
+    const entry: RequestHistoryEntry = {
+      id: crypto.randomUUID(),
+      at: new Date().toISOString(),
+      name: requestName(target),
+      method: target.method,
+      url: target.url.trim(),
+    };
+    setHistory((current) => {
+      const next = [entry, ...current].slice(0, 50);
+      try { localStorage.setItem(requestHistoryStorageKey, JSON.stringify(next)); } catch { /* 忽略存储失败 */ }
+      return next;
+    });
+  };
+
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (requestRunning.current || batch.current) return;
@@ -164,7 +219,175 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       return;
     }
     const outcome = await execute(draft);
+    recordHistory(draft);
     setResults((current) => ({ ...current, [draft.id]: outcome }));
+  };
+
+  const resetDraft = () => {
+    const fresh = newDraft();
+    updateDraft({ ...fresh, id: draft.id });
+    setResults((current) => ({ ...current, [draft.id]: undefined }));
+    toast.success("已重置请求");
+  };
+
+  const clearDraft = () => {
+    updateDraft({
+      url: "", params: [], headers: [], bodyType: "none", body: "", bodyFields: [], bodyFile: undefined,
+      authType: "none", token: "", username: "", password: "",
+    });
+    setResults((current) => ({ ...current, [draft.id]: undefined }));
+    toast.success("已清除请求内容");
+  };
+
+  const downloadResponse = () => {
+    const response = result?.response;
+    if (!response) return;
+    const json = response.headers.some(({ name, value }) => name.toLowerCase() === "content-type" && value.toLowerCase().includes("json"));
+    downloadFile(json ? "response.json" : "response.txt", response.body, json ? "application/json" : "text/plain;charset=utf-8");
+  };
+
+  const applyRaw = (value: string) => {
+    try {
+      const imported = parseRawRequest(value);
+      updateDraft({ ...imported, id: draft.id, name: draft.name });
+      setRawOpen(false);
+      setRawError("");
+      setResults((current) => ({ ...current, [draft.id]: undefined }));
+      toast.success("已导入报文");
+    } catch (error) {
+      setRawError(message(error));
+    }
+  };
+
+  const exportCurlToClipboard = async () => {
+    try {
+      const curl = exportCurl(draft);
+      if (!navigator.clipboard) throw new Error("当前环境不支持剪贴板。");
+      await navigator.clipboard.writeText(curl);
+      toast.success("已复制 cURL 到剪贴板");
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const openCode = (language: CodeLanguage) => {
+    try {
+      setCodeLang(language);
+      setCodeText(generateCode(draft, language));
+      setCodeOpen(true);
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const changeCodeLang = (language: CodeLanguage) => {
+    try {
+      setCodeLang(language);
+      setCodeText(generateCode(draft, language));
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const copyCode = async () => {
+    try {
+      if (!navigator.clipboard) throw new Error("当前环境不支持剪贴板。");
+      await navigator.clipboard.writeText(codeText);
+      toast.success("已复制代码");
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const openSaveRequest = () => {
+    setSaveName(requestName(draft));
+    setSaveOpen(true);
+  };
+
+  const saveRequestToCollection = () => {
+    try {
+      const name = saveName.trim();
+      if (!name) throw new Error("请输入请求名称。");
+      const snapshot = snapshotCaseDraft(draft, variables);
+      const entry: SavedRequest = { id: crypto.randomUUID(), name, at: new Date().toISOString(), draft: { ...snapshot, name } };
+      const next = [entry, ...savedRequests].slice(0, 100);
+      localStorage.setItem(savedRequestsStorageKey, JSON.stringify(next));
+      setSavedRequests(next);
+      setSaveOpen(false);
+      toast.success("已保存到我的集合");
+    } catch (error) {
+      toast.error(message(error));
+    }
+  };
+
+  const removeSavedRequest = (id: string) => {
+    const next = savedRequests.filter((entry) => entry.id !== id);
+    setSavedRequests(next);
+    try { localStorage.setItem(savedRequestsStorageKey, JSON.stringify(next)); } catch { /* 忽略存储失败 */ }
+  };
+
+  const openSavedRequest = (entry: SavedRequest) => {
+    addDraft({ ...entry.draft, id: crypto.randomUUID(), name: entry.name });
+    setCollectionOpen(false);
+    setView("request");
+  };
+
+  const restoreHistory = (entry: RequestHistoryEntry) => {
+    updateDraft({ method: entry.method, url: entry.url, name: entry.name === "未命名" ? "" : entry.name });
+    setResults((current) => ({ ...current, [draft.id]: undefined }));
+    setHistoryOpen(false);
+    toast.success("已恢复请求");
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    try { localStorage.removeItem(requestHistoryStorageKey); } catch { /* 忽略存储失败 */ }
+  };
+
+  const openCookies = () => {
+    const header = draft.headers.find(({ name, enabled }) => enabled && name.trim().toLowerCase() === "cookie");
+    const rows = header ? header.value.split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
+      const index = part.indexOf("=");
+      return index <= 0 ? keyValueRow(part, "") : keyValueRow(part.slice(0, index).trim(), part.slice(index + 1).trim());
+    }) : [];
+    setCookieRows([...rows, keyValueRow()]);
+    setCookieError("");
+    setCookieOpen(true);
+  };
+
+  const saveCookies = () => {
+    const pairs = cookieRows.map(({ name, value }) => ({ name: name.trim(), value: value.trim() })).filter(({ name }) => name);
+    if (pairs.some(({ name, value }) => /[;\r\n]/.test(name) || /[\r\n]/.test(value))) {
+      setCookieError("Cookie 名称不能包含分号或换行，值不能包含换行。");
+      return;
+    }
+    const value = pairs.map(({ name, value: item }) => item ? `${name}=${item}` : name).join("; ");
+    const headers = draft.headers.filter(({ name }) => name.trim().toLowerCase() !== "cookie");
+    if (value) headers.push({ id: crypto.randomUUID(), enabled: true, name: "Cookie", value });
+    updateDraft({ headers });
+    setCookieOpen(false);
+    toast.success(value ? "已更新 Cookie" : "已清除 Cookie");
+  };
+
+  const openVariables = () => {
+    setVariableRows([...Object.entries(variables).map(([name, value]) => keyValueRow(name, value)), keyValueRow()]);
+    setVariableError("");
+    setVariablesOpen(true);
+  };
+
+  const saveVariables = () => {
+    const defined = variableRows.map(({ name, value }) => [name.trim(), value] as const).filter(([name, value]) => name || value);
+    if (defined.some(([name]) => !variableNamePattern.test(name))) {
+      setVariableError("变量名请以字母或下划线开头，可包含字母、数字、下划线、点和连字符。");
+      return;
+    }
+    if (new Set(defined.map(([name]) => name)).size !== defined.length) {
+      setVariableError("变量名不能重复。");
+      return;
+    }
+    setVariables(Object.fromEntries(defined));
+    setVariablesOpen(false);
+    toast.success("已保存环境变量");
   };
 
   const applyCurl = (value: string) => {
@@ -189,10 +412,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     applyCurl(value);
   };
 
-  const getExpectation = () => {
-    const status = Number(expectedStatus);
-    if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error("预期状态码应在 100 至 599 之间。");
-    return status;
+  const getCheckedAssertions = () => {
+    const error = validateAssertions(assertions);
+    if (error) throw new Error(error);
+    return cloneAssertions(assertions);
   };
 
   const persistCases = (next: SavedCase[]) => {
@@ -206,6 +429,33 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }
   };
 
+  const persistReports = (next: CaseReport[]) => {
+    setReports(next);
+    try {
+      localStorage.setItem(reportStorageKey, JSON.stringify(next));
+    } catch {
+      toast.error("报告无法保存到本机。");
+    }
+  };
+
+  const updateCase = (entry: SavedCase) => {
+    if (persistCases(cases.map((item) => item.id === entry.id ? entry : item))) toast.success("已更新测试用例");
+  };
+
+  const importCases = (entries: SavedCase[], skipped: number) => {
+    if (persistCases([...entries, ...cases].slice(0, 500))) {
+      toast.success(`已导入 ${entries.length} 条测试用例${skipped ? `，跳过 ${skipped} 条无效记录` : ""}`);
+    }
+  };
+
+  const deleteReport = (id: string) => {
+    persistReports(reports.filter((report) => report.id !== id));
+  };
+
+  const clearReports = () => {
+    persistReports([]);
+  };
+
   const openCaseDialog = () => {
     setCaseName(requestName(draft));
     setCaseGroup("positive");
@@ -216,13 +466,19 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     try {
       const name = caseName.trim();
       if (!name) throw new Error("请输入用例名称。");
-      const next = {
+      const checked = getCheckedAssertions();
+      const statusAssertion = checked.find((item) => item.type === "status");
+      const textAssertion = checked.find((item) => item.type === "text");
+      const durationAssertion = checked.find((item) => item.type === "duration");
+      const next: SavedCase = {
         id: crypto.randomUUID(),
         name,
         group: caseGroup,
         draft: snapshotCaseDraft(draft, variables),
-        expectedStatus: getExpectation(),
-        expectedText,
+        assertions: checked,
+        expectedStatus: statusAssertion?.type === "status" ? Number(statusAssertion.min) : 200,
+        expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
+        expectedDurationMs: durationAssertion?.type === "duration" ? Math.round(Number(durationAssertion.maxMs)) : undefined,
       };
       if (persistCases([next, ...cases])) {
         setCaseOpen(false);
@@ -237,22 +493,37 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     if (requestRunning.current || batch.current || !entries.length) return;
     const run = { stopped: false };
     batch.current = run;
+    const options = runOptions;
     setBatchRunning(runningAll);
     if (runningAll) setSuiteProgress({ total: entries.length, results: [], stopping: false });
     const results: CaseResult[] = [];
     const date = new Date().toISOString();
+    let stoppedByFailure = false;
     try {
       for (const entry of entries) {
         if (run.stopped) break;
-        const outcome = await execute(entry.draft, entry.id);
-        results.push(evaluateCase(entry, outcome));
+        let result: CaseResult | undefined;
+        let attempts = 0;
+        while (!run.stopped) {
+          attempts += 1;
+          const outcome = await execute(entry.draft, entry.id);
+          result = { ...evaluateCase(entry, outcome), attempts };
+          if (result.state === "passed" || attempts > options.retries || run.stopped) break;
+        }
+        if (!result) break;
+        results.push(result);
         if (runningAll) setSuiteProgress({ total: entries.length, results: [...results], stopping: run.stopped });
+        if (options.stopOnFailure && result.state === "failed") {
+          stoppedByFailure = true;
+          run.stopped = true;
+          break;
+        }
       }
     } finally {
       batch.current = null;
       setBatchRunning(false);
       setSuiteProgress(undefined);
-      const report = { id: crypto.randomUUID(), date, total: entries.length, results };
+      const report: CaseReport = { id: crypto.randomUUID(), date, total: entries.length, results, options };
       const next = [report, ...reports].slice(0, 30);
       setReports(next);
       try {
@@ -260,25 +531,46 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       } catch {
         toast.error("报告已生成，但无法保存到本机。");
       }
+      if (stoppedByFailure) toast.info("用例失败，已按策略停止后续运行");
     }
   };
 
   const runCurrentCase = async () => {
     if (requestRunning.current || batch.current) return;
     try {
-      const expectedStatus = getExpectation();
+      const checked = getCheckedAssertions();
       setTestRun(null);
       const outcome = await execute(draft);
-      setTestRun({ name: requestName(draft), expectedStatus, expectedText, outcome });
+      setTestRun({ name: requestName(draft), assertions: checked, outcome });
     } catch (error) {
       toast.error(message(error));
     }
   };
 
+  const replayCapture = (entry: CaptureEntry) => {
+    const base = newDraft();
+    const headers = entry.request.headers
+      .filter(({ name }) => !["content-type", "content-length", "host"].includes(name.toLowerCase()))
+      .map(({ name, value }) => ({ id: crypto.randomUUID(), enabled: true, name, value }));
+    const contentType = entry.request.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
+    let bodyType: RequestDraft["bodyType"] = "none";
+    let body = entry.request.body ?? "";
+    if (entry.request.body !== undefined) {
+      if (contentType.includes("json")) bodyType = "json";
+      else if (contentType.includes("xml")) bodyType = "xml";
+      else if (contentType.startsWith("text/")) bodyType = "text";
+      else bodyType = "raw";
+    }
+    addDraft({ ...base, method: entry.request.method, url: entry.request.url, headers, bodyType, body });
+    setView("request");
+    const masked = entry.request.url.includes("••••••••") || entry.request.headers.some(({ value }) => value.includes("••••••••"));
+    toast.success(masked ? "已在 API 请求中打开，脱敏字段请重新填写" : "已在 API 请求中打开");
+  };
+
   return (
     <section ref={testingRoot} className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel" aria-label="测试工作台">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border px-1 @min-[620px]:flex-nowrap @min-[620px]:px-2">
-        <div className="min-w-0 [&>div]:border-b-0"><PanelTabs tabs={views} active={view} onChange={setView} /></div>
+        <div className="min-w-0 [&>div]:border-b-0"><PanelTabs tabs={viewTabs} active={view} onChange={setView} /></div>
         {captureActive && (
           <button type="button" onClick={() => setView("inspect")} className="mr-2 flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-success hover:bg-success-soft">
             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />记录中 · {captures.length}
@@ -289,31 +581,45 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       <div className={cn("flex min-h-0 flex-1 flex-col", view !== "request" && "hidden")}>
           <RequestStrip drafts={drafts} activeId={draft.id} loadingId={loadingId} onOpen={setActiveId} onClose={closeDraft} onAdd={() => addDraft()} />
           <form ref={requestForm} className="shrink-0 space-y-2 border-b border-border bg-panel px-3 py-2.5 @min-[800px]:px-4" onSubmit={(event) => void send(event)}>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Pencil className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <input
-                className="h-7 min-w-24 max-w-[28ch] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-[13px] font-semibold placeholder:text-muted-foreground hover:border-border focus:border-border"
+                className="h-7 min-w-24 max-w-[28ch] flex-1 rounded-md border border-transparent bg-transparent px-1 text-[13px] font-semibold placeholder:text-muted-foreground hover:border-border focus:border-border focus:outline-none"
                 aria-label="请求名称"
                 value={draft.name}
                 onChange={(event) => updateDraft({ name: event.target.value })}
-                placeholder="未命名请求"
+                placeholder="未命名"
               />
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={openCaseDialog} disabled={!draft.url.trim()}><Save className="size-3.5" />保存用例</Button>
-                <Button variant="ghost" size="icon-sm" onClick={() => setFocusResponse((value) => !value)} aria-pressed={focusResponse} aria-label={focusResponse ? "恢复请求与响应布局" : "专注响应"} title={focusResponse ? "恢复请求与响应布局" : "专注响应"}>
-                  {focusResponse ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-                </Button>
-              </div>
             </div>
             <div className="flex min-w-0 items-stretch gap-2">
               <div className="flex min-w-0 flex-1 items-stretch rounded-lg border border-border bg-panel focus-within:border-border-strong">
-                <select
-                  aria-label="HTTP 方法"
-                  value={draft.method}
-                  onChange={(event) => updateDraft({ method: event.target.value as HttpMethod })}
-                  className={cn("w-[92px] shrink-0 self-stretch border-r border-border bg-transparent px-3 font-mono text-xs font-bold outline-none", draft.method === "GET" && "text-success")}
-                >
-                  {methods.map((method) => <option key={method} value={method}>{method}</option>)}
-                </select>
+                <Dropdown.Root>
+                  <Dropdown.Trigger asChild>
+                    <button
+                      type="button"
+                      aria-label="HTTP 方法"
+                      className="flex w-[96px] shrink-0 items-center justify-between gap-1 self-stretch border-r border-border px-3 font-mono text-xs font-bold outline-none transition-colors hover:bg-muted/50 focus-visible:bg-muted/50"
+                    >
+                      <span className={methodColor(draft.method)}>{draft.method}</span>
+                      <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    </button>
+                  </Dropdown.Trigger>
+                  <Dropdown.Portal>
+                    <Dropdown.Content align="start" sideOffset={4} className="z-40 min-w-32 rounded-lg border border-border bg-panel p-1 text-xs shadow-lg">
+                      <Dropdown.RadioGroup value={draft.method} onValueChange={(value) => updateDraft({ method: value as HttpMethod })}>
+                        {methods.map((method) => (
+                          <Dropdown.RadioItem
+                            key={method}
+                            value={method}
+                            className={cn("flex cursor-pointer items-center rounded-md px-2.5 py-2 font-mono font-bold outline-none data-[highlighted]:bg-muted", methodColor(method))}
+                          >
+                            {method}
+                          </Dropdown.RadioItem>
+                        ))}
+                      </Dropdown.RadioGroup>
+                    </Dropdown.Content>
+                  </Dropdown.Portal>
+                </Dropdown.Root>
                 <input
                   ref={urlInput}
                   aria-label="请求 URL"
@@ -325,22 +631,74 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                   onPaste={paste}
                 />
               </div>
-              <Button type="submit" variant="default" className="h-9 px-3" aria-keyshortcuts="Control+Enter Meta+Enter" title="发送请求（Ctrl+Enter）" disabled={Boolean(loadingId) || batchRunning || !draft.url.trim()}>
-                请求
+              <Button type="submit" variant="default" className="h-9 gap-1.5 px-3" aria-keyshortcuts="Control+Enter Meta+Enter" title="发送请求（Ctrl+Enter）" disabled={Boolean(loadingId) || batchRunning || !draft.url.trim()}>
+                <Send className="size-3.5" />发送
               </Button>
               <Dropdown.Root>
                 <Dropdown.Trigger asChild><Button className="h-9" aria-label="更多请求操作">更多</Button></Dropdown.Trigger>
                 <Dropdown.Portal>
-                  <Dropdown.Content align="end" sideOffset={5} className="z-40 min-w-40 rounded-lg border border-border bg-panel p-1 text-xs shadow-lg">
-                    <Dropdown.Item className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 outline-none focus:bg-muted" onSelect={() => { setImportValue(""); setImportError(""); setImportOpen(true); }}>
+                  <Dropdown.Content align="end" sideOffset={5} className="z-40 min-w-48 rounded-lg border border-border bg-panel p-1 text-xs shadow-lg">
+                    <Dropdown.Item disabled={!result?.response} className={menuItemClass} onSelect={downloadResponse}>
+                      <Download className="size-3.5" />下载响应
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={resetDraft}>
+                      <RotateCcw className="size-3.5" />重置
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={clearDraft}>
+                      <Eraser className="size-3.5" />清除
+                    </Dropdown.Item>
+                    <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />
+                    <Dropdown.Item className={menuItemClass} onSelect={() => { setRawValue(""); setRawError(""); setRawOpen(true); }}>
+                      <FileText className="size-3.5" />导入报文
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={() => { setImportValue(""); setImportError(""); setImportOpen(true); }}>
                       <Clipboard className="size-3.5" />导入 cURL
                     </Dropdown.Item>
-                    <Dropdown.Item className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 outline-none focus:bg-muted" onSelect={() => addDraft({ ...draft, id: crypto.randomUUID(), name: `${requestName(draft)} 副本` })}>
+                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={() => void exportCurlToClipboard()}>
+                      <FileCode className="size-3.5" />导出 cURL
+                    </Dropdown.Item>
+                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={openSaveRequest}>
+                      <Bookmark className="size-3.5" />保存
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={() => setCollectionOpen(true)}>
+                      <FolderOpen className="size-3.5" />我的集合
+                    </Dropdown.Item>
+                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={() => openCode("curl")}>
+                      <Code className="size-3.5" />生成代码
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={() => { setView("test"); setAssertionsOpen(true); }}>
+                      <FlaskConical className="size-3.5" />添加接口测试
+                    </Dropdown.Item>
+                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={openCaseDialog}>
+                      <Save className="size-3.5" />生成测试用例
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={() => addDraft({ ...draft, id: crypto.randomUUID(), name: `${requestName(draft)} 副本` })}>
                       <Copy className="size-3.5" />复制到新标签
+                    </Dropdown.Item>
+                    <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />
+                    <Dropdown.Item className={menuItemClass} onSelect={() => setHistoryOpen(true)}>
+                      <History className="size-3.5" />请求历史
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={openCookies}>
+                      <Cookie className="size-3.5" />管理 Cookie
+                    </Dropdown.Item>
+                    <Dropdown.Item className={menuItemClass} onSelect={openVariables}>
+                      <Variable className="size-3.5" />环境变量
                     </Dropdown.Item>
                   </Dropdown.Content>
                 </Dropdown.Portal>
               </Dropdown.Root>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-9 w-8 shrink-0"
+                onClick={() => setFocusResponse((value) => !value)}
+                aria-pressed={focusResponse}
+                aria-label={focusResponse ? "恢复请求与响应布局" : "专注响应"}
+                title={focusResponse ? "恢复请求与响应布局" : "专注响应"}
+              >
+                {focusResponse ? <ChevronLeft className="size-4" /> : <ChevronRight className="size-4" />}
+              </Button>
             </div>
           </form>
           <RequestSplit
@@ -363,11 +721,12 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             captureScope.current = { active: captureScope.current.active };
             setCaptures([]);
           }}
+          onReplay={replayCapture}
         />
       </div>
 
       <div className={cn("flex min-h-0 flex-1 flex-col", (view !== "test" || assertionsOpen) && "hidden")}>
-        <BenchmarkWorkspace onOpenAssertions={() => setAssertionsOpen(true)} />
+        <BenchmarkWorkspace onOpenAssertions={() => setAssertionsOpen(true)} draft={draft} variables={variables} />
       </div>
       {view === "test" && assertionsOpen && (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -381,7 +740,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                 <MethodLabel method={draft.method} /><span className="min-w-0 flex-1 truncate">{draft.url || "尚未设置请求地址"}</span>
                 <Button variant="ghost" size="icon-sm" title="编辑请求" aria-label="编辑请求" onClick={() => setView("request")}><ChevronRight className="size-4" /></Button>
               </div>
-              <CaseExpectation status={expectedStatus} text={expectedText} onStatus={setExpectedStatus} onText={setExpectedText} />
+              <AssertionEditor assertions={assertions} onChange={setAssertions} />
               <div className="mt-5 flex flex-wrap gap-2">
                 <Button variant="default" onClick={() => void runCurrentCase()} disabled={!draft.url.trim() || Boolean(loadingId) || batchRunning}><FlaskConical className="size-3.5" />运行测试</Button>
                 <Button onClick={openCaseDialog} disabled={!draft.url.trim()}><Save className="size-3.5" />保存用例</Button>
@@ -400,8 +759,14 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           runningId={loadingId}
           batchRunning={batchRunning}
           progress={suiteProgress}
+          runOptions={runOptions}
+          onRunOptionsChange={setRunOptions}
           onAdd={() => draft.url.trim() ? openCaseDialog() : setView("request")}
-          onOpen={(entry) => { addDraft({ ...entry.draft, id: crypto.randomUUID(), name: entry.name }); setView("request"); }}
+          onOpen={(entry) => {
+            addDraft({ ...entry.draft, id: crypto.randomUUID(), name: entry.name });
+            setAssertions(cloneAssertions(caseAssertions(entry)));
+            setView("request");
+          }}
           onRun={(entry) => void runSavedCases([entry], false)}
           onRunAll={() => void runSavedCases(cases, true)}
           onRunVisible={(entries) => void runSavedCases(entries, true)}
@@ -409,7 +774,12 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             if (batch.current) batch.current.stopped = true;
             setSuiteProgress((current) => current && { ...current, stopping: true });
           }}
+          onUpdate={updateCase}
           onDelete={(id) => persistCases(cases.filter((entry) => entry.id !== id))}
+          onDuplicate={(entry) => persistCases([{ ...entry, id: crypto.randomUUID(), name: `${entry.name} 副本` }, ...cases])}
+          onImport={importCases}
+          onDeleteReport={deleteReport}
+          onClearReports={clearReports}
           onVariablesChange={setVariables}
         />
       </div>
@@ -418,6 +788,97 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         <Textarea aria-label="cURL 命令" value={importValue} onChange={(event) => setImportValue(event.target.value)} className="min-h-32 resize-y font-mono" placeholder={'curl "https://example.com"'} />
         {importError && <p className="mt-2 text-xs text-danger" role="alert">{importError}</p>}
       </Modal>
+      <Modal open={rawOpen} onOpenChange={setRawOpen} title="导入报文" className="max-w-lg" footer={<Button variant="default" disabled={!rawValue.trim()} onClick={() => applyRaw(rawValue)}>导入</Button>}>
+        <Textarea aria-label="HTTP 请求报文" value={rawValue} onChange={(event) => setRawValue(event.target.value)} className="min-h-40 resize-y font-mono" placeholder={'GET https://example.com HTTP/1.1\nHost: example.com'} />
+        {rawError && <p className="mt-2 text-xs text-danger" role="alert">{rawError}</p>}
+      </Modal>
+      <Modal open={saveOpen} onOpenChange={setSaveOpen} title="保存到我的集合" description="请求保存在当前设备，授权字段会从保存内容中移除。" className="max-w-md" footer={<Button variant="default" onClick={saveRequestToCollection}>保存</Button>}>
+        <label className="grid gap-2 text-xs">请求名称<Input value={saveName} onChange={(event) => setSaveName(event.target.value)} /></label>
+      </Modal>
+      <Modal open={collectionOpen} onOpenChange={setCollectionOpen} title="我的集合" className="max-w-lg">
+        {savedRequests.length ? (
+          <ul className="max-h-80 space-y-2 overflow-auto">
+            {savedRequests.map((entry) => (
+              <li key={entry.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2"><MethodLabel method={entry.draft.method} /><span className="truncate font-semibold">{entry.name}</span></div>
+                  <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{entry.draft.url}</p>
+                </div>
+                <Button size="sm" onClick={() => openSavedRequest(entry)}>打开</Button>
+                <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} onClick={() => removeSavedRequest(entry.id)}><Trash2 className="size-3.5" /></Button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="py-6 text-center text-xs text-muted-foreground">还没有保存的请求，可在「更多 → 保存」中添加。</p>}
+      </Modal>
+      <Modal open={codeOpen} onOpenChange={setCodeOpen} title="生成代码" className="max-w-2xl" footer={<Button variant="default" onClick={() => void copyCode()}><Copy className="size-3.5" />复制代码</Button>}>
+        <div className="mb-3 flex flex-wrap gap-1" role="tablist" aria-label="代码语言">
+          {codeLanguages.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={codeLang === id}
+              onClick={() => changeCodeLang(id)}
+              className={cn("rounded-md px-2.5 py-1 text-xs", codeLang === id ? "bg-muted font-semibold text-foreground" : "text-muted-foreground hover:bg-muted/50")}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-panel-subtle p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap break-all">{codeText}</pre>
+      </Modal>
+      <Modal
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        title="请求历史"
+        className="max-w-lg"
+        footer={history.length ? <Button variant="danger-ghost" onClick={clearHistory}>清空历史</Button> : undefined}
+      >
+        {history.length ? (
+          <ul className="max-h-80 space-y-2 overflow-auto">
+            {history.map((entry) => (
+              <li key={entry.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <MethodLabel method={entry.method} />
+                    <span className="truncate font-medium">{entry.name}</span>
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{new Date(entry.at).toLocaleString("zh-CN")}</span>
+                  </div>
+                  <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{entry.url}</p>
+                </div>
+                <Button size="sm" onClick={() => restoreHistory(entry)}>恢复</Button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="py-6 text-center text-xs text-muted-foreground">暂无请求历史，发送请求后会自动记录。</p>}
+      </Modal>
+      <Modal open={cookieOpen} onOpenChange={setCookieOpen} title="管理 Cookie" description="Cookie 会写入当前请求的 Cookie 请求头。" className="max-w-lg" footer={<Button variant="default" onClick={saveCookies}>保存 Cookie</Button>}>
+        <div className="space-y-2">
+          {cookieRows.map((row, index) => (
+            <div key={row.id} className="flex items-center gap-2">
+              <Input aria-label={`Cookie 名称 ${index + 1}`} placeholder="名称" value={row.name} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, name: event.target.value } : entry))} />
+              <Input aria-label={`Cookie 值 ${index + 1}`} placeholder="值" value={row.value} onChange={(event) => setCookieRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
+              <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 Cookie ${index + 1}`} onClick={() => setCookieRows((rows) => rows.filter((entry) => entry.id !== row.id))}><Trash2 className="size-3.5" /></Button>
+            </div>
+          ))}
+          <Button size="sm" variant="secondary" onClick={() => setCookieRows((rows) => [...rows, keyValueRow()])}><Plus className="size-3.5" />添加 Cookie</Button>
+        </div>
+        {cookieError && <p className="mt-2 text-xs text-danger" role="alert">{cookieError}</p>}
+      </Modal>
+      <Modal open={variablesOpen} onOpenChange={setVariablesOpen} title="环境变量" description="在 URL、参数、请求头等位置使用 {{变量名}} 引用。" className="max-w-lg" footer={<Button variant="default" onClick={saveVariables}>保存环境变量</Button>}>
+        <div className="space-y-2">
+          {variableRows.map((row, index) => (
+            <div key={row.id} className="flex items-center gap-2">
+              <Input aria-label={`变量名 ${index + 1}`} placeholder="变量名" value={row.name} onChange={(event) => setVariableRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, name: event.target.value } : entry))} />
+              <Input aria-label={`变量值 ${index + 1}`} placeholder="值" value={row.value} onChange={(event) => setVariableRows((rows) => rows.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
+              <Button size="icon-sm" variant="danger-ghost" aria-label={`删除变量 ${index + 1}`} onClick={() => setVariableRows((rows) => rows.filter((entry) => entry.id !== row.id))}><Trash2 className="size-3.5" /></Button>
+            </div>
+          ))}
+          <Button size="sm" variant="secondary" onClick={() => setVariableRows((rows) => [...rows, keyValueRow()])}><Plus className="size-3.5" />添加变量</Button>
+        </div>
+        {variableError && <p className="mt-2 text-xs text-danger" role="alert">{variableError}</p>}
+      </Modal>
       <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-lg" footer={<Button variant="default" onClick={saveCase}>保存用例</Button>}>
         <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={caseName} onChange={(event) => setCaseName(event.target.value)} /></label>
         <label className="mb-4 grid gap-2 text-xs">用例分组
@@ -425,38 +886,17 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             {caseGroups.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </Select>
         </label>
-        <CaseExpectation status={expectedStatus} text={expectedText} onStatus={setExpectedStatus} onText={setExpectedText} />
+        <AssertionEditor assertions={assertions} onChange={setAssertions} />
       </Modal>
     </section>
   );
 }
 
-function CaseExpectation({ status, text, onStatus, onText }: {
-  status: string;
-  text: string;
-  onStatus: (status: string) => void;
-  onText: (value: string) => void;
-}) {
-  return (
-    <div className="space-y-4">
-      <label className="grid gap-2 text-xs">
-        预期 HTTP 状态码
-        <Input type="number" min={100} max={599} step={1} value={status} onChange={(event) => onStatus(event.target.value)} />
-      </label>
-      <label className="grid gap-2 text-xs">
-        响应包含文本
-        <Input value={text} onChange={(event) => onText(event.target.value)} placeholder="可选" />
-      </label>
-    </div>
-  );
-}
-
 function TestRunPanel({ run }: { run: TestRun }) {
-  const { outcome, expectedStatus, expectedText } = run;
+  const { outcome, assertions } = run;
   const response = outcome.response;
   if (!response) return <ResponsePanel error={outcome.error} />;
-  const statusMatched = response.status === expectedStatus;
-  const textMatched = !expectedText || response.body.includes(expectedText);
+  const outcomes = evaluateAssertions(assertions, response);
   return (
     <div className="min-h-0 min-w-0 overflow-auto p-4">
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
@@ -464,14 +904,26 @@ function TestRunPanel({ run }: { run: TestRun }) {
         <ResponseStatus response={response} />
       </div>
       <div className="space-y-2 text-xs" aria-label="断言结果">
-        <AssertionResult passed={statusMatched} description={`状态码应为 ${expectedStatus}`} />
-        {expectedText && <AssertionResult passed={textMatched} partial={response.truncated && !textMatched} description={`响应包含「${expectedText}」`} />}
+        {outcomes.map((outcomeItem) => (
+          <AssertionResult
+            key={outcomeItem.id}
+            passed={outcomeItem.passed}
+            partial={outcomeItem.partial}
+            description={outcomeItem.description}
+            actual={outcomeItem.passed ? undefined : outcomeItem.actual}
+          />
+        ))}
       </div>
     </div>
   );
 }
 
-function AssertionResult({ passed, partial, description }: { passed: boolean; partial?: boolean; description: string }) {
+function AssertionResult({ passed, partial, description, actual }: { passed: boolean; partial?: boolean; description: string; actual?: string }) {
   const label = partial ? "内容截断" : passed ? "通过" : "失败";
-  return <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2"><span className="min-w-0 flex-1 break-all">{description}</span><span className={partial ? "text-warning" : passed ? "text-success" : "text-danger"}>{label}</span></div>;
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2">
+      <span className="min-w-0 flex-1 break-all">{description}{actual ? ` · 实际：${actual}` : ""}</span>
+      <span className={partial ? "text-warning" : passed ? "text-success" : "text-danger"}>{label}</span>
+    </div>
+  );
 }

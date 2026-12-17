@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { curlFromRequest, exportCurl, generateCode, parseRawRequest, type RequestDraft } from "./http-client";
+
+function sample(overrides: Partial<RequestDraft> = {}): RequestDraft {
+  return {
+    id: "draft-1", name: "示例", method: "POST", url: "https://example.com/api", params: [], headers: [],
+    bodyType: "none", body: "", bodyFields: [], authType: "none", token: "", username: "", password: "", timeoutSeconds: 30,
+    ...overrides,
+  };
+}
+
+describe("request tools", () => {
+  it("parses raw HTTP requests", () => {
+    const draft = parseRawRequest("POST https://example.com/api HTTP/1.1\nContent-Type: application/json\nX-Test: 1\n\n{\"ok\":true}");
+    expect(draft.method).toBe("POST");
+    expect(draft.url).toBe("https://example.com/api");
+    expect(draft.bodyType).toBe("json");
+    expect(draft.body).toBe("{\"ok\":true}");
+    expect(draft.headers.map(({ name }) => name)).toEqual(["Content-Type", "X-Test"]);
+  });
+
+  it("parses urlencoded raw bodies", () => {
+    const draft = parseRawRequest("POST https://example.com/form HTTP/1.1\nContent-Type: application/x-www-form-urlencoded\n\na=1&b=hello+world");
+    expect(draft.bodyType).toBe("urlencoded");
+    expect(draft.bodyFields?.map(({ name, value }) => [name, value])).toEqual([["a", "1"], ["b", "hello world"]]);
+  });
+
+  it("exports cURL and code snippets", () => {
+    const draft = sample({
+      bodyType: "json",
+      body: "{\"a\":1}",
+      headers: [{ id: "h1", enabled: true, name: "X-Test", value: "1" }],
+    });
+    const curl = exportCurl(draft);
+    expect(curl).toContain("curl -X POST 'https://example.com/api'");
+    expect(curl).toContain("-H 'X-Test: 1'");
+    expect(curl).toContain("--data-raw");
+    expect(generateCode(draft, "fetch")).toContain("await fetch(");
+    expect(generateCode(draft, "python")).toContain("import requests");
+  });
+
+  it("builds cURL from captured requests", () => {
+    const curl = curlFromRequest({ method: "GET", url: "https://example.com/a", headers: [{ name: "X-Test", value: "1" }], timeout_ms: 1000 });
+    expect(curl).toContain("curl -X GET 'https://example.com/a'");
+    expect(curl).toContain("-H 'X-Test: 1'");
+  });
+
+  it("rejects invalid raw requests", () => {
+    expect(() => parseRawRequest("hello")).toThrow();
+    expect(() => parseRawRequest("GET /relative HTTP/1.1")).toThrow();
+  });
+});

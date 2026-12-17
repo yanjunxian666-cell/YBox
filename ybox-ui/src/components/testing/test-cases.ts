@@ -1,4 +1,8 @@
-import { isCredentialField, parseUrl, type Field, type HttpResponse, type RequestDraft } from "./http-client";
+import {
+  cloneAssertions, evaluateAssertions, legacyAssertions, validateAssertions,
+  type Assertion, type AssertionOutcome, type ValueOperator,
+} from "./assertions";
+import { isCredentialField, methods, newDraft, parseUrl, type Field, type HttpMethod, type HttpResponse, type RequestDraft } from "./http-client";
 
 export const caseGroups = [
   { id: "positive", label: "正向" },
@@ -19,6 +23,8 @@ export interface SavedCase {
   draft: RequestDraft;
   expectedStatus: number;
   expectedText: string;
+  expectedDurationMs?: number;
+  assertions?: Assertion[];
 }
 
 export interface CaseResult {
@@ -28,6 +34,14 @@ export interface CaseResult {
   state: "passed" | "failed" | "incomplete";
   status?: number;
   duration?: number;
+  message?: string;
+  attempts?: number;
+  assertions?: AssertionOutcome[];
+}
+
+export interface RunOptions {
+  retries: number;
+  stopOnFailure: boolean;
 }
 
 export interface CaseReport {
@@ -35,6 +49,7 @@ export interface CaseReport {
   date: string;
   total: number;
   results: CaseResult[];
+  options?: RunOptions;
 }
 
 export const caseStorageKey = "ybox.testing.cases.v1";
@@ -123,12 +138,266 @@ export function snapshotCaseDraft(draft: RequestDraft, variables: Environment): 
   };
 }
 
+export function caseAssertions(entry: SavedCase): Assertion[] {
+  return entry.assertions?.length ? entry.assertions : legacyAssertions(entry.expectedStatus, entry.expectedText, entry.expectedDurationMs);
+}
+
 export function evaluateCase(entry: SavedCase, outcome: Outcome): CaseResult {
   const response = outcome.response;
   let state: CaseResult["state"] = "failed";
-  if (response?.status === entry.expectedStatus) {
-    if (!entry.expectedText || response.body.includes(entry.expectedText)) state = "passed";
-    else if (response.truncated) state = "incomplete";
+  let message: string | undefined;
+  let assertions: AssertionOutcome[] | undefined;
+  if (response) {
+    assertions = evaluateAssertions(caseAssertions(entry), response);
+    const failed = assertions.filter(({ passed }) => !passed);
+    if (!failed.length) state = "passed";
+    else if (failed.some(({ partial }) => partial)) state = "incomplete";
+    if (failed.length) message = `${failed[0].description}${failed[0].actual ? ` · 实际：${failed[0].actual}` : ""}`;
+  } else {
+    message = outcome.error;
   }
-  return { id: entry.id, name: entry.name, group: entry.group, state, status: response?.status, duration: response?.duration_ms };
+  return { id: entry.id, name: entry.name, group: entry.group, state, status: response?.status, duration: response?.duration_ms, message, assertions };
+}
+
+export const caseExportFormat = "ybox-test-cases";
+const importedBodyTypes = ["none", "json", "text", "xml", "raw", "form-data", "urlencoded"] as const;
+
+function sanitizeDraft(draft: RequestDraft): RequestDraft {
+  try {
+    return snapshotCaseDraft(draft, {});
+  } catch {
+    return {
+      ...draft,
+      bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
+      bodyFile: undefined,
+      authType: "none",
+      token: "",
+      username: "",
+      password: "",
+    };
+  }
+}
+
+export function exportCases(cases: SavedCase[]): string {
+  return JSON.stringify({
+    format: caseExportFormat,
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    cases: cases.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      group: entry.group,
+      draft: sanitizeDraft(entry.draft),
+      assertions: cloneAssertions(caseAssertions(entry)),
+      expectedStatus: entry.expectedStatus,
+      expectedText: entry.expectedText,
+      expectedDurationMs: entry.expectedDurationMs,
+    })),
+  }, null, 2);
+}
+
+function importedOperator(value: unknown): ValueOperator | null {
+  return value === "exists" || value === "equals" || value === "contains" ? value : null;
+}
+
+function normalizeImportedAssertion(raw: unknown): Assertion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Record<string, unknown>;
+  const id = typeof item.id === "string" && item.id ? item.id : crypto.randomUUID();
+  const enabled = item.enabled !== false;
+  const text = (key: string) => typeof item[key] === "string" ? item[key] as string : "";
+  switch (item.type) {
+    case "status":
+      return { id, enabled, type: "status", min: text("min") || "200", max: text("max") || "299" };
+    case "header": {
+      const operator = importedOperator(item.operator);
+      return operator ? { id, enabled, type: "header", name: text("name"), operator, value: text("value") } : null;
+    }
+    case "json": {
+      const operator = importedOperator(item.operator);
+      return operator ? { id, enabled, type: "json", path: text("path"), operator, value: text("value") } : null;
+    }
+    case "regex":
+      return { id, enabled, type: "regex", target: item.target === "headers" ? "headers" : "body", pattern: text("pattern") };
+    case "text":
+      return { id, enabled, type: "text", value: text("value") };
+    case "duration":
+      return { id, enabled, type: "duration", maxMs: text("maxMs") || "1000" };
+    case "size":
+      return { id, enabled, type: "size", maxBytes: text("maxBytes") || "1048576" };
+    default:
+      return null;
+  }
+}
+
+function importedFields(value: unknown): Field[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const field = entry as Record<string, unknown>;
+    if (typeof field.name !== "string" || typeof field.value !== "string") return [];
+    return [{
+      id: typeof field.id === "string" && field.id ? field.id : crypto.randomUUID(),
+      enabled: field.enabled !== false,
+      name: field.name,
+      value: field.value,
+    }];
+  });
+}
+
+export function parseCases(text: string): { cases: SavedCase[]; skipped: number } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("用例文件不是有效的 JSON。");
+  }
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === "object" && Array.isArray((data as { cases?: unknown }).cases)
+      ? (data as { cases: unknown[] }).cases
+      : null;
+  if (!list) throw new Error("用例文件格式无效，应为导出的用例集 JSON。");
+  const cases: SavedCase[] = [];
+  let skipped = 0;
+  for (const raw of list) {
+    if (cases.length >= 500) {
+      skipped += 1;
+      continue;
+    }
+    if (!raw || typeof raw !== "object") {
+      skipped += 1;
+      continue;
+    }
+    const item = raw as Record<string, unknown>;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    const rawDraft = item.draft;
+    if (!name || !rawDraft || typeof rawDraft !== "object") {
+      skipped += 1;
+      continue;
+    }
+    const source = rawDraft as Partial<RequestDraft>;
+    const method = typeof source.method === "string" && (methods as readonly string[]).includes(source.method)
+      ? source.method as HttpMethod
+      : null;
+    if (!method || typeof source.url !== "string" || !source.url.trim()) {
+      skipped += 1;
+      continue;
+    }
+    const base = newDraft();
+    const merged: RequestDraft = {
+      ...base,
+      method,
+      url: source.url,
+      name,
+      params: importedFields(source.params),
+      headers: importedFields(source.headers),
+      bodyType: importedBodyTypes.includes(source.bodyType as (typeof importedBodyTypes)[number])
+        ? source.bodyType as RequestDraft["bodyType"]
+        : "none",
+      body: typeof source.body === "string" ? source.body : "",
+      bodyFields: importedFields(source.bodyFields),
+      bodyFile: undefined,
+      authType: "none",
+      token: "",
+      username: "",
+      password: "",
+      timeoutSeconds: typeof source.timeoutSeconds === "number" && Number.isFinite(source.timeoutSeconds)
+        ? Math.min(120, Math.max(1, source.timeoutSeconds))
+        : 30,
+      allowPrivate: source.allowPrivate === true,
+    };
+    let draft: RequestDraft;
+    try {
+      draft = snapshotCaseDraft(merged, {});
+    } catch {
+      skipped += 1;
+      continue;
+    }
+    const rawAssertions = Array.isArray(item.assertions) ? item.assertions : [];
+    const parsedAssertions = rawAssertions
+      .map(normalizeImportedAssertion)
+      .filter((value): value is Assertion => value !== null);
+    const assertions = parsedAssertions.length && validateAssertions(parsedAssertions) === undefined
+      ? parsedAssertions
+      : legacyAssertions(
+          typeof item.expectedStatus === "number" && Number.isInteger(item.expectedStatus) ? item.expectedStatus : 200,
+          typeof item.expectedText === "string" ? item.expectedText : "",
+          typeof item.expectedDurationMs === "number" && item.expectedDurationMs > 0 ? item.expectedDurationMs : undefined,
+        );
+    const statusAssertion = assertions.find((assertion) => assertion.type === "status");
+    const textAssertion = assertions.find((assertion) => assertion.type === "text");
+    const durationAssertion = assertions.find((assertion) => assertion.type === "duration");
+    cases.push({
+      id: crypto.randomUUID(),
+      name,
+      group: caseGroups.find(({ id }) => id === item.group)?.id ?? "other",
+      draft,
+      assertions,
+      expectedStatus: statusAssertion?.type === "status" && Number.isInteger(Number(statusAssertion.min)) ? Number(statusAssertion.min) : 200,
+      expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
+      expectedDurationMs: durationAssertion?.type === "duration" && Number.isFinite(Number(durationAssertion.maxMs))
+        ? Math.round(Number(durationAssertion.maxMs))
+        : undefined,
+    });
+  }
+  if (!cases.length) throw new Error("用例文件中没有可导入的有效用例。");
+  return { cases, skipped };
+}
+
+function escapeHtml(value: string): string {
+  const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
+  return value.replace(/[&<>"']/g, (character) => entities[character]);
+}
+
+export function reportHtml(report: CaseReport): string {
+  const passed = report.results.filter((entry) => entry.state === "passed").length;
+  const failed = report.results.filter((entry) => entry.state === "failed").length;
+  const incomplete = report.results.filter((entry) => entry.state === "incomplete").length;
+  const stateLabels = { passed: "通过", failed: "失败", incomplete: "内容截断" } as const;
+  const rows = report.results.map((result) => {
+    const details = (result.assertions ?? []).map((item) => {
+      const label = item.partial ? "截断" : item.passed ? "通过" : "失败";
+      return `<li>[${label}] ${escapeHtml(item.description)}${item.actual ? ` · 实际：${escapeHtml(item.actual)}` : ""}</li>`;
+    }).join("");
+    const message = result.message ? `<p>${escapeHtml(result.message)}</p>` : "";
+    return `<tr>
+<td>${escapeHtml(result.name)}</td>
+<td>${escapeHtml(caseGroups.find(({ id }) => id === result.group)?.label ?? "其他")}</td>
+<td>${stateLabels[result.state]}</td>
+<td>${result.status ?? "—"}</td>
+<td>${result.duration != null ? `${result.duration} ms` : "—"}</td>
+<td>${result.attempts ?? 1} 次</td>
+<td>${message}${details ? `<ul>${details}</ul>` : ""}</td>
+</tr>`;
+  }).join("\n");
+  const options = report.options
+    ? `重试 ${report.options.retries} 次 · ${report.options.stopOnFailure ? "失败后停止" : "失败后继续"}`
+    : "";
+  const meta = [
+    `时间：${new Date(report.date).toLocaleString("zh-CN", { hour12: false })}`,
+    `完成 ${report.results.length}/${report.total}`,
+    `通过 ${passed}`,
+    `失败 ${failed}`,
+    `内容截断 ${incomplete}`,
+    options,
+  ].filter(Boolean).map(escapeHtml).join(" · ");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>YBox 测试报告</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:24px;color:#111827;font-size:13px}h1{font-size:18px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d1d5db;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6}ul{margin:4px 0 0;padding-left:16px}p{margin:0 0 4px}.meta{color:#4b5563;margin:8px 0 16px}</style>
+</head>
+<body>
+<h1>YBox 测试报告</h1>
+<p class="meta">${meta}</p>
+<table>
+<thead><tr><th>用例</th><th>分组</th><th>结果</th><th>状态码</th><th>耗时</th><th>尝试</th><th>断言与信息</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</body>
+</html>`;
 }

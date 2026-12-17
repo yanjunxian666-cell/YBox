@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 1_048_576;
 const MAX_HTTP_REQUEST_BYTES: usize = 1_048_576;
-const MAX_HTTP_URL_BYTES: usize = 8_192;
+pub(crate) const MAX_HTTP_URL_BYTES: usize = 8_192;
 const MAX_HTTP_HEADERS: usize = 64;
 const MAX_HTTP_HEADER_BYTES: usize = 16_384;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct HttpHeader {
-    name: String,
-    value: String,
+    pub(crate) name: String,
+    pub(crate) value: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,7 +110,7 @@ fn request_error(error: reqwest::Error) -> String {
     format!("HTTP 请求失败：{}", error.without_url())
 }
 
-fn request_headers(headers: Vec<HttpHeader>) -> Result<HeaderMap, String> {
+pub(crate) fn request_headers(headers: Vec<HttpHeader>) -> Result<HeaderMap, String> {
     if headers.len() > MAX_HTTP_HEADERS {
         return Err("最多支持 64 个请求头".to_owned());
     }
@@ -146,7 +146,10 @@ fn request_headers(headers: Vec<HttpHeader>) -> Result<HeaderMap, String> {
     Ok(result)
 }
 
-fn request_body(text: Option<String>, encoded: Option<String>) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn request_body(
+    text: Option<String>,
+    encoded: Option<String>,
+) -> Result<Option<Vec<u8>>, String> {
     let bytes = match (text, encoded) {
         (Some(_), Some(_)) => return Err("请求只能包含一个请求体".to_owned()),
         (Some(text), None) => text.into_bytes(),

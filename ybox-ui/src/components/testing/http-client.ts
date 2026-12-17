@@ -396,3 +396,119 @@ export function importCurl(command: string): RequestDraft {
   }
   return draft;
 }
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function curlFromRequest(request: HttpRequest): string {
+  const lines = [`curl -X ${request.method} ${shellQuote(request.url)}`];
+  for (const header of request.headers) {
+    lines.push(`  -H ${shellQuote(`${header.name}: ${header.value}`)}`);
+  }
+  if (request.body !== undefined) {
+    lines.push(`  --data-raw ${shellQuote(request.body)}`);
+  }
+  return lines.join(" \\\n");
+}
+
+export function exportCurl(draft: RequestDraft): string {
+  const request = buildRequest(draft);
+  if (request.body_base64 === undefined) return curlFromRequest(request);
+  const lines = [`curl -X ${request.method} ${shellQuote(request.url)}`];
+  for (const header of request.headers) {
+    lines.push(`  -H ${shellQuote(`${header.name}: ${header.value}`)}`);
+  }
+  lines.push(`  --data-binary ${shellQuote(`@${draft.bodyFile?.name ?? "file"}`)}`);
+  return lines.join(" \\\n");
+}
+
+export type CodeLanguage = "curl" | "fetch" | "python";
+
+export function generateCode(draft: RequestDraft, language: CodeLanguage): string {
+  if (language === "curl") return exportCurl(draft);
+  const request = buildRequest(draft);
+  const hasBody = request.body !== undefined;
+  if (language === "fetch") {
+    const headers = request.headers.map(({ name, value }) => `    ${JSON.stringify(name)}: ${JSON.stringify(value)},`).join("\n");
+    const body = hasBody ? `\n  body: ${JSON.stringify(request.body)},` : "";
+    const fileNote = request.body_base64 !== undefined ? "\n// 文件请求请在 YBox 桌面应用中使用" : "";
+    return `const response = await fetch(${JSON.stringify(request.url)}, {\n  method: ${JSON.stringify(request.method)},\n  headers: {\n${headers}\n  },${body}\n});\nconst text = await response.text();\nconsole.log(response.status, text);${fileNote}`;
+  }
+  const headers = request.headers.map(({ name, value }) => `        ${JSON.stringify(name)}: ${JSON.stringify(value)},`).join("\n");
+  const data = hasBody ? `\n    data=${JSON.stringify(request.body)},` : "";
+  const fileNote = request.body_base64 !== undefined ? "\n# 文件请求请在 YBox 桌面应用中使用" : "";
+  return `import requests\n\nresponse = requests.request(\n    ${JSON.stringify(request.method)},\n    ${JSON.stringify(request.url)},\n    headers={\n${headers}\n    },${data}\n    timeout=${draft.timeoutSeconds},\n)\nprint(response.status_code)\nprint(response.text)${fileNote}`;
+}
+
+export function parseRawRequest(text: string): RequestDraft {
+  const input = text.replace(/\r\n?/g, "\n").trim();
+  if (!input) throw new Error("请粘贴 HTTP 请求报文。");
+  if (isCurl(input)) return importCurl(input);
+  const [head, ...rest] = input.split("\n\n");
+  const lines = head.split("\n");
+  const first = lines.shift()?.trim() ?? "";
+  const match = /^([A-Za-z]+)\s+(\S+)(?:\s+HTTP\/[\d.]+)?$/.exec(first);
+  if (!match) throw new Error("报文首行应为「METHOD URL HTTP/1.1」格式。");
+  const method = match[1].toUpperCase();
+  if (!(methods as readonly string[]).includes(method)) throw new Error(`不支持的请求方法：${match[1]}`);
+  const url = match[2];
+  if (!/^https?:\/\//i.test(url)) throw new Error("请求地址需以 http:// 或 https:// 开头。");
+  const headers = lines.filter((line) => line.trim()).map((line) => {
+    const index = line.indexOf(":");
+    if (index <= 0) throw new Error(`请求头格式无效：${line}`);
+    return { id: crypto.randomUUID(), enabled: true, name: line.slice(0, index).trim(), value: line.slice(index + 1).trim() };
+  });
+  const body = rest.join("\n\n");
+  const contentType = headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
+  let bodyType: BodyType = "none";
+  let bodyFields: Field[] = [];
+  let bodyText = body;
+  if (body) {
+    if (contentType.includes("application/json")) bodyType = "json";
+    else if (contentType.includes("xml")) bodyType = "xml";
+    else if (contentType.includes("x-www-form-urlencoded")) {
+      bodyType = "urlencoded";
+      bodyFields = [...new URLSearchParams(body).entries()].map(([name, value]) => ({ id: crypto.randomUUID(), enabled: true, name, value }));
+      bodyText = "";
+    } else if (contentType.startsWith("text/")) bodyType = "text";
+    else bodyType = "raw";
+  }
+  const draft = newDraft();
+  return { ...draft, method: method as HttpMethod, url, headers, bodyType, body: bodyText, bodyFields };
+}
+
+export interface SavedRequest {
+  id: string;
+  name: string;
+  at: string;
+  draft: RequestDraft;
+}
+
+export interface RequestHistoryEntry {
+  id: string;
+  at: string;
+  name: string;
+  method: HttpMethod;
+  url: string;
+}
+
+export const savedRequestsStorageKey = "ybox.testing.saved-requests.v1";
+export const requestHistoryStorageKey = "ybox.testing.request-history.v1";
+
+function readStorageArray<T>(key: string): T[] {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(data) ? data as T[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function readSavedRequests(): SavedRequest[] {
+  return readStorageArray<SavedRequest>(savedRequestsStorageKey).filter((entry) => entry && typeof entry.id === "string" && entry.draft);
+}
+
+export function readRequestHistory(): RequestHistoryEntry[] {
+  return readStorageArray<RequestHistoryEntry>(requestHistoryStorageKey).filter((entry) => entry && typeof entry.id === "string" && typeof entry.url === "string");
+}
