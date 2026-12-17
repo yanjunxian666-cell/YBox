@@ -24,9 +24,13 @@ const modules = [
 
 const serverDefaults = { id: "", name: "", host: "", port: 22, username: "" };
 
-export function OperationsPage({ initialTab = "servers", visible = true }: {
-  initialTab?: (typeof modules)[number]["id"];
+export type OperationsTab = (typeof modules)[number]["id"];
+
+export function OperationsPage({ initialTab = "servers", visible = true, tab, onTabChange }: {
+  initialTab?: OperationsTab;
   visible?: boolean;
+  tab?: OperationsTab;
+  onTabChange?: (tab: OperationsTab) => void;
 } = {}) {
   const [servers, setServers] = useState(() => readSavedList<SshEndpoint>("ybox.ops.servers"));
   const [selectedId, setSelectedId] = useState("");
@@ -53,7 +57,13 @@ export function OperationsPage({ initialTab = "servers", visible = true }: {
   };
 
   return (
-    <Tabs.Root defaultValue={initialTab} className="flex h-full min-h-0 flex-col bg-panel" aria-label="运维">
+    <Tabs.Root
+      {...(tab
+        ? { value: tab, onValueChange: (value) => onTabChange?.(value as OperationsTab) }
+        : { defaultValue: initialTab })}
+      className="flex h-full min-h-0 flex-col bg-panel"
+      aria-label="运维"
+    >
       <Tabs.List className="flex min-h-11 shrink-0 items-stretch gap-6 overflow-x-auto border-b border-border px-5" aria-label="运维功能">
         {modules.map(({ id, label }) => (
           <Tabs.Trigger

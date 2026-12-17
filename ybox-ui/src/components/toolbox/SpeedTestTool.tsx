@@ -91,7 +91,13 @@ function MetricCard({
   );
 }
 
-export function SpeedTestTool() {
+export interface SpeedTestCommand {
+  id: number;
+  action: "start" | "cancel" | "select";
+  node?: SpeedTestNode;
+}
+
+export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) {
   const native = isTauri();
   const [node, setNode] = useState<SpeedTestNode>("domestic");
   const [stage, setStage] = useState<SpeedTestStage | null>(null);
@@ -120,6 +126,20 @@ export function SpeedTestTool() {
     cancelRun();
     ipRequestId.current += 1;
   }, []);
+
+  useEffect(() => {
+    if (!command) return;
+    if (command.action === "cancel") {
+      stop();
+      return;
+    }
+    if (command.action === "select") {
+      if (command.node) selectNode(command.node);
+      return;
+    }
+    void start(command.node);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [command?.id]);
 
   async function loadIpInfo() {
     if (!native) return;
@@ -187,9 +207,18 @@ export function SpeedTestTool() {
     setResult((current) => current ? { ...current, notes: [...current.notes, "已停止测速"] } : null);
   }
 
-  async function start() {
+  async function start(override?: SpeedTestNode) {
     if (running || activeRun.current || !native) return;
-    const selected = node;
+    const selected = override ?? node;
+    if (override && override !== node) {
+      setNode(override);
+      setLiveBytes(0);
+      setResult(null);
+      setError("");
+      setGaugeView("download");
+      setSamples({ download: [], upload: [] });
+      setLiveMbps(undefined);
+    }
     const currentRun = crypto.randomUUID();
     const active = () => currentRun === activeRun.current;
     function begin(next: SpeedTestStage) {

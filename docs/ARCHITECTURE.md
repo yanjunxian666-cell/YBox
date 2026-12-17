@@ -201,9 +201,11 @@ ER 模块位于 `components/er-diagram/`：
 AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_chat` 访问 OpenAI 兼容的 Chat Completions 接口：
 
 - `prepare_chat` 在后端注入系统提示并校验消息数量（32 条以内，含系统消息）、角色交替与 120 KB 体积上限；普通对话不带任何本地数据，Agent 模式使用独立的工具提示。
-- Agent 工具循环在 `agent.ts` 中执行：模型每轮返回一个 JSON 指令，支持 `tables`、`columns`、`sql`、`system`（Windows 固定只读诊断，由 `operations::agent_diagnostic` 执行）和 `finish`。最多 5 步，SQL 结果每次最多回传 20 行，空白等价重复 SQL 会被拦截；工具错误作为步骤结果回传模型修正，数据库会话断开或重连时直接终止。
+- `list_ai_models` 使用已保存密钥或输入的 API Key 请求 OpenAI 兼容的 `GET {base_url}/models`（兼容 Base URL 已带 `/v1` 或 `/chat/completions` 的情况），校验 HTTPS/本机 HTTP、响应大小（沿用 HTTP 响应上限）并过滤非法条目、去重排序后最多返回 500 个模型。AI 面板输入区支持搜索并选择获取到的模型、手动输入模型 ID，以及选择推理强度（Provider 默认 / low / medium / high）；选择结果通过 `save_ai_config` 保存到现有配置并保留已保存密钥。`reasoning_effort` 仅在非默认时随 Chat Completions 请求发送，切换模型不会清空当前对话。
+- Agent 工具循环在 `agent.ts` 中执行：模型每轮返回一个 JSON 指令，支持 `app`（应用操控）、`tables`、`columns`、`sql`、`redis`（只读命令）、`system`（Windows 固定只读诊断，由 `operations::agent_diagnostic` 执行）和 `finish`。解析支持 Markdown 代码块、前后说明文字和工具名大小写归一化。最多执行 12 步，每轮向模型提供 `context`（当前页面、子视图和活动目标摘要）与 `remaining_steps`；SQL 结果每次最多回传 20 行，空白等价重复 SQL 会被拦截，连续重复的只读应用操作和表/列查询也会被拦截；工具结果超过 3000 字符时以合法 JSON 包装截断（`truncated/total_chars/preview`），步骤累计超过 32 KB 时优先压缩较早结果，动作摘要和面板执行记录也分别限制为 300/600 字符，避免上下文和界面过长；非 SQL 工具执行通过 AbortSignal 竞速，点击停止可立即结束等待；工具错误作为步骤结果回传模型修正，数据库会话断开或重连、用户拒绝确认时直接终止。
+- `app` 工具由 `components/assistant/agent-control.ts` 实现，支持 `state`、`navigate`（切换主页面与运维/测试/工具箱/设置的子视图）、`connections.*`（列出/连接/断开/删除 SQL 与 Redis、切换数据库或 Redis DB、新建数据库）、`workspace.*`（列出/打开/激活/关闭标签、打开键详情、切换当前 Schema）、`settings.get/update`（仅允许外观、编辑器、格式化、分页/超时等 UI 偏好，禁止修改 AI SQL 确认开关、新连接默认只读与凭据）、`http.send`（后端 SSRF 校验、默认禁止内网）、`toolbox.qr` / `toolbox.speed`（受控二维码配置与测速启动/停止/节点选择）、`testing.cases.list/run`（读取并运行已保存用例）、`ops.*`（服务器列表、Docker 容器与日志、网页与证书检查、SSH 隧道列表/启动/停止、打开 SSH 终端或 SFTP 会话）、`services.inspect`、`ip.lookup` 和 `redis.command`（写命令需确认，只读连接仍由后端拒绝）。`getTarget` 在每步解析当前活动标签与缓存会话，连接或切换目标后 SQL/Redis 工具自动跟随；`getContext` 提供当前页面、子视图和目标摘要。连接、切换数据库、打开标签等动作会返回新的目标或标签信息，减少额外状态查询步骤；删除 SQL 连接时会关闭该连接遗留的标签页。
 - `runAgent` 调用 `execute_sql` 时携带 `agent_session`（连接时间），后端要求会话未变化、单条 SQL 且拒绝 Dangerous/Unknown；只读连接仍由后端拒绝写入。
-- Agent 执行 SQL 前通过 `AgentRun.confirmSql` 回调按「AI SQL 二次确认」偏好请求确认；面板弹出确认框，用户拒绝会以 `SqlRejected` 终止当前任务，结构变更始终确认。
+- Agent 执行 SQL 前通过 `AgentRun.confirmSql` 回调按「AI SQL 二次确认」偏好请求确认；面板弹出确认框，用户拒绝会以 `SqlRejected` 终止当前任务，结构变更始终确认。新建/删除连接、非安全 HTTP 方法与测试用例、Redis 写命令、打开 SSH 会话和启动 SSH 隧道通过 `AgentRun.confirmAction` 请求通用确认，拒绝会以 `ActionRejected` 终止任务。
 - `ChatRequests` 以请求 ID 保存 `CancellationToken`。前端每轮模型调用生成请求 ID，点击「停止后续操作」时调用 `cancel_ai_chat` 触发取消，`send_ai_chat` 通过 `tokio::select!` 中断在途请求；前端同时取消当前 SQL 查询。
 - 执行记录保存在消息对象的 `trace` 字段中，仅在本地内存中保留；消息发送给 AI 前会裁剪为 `{role, content}`，不包含执行记录。
 
@@ -227,7 +229,7 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - `http_tools.rs` 的 API 请求与运维的网页/证书检查会先解析并校验目标地址，默认禁止访问本机、内网和保留地址，并固定已验证地址、禁止重定向以防 DNS 重绑定；只有用户显式允许时才可访问内网。
 - `operations.rs` 的 SSH/SFTP/Docker/诊断命令只接受经过校验的参数和固定脚本，拒绝选项注入、控制字符和通配符。
 - 数据导出在 Rust 内累积结果，设有 100,000 行上限，不是面向超大数据集的流式架构。
-- AI 请求只在用户主动发送时发生，外发范围：普通对话为对话文本与节选的最近上下文；Agent 模式还包括表名、字段、SQL 语句、SQL 结果（每次最多 20 行）和本机只读诊断结果。执行记录不会发送给 AI 服务。
+- AI 请求只在用户主动发送时发生，外发范围：普通对话为对话文本与节选的最近上下文；Agent 模式还包括工具返回结果，例如当前页面/连接/标签/偏好摘要（不含密码与 API Key）、表名、字段、SQL 语句、SQL 结果（每次最多 20 行）、HTTP/运维/工具箱查询结果和本机只读诊断结果。执行记录不会发送给 AI 服务。
 - 当前没有遥测、自动更新或云同步代码。
 
 ## 6. 目录与扩展点
@@ -268,7 +270,7 @@ npm run build
 - `AnyPool` 屏蔽了连接差异，但各数据库的元数据、类型解码和 SQL 方言仍存在分支，不能假设完全同质。
 - 多语句执行缺少整体事务；取消和超时只停止客户端等待，不能保证服务器端语句已经停止或没有产生副作用。
 - 活动数据库是连接级状态。同一连接的多个数据库标签页共享连接池，未限定库名的 SQL 可能使用当前活动库而非标签页历史数据库。
-- 计划中的数据库类型、SSH 隧道和 SQL 工作区自然语言入口没有可用实现，不应仅凭界面入口判断能力已交付；自然语言数据库操作目前仅通过 AI 面板的 Agent 模式提供，且受单库、5 步、20 行回传和只读连接保护等边界约束。
+- 计划中的数据库类型、SSH 隧道和 SQL 工作区自然语言入口没有可用实现，不应仅凭界面入口判断能力已交付；自然语言操作目前仅通过 AI 面板的 Agent 模式提供，可操控页面、连接、工作区、偏好与部分运维/工具箱能力，但仍受 12 步、20 行回传、单次 SQL 单目标、只读连接保护与确认机制约束。
 - 大型表导出和 SQL 结果均在内存中处理，需通过上限和筛选控制规模。
 - SQLite 元数据不提供列注释，DDL 中的 SQL 注释可能显示在 DDL 文本中，但不会解析成列注释。
 - 浏览器预览无法访问 Tauri 命令，不能作为数据库功能测试环境。

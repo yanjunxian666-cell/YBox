@@ -14,7 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useWorkspace, type Accent } from "../stores/workspace";
 import { useRedisPermission, agentKey, permission } from "../components/redis/redis-api";
@@ -47,7 +47,7 @@ const categories = [
   { id: "about", label: "关于我们", icon: Info },
 ] as const;
 
-type SettingsCategory = (typeof categories)[number]["id"];
+export type SettingsCategory = (typeof categories)[number]["id"];
 type ThemeChoice = "light" | "dark" | "system";
 type NavigationLayout = "top" | "side";
 
@@ -329,7 +329,10 @@ function LayoutPicker({ value, onChange }: { value: NavigationLayout; onChange: 
   );
 }
 
-export function SettingsPage() {
+export function SettingsPage({ category: controlledCategory, onCategoryChange }: {
+  category?: SettingsCategory;
+  onCategoryChange?: (category: SettingsCategory) => void;
+} = {}) {
   const {
     theme, setTheme, accent, setAccent, navigationPosition, setNavigationPosition,
     pageSize, queryTimeout, defaultReadonly,
@@ -341,8 +344,16 @@ export function SettingsPage() {
   } = useWorkspace();
   const client = useQueryClient();
   const native = isTauri();
-  const [category, setCategory] = useState<SettingsCategory>("appearance");
+  const [localCategory, setLocalCategory] = useState<SettingsCategory>("appearance");
+  const category = controlledCategory ?? localCategory;
+  const setCategory = (next: SettingsCategory) => {
+    if (onCategoryChange) onCategoryChange(next);
+    else setLocalCategory(next);
+  };
   const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (controlledCategory) setQuery("");
+  }, [controlledCategory]);
   const desktop = useQuery({
     queryKey: desktopKey,
     queryFn: () => invoke<DesktopDetails>("get_desktop_preferences"),

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { Database } from "lucide-react";
@@ -19,7 +19,7 @@ import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
 import { Welcome } from "./Welcome";
 import { OverviewPage } from "../../pages/OverviewPage";
-import { SettingsPage } from "../../pages/SettingsPage";
+import { SettingsPage, type SettingsCategory } from "../../pages/SettingsPage";
 import { DataBrowserPage } from "../../pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
@@ -27,11 +27,15 @@ import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProf
 import { RedisDialog } from "../redis/RedisDialog";
 import { RedisPage } from "../../pages/RedisPage";
 import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
-import { OperationsPage } from "../../pages/OperationsPage";
-import { TestingPage } from "../../pages/TestingPage";
+import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
+import { TestingPage, type TestingView } from "../../pages/TestingPage";
 import { ServicesPage } from "../../pages/ServicesPage";
-import { ToolboxPage } from "../../pages/ToolboxPage";
+import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
 import { AssistantPanel } from "../assistant";
+import { createAgentControl } from "../assistant/agent-control";
+import type { QrConfig } from "../toolbox/QrCodeTool";
+import type { SpeedTestCommand } from "../toolbox/SpeedTestTool";
+import type { SpeedTestNode } from "../toolbox/speed-test-api";
 import { cn, quoteIdent } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -100,6 +104,17 @@ export function AppShell() {
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [section, setSection] = useState<WorkspaceSection>("home");
+  const [toolboxTool, setToolboxTool] = useState<ToolId>("qrcode");
+  const [qrConfig, setQrConfig] = useState<QrConfig>({ content: "", size: 400, level: "M", format: "png", border: 2 });
+  const [speedCommand, setSpeedCommand] = useState<SpeedTestCommand>();
+  const speedSequence = useRef(0);
+  const [testingView, setTestingView] = useState<TestingView>("request");
+  const [operationsTab, setOperationsTab] = useState<OperationsTab>("servers");
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const viewsRef = useRef({ toolbox: toolboxTool, testing: testingView, operations: operationsTab, settings: settingsCategory });
+  viewsRef.current = { toolbox: toolboxTool, testing: testingView, operations: operationsTab, settings: settingsCategory };
   const [selectedConnection, setSelectedConnection] = useState<ConnectionSelection | null>(null);
   const [workbenchFocus, setWorkbenchFocus] = useState(false);
   const [connectingTarget, setConnectingTarget] = useState<string | null>(null);
@@ -112,7 +127,6 @@ export function AppShell() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
   const [frameWidth, setFrameWidth] = useState(1180);
-  const [dockerNavigation, setDockerNavigation] = useState(0);
   const [switchingScope, setSwitchingScope] = useState(false);
   const previousConnection = useRef<string | null>(null);
 
@@ -179,6 +193,25 @@ export function AppShell() {
     setSection(next);
     if (next === "database") setWorkbenchFocus(false);
   }, []);
+
+  const updateQrConfig = useCallback((patch: Partial<QrConfig>) => {
+    setQrConfig((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const commandSpeed = useCallback((action: "start" | "cancel" | "select", node?: SpeedTestNode) => {
+    speedSequence.current += 1;
+    setSpeedCommand({ id: speedSequence.current, action, node });
+  }, []);
+
+  const navigate = useCallback((next: string, view?: string) => {
+    const target = next as WorkspaceSection;
+    selectSection(target);
+    if (!view) return;
+    if (target === "toolbox") setToolboxTool(view as ToolId);
+    else if (target === "testing") setTestingView(view as TestingView);
+    else if (target === "operations") setOperationsTab(view as OperationsTab);
+    else if (target === "settings") setSettingsCategory(view as SettingsCategory);
+  }, [selectSection]);
 
   const openSqlWorkspace = useCallback(() => {
     selectSection("database");
@@ -311,10 +344,36 @@ export function AppShell() {
       }
     } catch (reason) {
       toast.error("连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      throw reason;
     }
   }, [openSql, queryClient, rememberSession, selectSection]);
 
+  const selectSqlDatabase = useCallback(async (connectionId: string, targetDatabase: string) => {
+    const session = await openDatabaseSession(connectionId, targetDatabase);
+    const selectedDatabase = getActiveDatabase(session);
+    const workspace = useWorkspace.getState();
+    workspace.setConnection(connectionId, selectedDatabase, "");
+    setSelectedConnection({ kind: "sql", id: connectionId });
+    setWorkbenchFocus(false);
+    selectSection("database");
+    const current = useWorkspace.getState();
+    const existing = current.tabs.find((tab) => tab.kind !== "redis" && tab.connectionId === connectionId && tab.database === selectedDatabase);
+    if (existing) current.setActiveTab(existing.id);
+    else openSql();
+  }, [openDatabaseSession, openSql, selectSection]);
+
+  const disconnectSqlConnection = useCallback(async (connectionId: string) => {
+    await api.disconnect(connectionId);
+    await queryClient.cancelQueries({ queryKey: ["sessions"], exact: true });
+    queryClient.setQueryData<SessionInfo[]>(["sessions"], (current = []) => current.filter((session) => session.connection_id !== connectionId));
+    const workspace = useWorkspace.getState();
+    if (workspace.activeConnectionId === connectionId) workspace.setConnection(null);
+    await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+  }, [queryClient]);
+
   const openRedisSession = useCallback(async (session: RedisSession) => {
+    const cached = queryClient.getQueryData<RedisStatus>(redisKey);
+    queryClient.setQueryData<RedisStatus>(redisKey, { profiles: cached?.profiles ?? [session.profile], session });
     await queryClient.invalidateQueries({ queryKey: redisKey });
     const workspace = useWorkspace.getState();
     const title = session.profile.name || "Redis";
@@ -346,6 +405,7 @@ export function AppShell() {
       if (session) await openRedisSession(session);
     } catch (reason) {
       toast.error("Redis 连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      throw reason;
     }
   }, [openRedisSession, queryClient]);
 
@@ -355,6 +415,7 @@ export function AppShell() {
       if (live && live.profile.id === profile.id) {
         await invoke("redis_disconnect", { token: live.token });
       }
+      queryClient.setQueryData<RedisStatus>(redisKey, (current) => current ? { ...current, session: null } : current);
       await queryClient.invalidateQueries({ queryKey: redisKey });
       useRedisUi.getState().setSelectedKey(null);
       const workspace = useWorkspace.getState();
@@ -616,6 +677,8 @@ export function AppShell() {
         const profile = redisProfiles.find((entry) => entry.id === target.id);
         if (profile) await connectRedis(profile);
       }
+    } catch {
+      // 连接函数已提示具体错误。
     } finally {
       setConnectingTarget(null);
     }
@@ -630,6 +693,26 @@ export function AppShell() {
       if (profile) setEditingRedis(profile);
     }
   }, [connections, editConnection, redisProfiles]);
+
+  const agentControl = useMemo(() => createAgentControl({
+    queryClient,
+    section: () => sectionRef.current,
+    views: () => viewsRef.current,
+    navigate,
+    openSqlConnection,
+    selectSqlDatabase,
+    disconnectSqlConnection,
+    connectRedisProfile: connectRedis,
+    disconnectRedisProfile: disconnectRedis,
+    openOverview,
+    openEr,
+    openSql,
+    openTable,
+    openData,
+    openRedisKey,
+    updateQrConfig,
+    commandSpeed,
+  }), [queryClient, navigate, openSqlConnection, selectSqlDatabase, disconnectSqlConnection, connectRedis, disconnectRedis, openOverview, openEr, openSql, openTable, openData, openRedisKey, updateQrConfig, commandSpeed]);
 
   const assistantTarget = activeTab?.kind === "redis"
     ? (redisSession && redisAllowed ? {
@@ -790,17 +873,29 @@ export function AppShell() {
               </SuitePane>
             )}
             {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
-              <OperationsPage key={dockerNavigation} initialTab={dockerNavigation ? "docker" : undefined} visible={section === "operations"} />
+              <OperationsPage tab={operationsTab} onTabChange={setOperationsTab} visible={section === "operations"} />
             </SuitePane>}
-            {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试"><TestingPage visible={section === "testing"} /></SuitePane>}
+            {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试">
+              <TestingPage visible={section === "testing"} view={testingView} onViewChange={setTestingView} />
+            </SuitePane>}
             {visited.has("services") && <SuitePane visible={section === "services"} framed={!frameVisible} label="软件服务">
               <ServicesPage onOpenDocker={() => {
-                setDockerNavigation((current) => current + 1);
+                setOperationsTab("docker");
                 selectSection("operations");
               }} />
             </SuitePane>}
-            {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱"><ToolboxPage /></SuitePane>}
-            {visited.has("settings") && <SuitePane visible={section === "settings"} framed={false} label="设置"><SettingsPage /></SuitePane>}
+            {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱">
+              <ToolboxPage
+                tool={toolboxTool}
+                onToolChange={setToolboxTool}
+                qrConfig={qrConfig}
+                onQrConfigChange={updateQrConfig}
+                speedCommand={speedCommand}
+              />
+            </SuitePane>}
+            {visited.has("settings") && <SuitePane visible={section === "settings"} framed={false} label="设置">
+              <SettingsPage category={settingsCategory} onCategoryChange={setSettingsCategory} />
+            </SuitePane>}
           </main>
           {renderResizeHandle("assistant")}
           <aside
@@ -812,6 +907,7 @@ export function AppShell() {
           >
             <AssistantPanel
               target={assistantTarget}
+              control={agentControl}
               onConfigure={() => selectSection("settings")}
               onClose={() => setAssistantOpen(false)}
             />

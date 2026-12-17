@@ -5,23 +5,41 @@ import { toast } from "sonner";
 import { Button } from "../ui/Button";
 import { Select, Textarea } from "../ui/Input";
 
-type ErrorLevel = "L" | "M" | "Q" | "H";
-type QrFormat = "png" | "svg";
+export type QrErrorLevel = "L" | "M" | "Q" | "H";
+export type QrFormat = "png" | "svg";
+export interface QrConfig {
+  content: string;
+  size: number;
+  level: QrErrorLevel;
+  format: QrFormat;
+  border: number;
+}
 
 const sizes = [200, 300, 400, 500];
-const levels: { value: ErrorLevel; label: string }[] = [
+const levels: { value: QrErrorLevel; label: string }[] = [
   { value: "L", label: "L (7%)" },
   { value: "M", label: "M (15%)" },
   { value: "Q", label: "Q (25%)" },
   { value: "H", label: "H (30%)" },
 ];
+const defaultConfig: QrConfig = { content: "", size: 400, level: "M", format: "png", border: 2 };
 
-export function QrCodeTool() {
-  const [content, setContent] = useState("");
-  const [size, setSize] = useState(400);
-  const [level, setLevel] = useState<ErrorLevel>("M");
-  const [format, setFormat] = useState<QrFormat>("png");
-  const [border, setBorder] = useState(2);
+export function QrCodeTool({ config, onConfigChange }: {
+  config?: QrConfig;
+  onConfigChange?: (patch: Partial<QrConfig>) => void;
+} = {}) {
+  const [local, setLocal] = useState<QrConfig>(defaultConfig);
+  const current = config ?? local;
+  const { content, size, level, format, border } = current;
+  const update = (patch: Partial<QrConfig>) => {
+    if (onConfigChange) onConfigChange(patch);
+    else setLocal((value) => ({ ...value, ...patch }));
+  };
+  const setContent = (value: string) => update({ content: value });
+  const setSize = (value: number) => update({ size: value });
+  const setLevel = (value: QrErrorLevel) => update({ level: value });
+  const setFormat = (value: QrFormat) => update({ format: value });
+  const setBorder = (value: number) => update({ border: value });
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -79,7 +97,7 @@ export function QrCodeTool() {
     toast.success("二维码已下载");
   }
 
-  const adjustBorder = (delta: number) => setBorder((current) => Math.max(0, Math.min(10, current + delta)));
+  const adjustBorder = (delta: number) => setBorder(Math.max(0, Math.min(10, border + delta)));
 
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
@@ -93,7 +111,7 @@ export function QrCodeTool() {
           </label>
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             纠错
-            <Select aria-label="纠错级别" value={level} onChange={(event) => setLevel(event.target.value as ErrorLevel)}>
+            <Select aria-label="纠错级别" value={level} onChange={(event) => setLevel(event.target.value as QrErrorLevel)}>
               {levels.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </Select>
           </label>

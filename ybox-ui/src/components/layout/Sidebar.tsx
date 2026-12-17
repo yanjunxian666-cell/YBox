@@ -178,6 +178,8 @@ export function Sidebar({
     try {
       await onOpenSqlConnection(connection);
       setRowExpanded(key, true);
+    } catch {
+      // 连接失败已在 AppShell 中提示。
     } finally {
       setConnecting(null);
     }
@@ -189,6 +191,8 @@ export function Sidebar({
     try {
       await onOpenRedisConnection(profile);
       setRowExpanded(key, true);
+    } catch {
+      // 连接失败已在 AppShell 中提示。
     } finally {
       setConnecting(null);
     }
@@ -316,7 +320,7 @@ export function Sidebar({
                     if (busy) return;
                     if (!connected) void connectSql(connection);
                     else {
-                      if (!rowExpanded && !active) void onOpenSqlConnection(connection);
+                      if (!rowExpanded && !active) void onOpenSqlConnection(connection).catch(() => undefined);
                       setRowExpanded(key, !rowExpanded);
                     }
                   }}
@@ -333,7 +337,7 @@ export function Sidebar({
                     onSelect({ kind: "sql", id: connection.id });
                     if (connected) {
                       setRowExpanded(key, true);
-                      void onOpenSqlConnection(connection);
+                      void onOpenSqlConnection(connection).catch(() => undefined);
                     }
                   }}
                   aria-current={rowSelected || undefined}
@@ -418,7 +422,7 @@ export function Sidebar({
                     onSelect({ kind: "redis", id: profile.id });
                     if (connected) {
                       setRowExpanded(key, true);
-                      void onOpenRedisConnection(profile);
+                      void onOpenRedisConnection(profile).catch(() => undefined);
                     }
                   }}
                   aria-current={rowSelected || undefined}

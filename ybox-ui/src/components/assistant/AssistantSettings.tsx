@@ -25,8 +25,8 @@ export function AssistantSettings() {
   const [showKey, setShowKey] = useState(false);
   const [pending, setPending] = useState<"save" | "test" | "clear">();
   const [notice, setNotice] = useState<{ text: string; success: boolean }>();
-  const { provider, baseUrl, model } = draft ?? saved.data ?? configFor("deepseek");
-  const config = { provider, baseUrl, model };
+  const { provider, baseUrl, model, reasoningEffort } = draft ?? saved.data ?? configFor("deepseek");
+  const config: AssistantConfig = { provider, baseUrl, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
   const hasSavedKey = Boolean(
     saved.data?.hasApiKey && saved.data.provider === provider
       && saved.data.baseUrl === baseUrl.trim().replace(/\/+$/, ""),

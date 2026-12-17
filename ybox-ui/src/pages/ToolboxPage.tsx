@@ -1,18 +1,29 @@
 import { useState } from "react";
 import { Gauge, QrCode, Wrench } from "lucide-react";
 import { cn } from "../lib/utils";
-import { QrCodeTool } from "../components/toolbox/QrCodeTool";
-import { SpeedTestTool } from "../components/toolbox/SpeedTestTool";
+import { QrCodeTool, type QrConfig } from "../components/toolbox/QrCodeTool";
+import { SpeedTestTool, type SpeedTestCommand } from "../components/toolbox/SpeedTestTool";
 
 const tools = [
   { id: "qrcode", label: "二维码", icon: QrCode },
   { id: "speed", label: "Wi-Fi 测速", icon: Gauge },
 ] as const;
 
-type ToolId = (typeof tools)[number]["id"];
+export type ToolId = (typeof tools)[number]["id"];
 
-export function ToolboxPage() {
-  const [active, setActive] = useState<ToolId>("qrcode");
+export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, speedCommand }: {
+  tool?: ToolId;
+  onToolChange?: (tool: ToolId) => void;
+  qrConfig?: QrConfig;
+  onQrConfigChange?: (patch: Partial<QrConfig>) => void;
+  speedCommand?: SpeedTestCommand;
+} = {}) {
+  const [local, setLocal] = useState<ToolId>("qrcode");
+  const active = tool ?? local;
+  const setActive = (next: ToolId) => {
+    if (onToolChange) onToolChange(next);
+    else setLocal(next);
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -37,7 +48,7 @@ export function ToolboxPage() {
           ))}
         </nav>
       </header>
-      {active === "qrcode" ? <QrCodeTool /> : <SpeedTestTool />}
+      {active === "qrcode" ? <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} /> : <SpeedTestTool command={speedCommand} />}
     </div>
   );
 }

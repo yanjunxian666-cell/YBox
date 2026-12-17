@@ -10,15 +10,44 @@ export const providers = {
 } as const;
 
 export type Provider = keyof typeof providers;
+export type ReasoningEffort = "low" | "medium" | "high";
 
 export interface AssistantConfig {
   provider: Provider;
   baseUrl: string;
   model: string;
+  reasoningEffort?: ReasoningEffort | null;
 }
 
 export interface SavedAssistantConfig extends AssistantConfig {
   hasApiKey: boolean;
+}
+
+export const reasoningEffortLabels: Record<ReasoningEffort | "default", string> = {
+  default: "Provider 默认",
+  low: "低",
+  medium: "中",
+  high: "高",
+};
+
+const modelNames: Record<string, string> = {
+  "deepseek-chat": "DeepSeek Chat",
+  "deepseek-reasoner": "DeepSeek Reasoner",
+  "deepseek-flash": "DeepSeek Flash",
+};
+
+export function modelLabel(id: string) {
+  return modelNames[id] ?? id.split(/[-_]/).filter(Boolean).map((part) =>
+    part.length <= 3 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1)).join(" ");
+}
+
+export function cleanAssistantConfig(config: AssistantConfig): AssistantConfig {
+  return {
+    provider: config.provider,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+  };
 }
 
 export interface ChatMessage {
@@ -48,6 +77,8 @@ export const assistantApi = {
     invoke<SavedAssistantConfig>("save_ai_config", { config, apiKey, clearKey }),
   testConnection: (config: AssistantConfig, apiKey?: string) =>
     invoke<void>("test_ai_connection", { config, apiKey }),
+  listModels: (config: AssistantConfig, apiKey?: string) =>
+    invoke<string[]>("list_ai_models", { config: cleanAssistantConfig(config), apiKey }),
   send: (config: AssistantConfig, messages: ChatMessage[], agent = false, requestId?: string) =>
     invoke<string>("send_ai_chat", {
       config,

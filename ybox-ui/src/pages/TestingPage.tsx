@@ -29,7 +29,8 @@ const views = [
   { id: "cases", label: "测试用例" },
 ] as const;
 
-type View = (typeof views)[number]["id"];
+export type TestingView = (typeof views)[number]["id"];
+type View = TestingView;
 
 interface TestRun {
   name: string;
@@ -46,8 +47,17 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function TestingPage({ visible = true }: { visible?: boolean }) {
-  const [view, setView] = useState<View>("request");
+export function TestingPage({ visible = true, view: controlledView, onViewChange }: {
+  visible?: boolean;
+  view?: TestingView;
+  onViewChange?: (view: TestingView) => void;
+}) {
+  const [localView, setLocalView] = useState<View>("request");
+  const view = controlledView ?? localView;
+  const setView = (next: View) => {
+    if (onViewChange) onViewChange(next);
+    else setLocalView(next);
+  };
   const [firstDraft] = useState(newDraft);
   const [drafts, setDrafts] = useState([firstDraft]);
   const [activeId, setActiveId] = useState(firstDraft.id);

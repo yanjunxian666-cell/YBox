@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../../services/tauri";
 import { assistantApi, configFor } from "./assistant-api";
-import { runAgent, type AgentRun } from "./agent";
+import { runAgent, type AgentControl, type AgentRun } from "./agent";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../services/tauri", () => ({
@@ -46,7 +46,7 @@ it("passes only the table names into the next step", async () => {
 it("runs a write once and reports the blocked repeat back to the model", async () => {
   send.mockResolvedValue(JSON.stringify({ tool: "sql", sql: "update items set n=1 where id=2" }));
   vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 1 });
-  await expect(runAgent(config, "更新", run)).rejects.toThrow("5 步");
+  await expect(runAgent(config, "更新", run)).rejects.toThrow("12 步");
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("execute_sql", expect.objectContaining({
     request: expect.objectContaining({ confirm_unsafe: true }),
@@ -152,8 +152,8 @@ it("cancels the in-flight model request when the task is aborted", async () => {
 it("bounds autonomous diagnostic loops", async () => {
   send.mockResolvedValue('{"tool":"system","command":"time"}');
   vi.mocked(invoke).mockResolvedValue("12:00");
-  await expect(runAgent(config, "时间", run)).rejects.toThrow("5 步");
-  expect(invoke).toHaveBeenCalledTimes(5);
+  await expect(runAgent(config, "时间", run)).rejects.toThrow("12 步");
+  expect(invoke).toHaveBeenCalledTimes(12);
 });
 
 it("asks for confirmation before running SQL when a confirmer is provided", async () => {
@@ -177,6 +177,105 @@ it("routes Redis tasks to the isolated read-only tool", async () => {
   send.mockResolvedValueOnce('{"tool":"redis","command":["TTL","item"]}').mockResolvedValueOnce(done);
   vi.mocked(invoke).mockResolvedValueOnce("42");
   await runAgent(config, "剩余时间", { ...run, target: { ...run.target!, dialect: "redis" } });
-  expect(invoke).toHaveBeenCalledWith("redis_agent_read", { token: "t", args: ["TTL", "item"] });
+  expect(invoke).toHaveBeenCalledWith("redis_agent_read", { token: "t", args: ["TTL","item"] });
   expect(api.listSessions).not.toHaveBeenCalled();
+});
+
+it("executes app actions and returns their result to the model", async () => {
+  const control: AgentControl = {
+    run: vi.fn(async () => ({ section: "toolbox", view: "speed" })),
+  };
+  send.mockResolvedValueOnce('{"tool":"app","action":"navigate","section":"toolbox","view":"speed"}').mockResolvedValueOnce(done);
+  expect(await runAgent(config, "打开测速", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledWith("navigate", expect.objectContaining({ section: "toolbox", view: "speed" }));
+  expect(control.run).toHaveBeenCalledWith("navigate", expect.not.objectContaining({ tool: "app" }));
+  const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
+  expect(step.action).toContain("toolbox");
+  expect(step.result).toContain("toolbox");
+});
+
+it("extracts JSON from prose or fences and normalizes tool names", async () => {
+  send.mockResolvedValueOnce("好的，我来查看：\n```json\n{\"tool\":\"APP\",\"action\":\"NAVIGATE\",\"section\":\"toolbox\"}\n```")
+    .mockResolvedValueOnce('{"tool":"FINISH","answer":"完成"}');
+  const control: AgentControl = { run: vi.fn(async () => ({ section: "toolbox" })) };
+  expect(await runAgent(config, "打开工具箱", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledWith("navigate", expect.objectContaining({ section: "toolbox" }));
+});
+
+it("includes compact app context and aborts pending app actions promptly", async () => {
+  const abort = new AbortController();
+  const control: AgentControl = {
+    run: vi.fn(() => {
+      abort.abort();
+      return new Promise(() => undefined);
+    }),
+    getContext: () => ({ section: "database", views: {}, target: { name: "local", database: "db", schema: "", dialect: "sqlite" } }),
+  };
+  send.mockResolvedValueOnce('{"tool":"app","action":"connections.list"}');
+  await expect(runAgent(config, "查看连接", { ...run, control, signal: abort.signal })).rejects.toThrow();
+  const payload = JSON.parse(send.mock.calls[0][1][0].content);
+  expect(payload.context).toMatchObject({ section: "database", target: { name: "local", dialect: "sqlite" } });
+});
+
+it("blocks repeated read-only app calls and keeps truncated previews as valid JSON", async () => {
+  const control: AgentControl = { run: vi.fn(async () => ({ ok: true })) };
+  send.mockResolvedValueOnce('{"tool":"app","action":"state"}').mockResolvedValueOnce('{"tool":"app","action":"state"}').mockResolvedValueOnce(done);
+  expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledTimes(1);
+  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(duplicate.result).toContain("相同操作");
+
+  vi.mocked(invoke).mockResolvedValueOnce("x".repeat(5000));
+  send.mockResolvedValueOnce('{"tool":"system","command":"disk"}').mockResolvedValueOnce(done);
+  await runAgent(config, "磁盘", run);
+  const payload = JSON.parse(send.mock.calls[4][1][0].content);
+  expect(payload.remaining_steps).toBe(11);
+  const truncated = JSON.parse(payload.steps[0].result);
+  expect(truncated).toMatchObject({ truncated: true, total_chars: 5002 });
+  expect(truncated.preview.length).toBeLessThan(3000);
+});
+
+it("asks for confirmation before a risky app action and stops when rejected", async () => {
+  const control: AgentControl = {
+    run: vi.fn(async () => ({ created: "shop" })),
+    confirmationFor: () => ({ title: "确认创建数据库", message: "确认？", detail: "CREATE DATABASE `shop`;" }),
+  };
+  const confirmAction = vi.fn().mockResolvedValue(false);
+  send.mockResolvedValueOnce('{"tool":"app","action":"connections.create_database","connection_id":"c","name":"shop"}');
+  await expect(runAgent(config, "建库", { ...run, control, confirmAction })).rejects.toThrow("取消");
+  expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "确认创建数据库" }));
+  expect(control.run).not.toHaveBeenCalled();
+});
+
+it("executes a risky app action after confirmation and returns errors to the model", async () => {
+  const control: AgentControl = {
+    run: vi.fn(async () => { throw new Error("数据库已存在"); }),
+    confirmationFor: () => ({ title: "确认创建数据库", message: "确认？", detail: "SQL" }),
+  };
+  const confirmAction = vi.fn().mockResolvedValue(true);
+  send.mockResolvedValueOnce('{"tool":"app","action":"connections.create_database","connection_id":"c","name":"shop"}').mockResolvedValueOnce(done);
+  expect(await runAgent(config, "建库", { ...run, control, confirmAction })).toBe("完成");
+  expect(confirmAction).toHaveBeenCalledOnce();
+  expect(control.run).toHaveBeenCalledOnce();
+  const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
+  expect(step.result).toContain("数据库已存在");
+});
+
+it("uses the dynamically resolved target after app actions", async () => {
+  const control: AgentControl = {
+    run: vi.fn(async () => ({ connected: "c2" })),
+    getTarget: () => ({ id: "c2", database: "db2", name: "second", schema: "", dialect: "sqlite", connectedAt: "t2" }),
+  };
+  vi.mocked(api.listSessions).mockResolvedValue([{
+    connection_id: "c2", database: "db2", connected_databases: ["db2"], database_type: "sqlite", connected_at: "t2",
+  }]);
+  send.mockResolvedValueOnce('{"tool":"app","action":"connections.connect","connection_id":"c2"}').mockResolvedValueOnce(sql).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "连接后查询", { ...run, control })).toBe("完成");
+  expect(invoke).toHaveBeenCalledWith("execute_sql", expect.objectContaining({
+    agentSession: "t2",
+    request: expect.objectContaining({ connection_id: "c2", database: "db2" }),
+  }));
+  const next = JSON.parse(send.mock.calls[1][1][0].content);
+  expect(next.dialect).toBe("sqlite");
 });

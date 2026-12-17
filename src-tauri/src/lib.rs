@@ -105,6 +105,7 @@ pub fn run() {
             ip_info::open_ip_map,
             local_benchmark::run_local_benchmark,
             assistant::get_ai_config,
+            assistant::list_ai_models,
             assistant::save_ai_config,
             assistant::test_ai_connection,
             assistant::send_ai_chat,
