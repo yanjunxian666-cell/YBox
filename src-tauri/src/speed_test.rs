@@ -231,8 +231,16 @@ async fn measure_download(
                 last_emit_bytes = bytes;
             }
             next = response.chunk() => {
-                let Some(chunk) = next.map_err(network_error)? else { break };
-                bytes += chunk.len().min(DOWNLOAD_LIMIT_BYTES - bytes);
+                match next {
+                    Ok(Some(chunk)) => bytes += chunk.len().min(DOWNLOAD_LIMIT_BYTES - bytes),
+                    Ok(None) => break,
+                    // A connection reset after enough data still yields a usable sample.
+                    Err(error) if bytes >= MIN_DOWNLOAD_BYTES => {
+                        let _ = error;
+                        break;
+                    }
+                    Err(error) => return Err(network_error(error)),
+                }
             }
         }
     }

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { LoaderCircle } from "lucide-react";
 import { niceSpeedScale } from "./SpeedGauge";
 
@@ -10,6 +11,7 @@ export function SpeedChart({
   placeholder: string;
   active?: boolean;
 }) {
+  const fillId = useId().replace(/:/g, "");
   const width = 440;
   const height = 140;
   const padX = 10;
@@ -38,7 +40,7 @@ export function SpeedChart({
         <>
           <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="h-full w-full" role="img" aria-label="实时速度曲线">
             <defs>
-              <linearGradient id="speed-chart-fill" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.28" />
                 <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
               </linearGradient>
@@ -59,7 +61,7 @@ export function SpeedChart({
                 />
               );
             })}
-            {areaPath && <path d={areaPath} fill="url(#speed-chart-fill)" />}
+            {areaPath && <path d={areaPath} fill={`url(#${fillId})`} />}
             {points.length > 1 && (
               <path
                 d={linePath}

@@ -4,6 +4,41 @@ fn args(input: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn profile_validation_trims_and_rejects_bad_input() {
+    let mut profile = Profile {
+        id: String::new(),
+        name: "  cache  ".into(),
+        host: " 127.0.0.1 ".into(),
+        port: 6379,
+        username: "  ".into(),
+        database: 0,
+        readonly: false,
+        tls: false,
+        has_password: false,
+    };
+    clean_profile(&mut profile).unwrap();
+    assert_eq!(profile.name, "cache");
+    assert_eq!(profile.host, "127.0.0.1");
+    assert!(profile.username.is_empty());
+
+    let mut blank = profile.clone();
+    blank.name = "   ".into();
+    assert!(clean_profile(&mut blank).is_err());
+
+    let mut control = profile.clone();
+    control.host = "bad\nhost".into();
+    assert!(clean_profile(&mut control).is_err());
+
+    let mut long = profile.clone();
+    long.name = "a".repeat(101);
+    assert!(clean_profile(&mut long).is_err());
+
+    let mut no_host = profile.clone();
+    no_host.host = " ".into();
+    assert!(clean_profile(&mut no_host).is_err());
+}
+
+#[test]
 fn policy_separates_agent_readonly_and_console() {
     for cmd in [
         "FLUSHALL", "EVAL", "CONFIG", "SELECT", "KEYS", "AUTH", "MULTI",

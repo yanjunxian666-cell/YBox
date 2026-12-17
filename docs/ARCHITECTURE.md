@@ -208,7 +208,7 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - **二维码**（`QrCodeTool.tsx`）：使用本地 npm 包 `qrcode` 在 WebView 内生成 PNG/SVG，不发起网络请求、不上传内容；支持尺寸、纠错级别、格式与边框调整，并对超长内容给出本地化错误提示。
 - **Wi-Fi 测速**（`SpeedTestTool.tsx` + Rust `speed_test.rs`）：提供国内节点（腾讯云开源镜像：延迟、下载）与国外节点（jsDelivr：延迟、下载；Cloudflare：上传，httpbun：小包备用）预设。前端按延迟 → 下载 → 上传分阶段调用 `wifi_speed_latency`、`wifi_speed_download`、`wifi_speed_upload`，阶段结果即时显示，各阶段共享 runId，停止或卸载时调用 wifi_speed_cancel 取消请求。预热后收集 3 至 5 个延迟样本。仅在主上传节点未发送数据时改用 httpbun 校验小包，结果标为 smallSample，国内节点不上传。
 - 可视化部分由 `SpeedGauge.tsx`（渐变弧形仪表盘与动态指针）和 `SpeedChart.tsx`（SVG 实时速度曲线）组成：后端在下载分块读取和流式上传过程中通过 `speed-test-progress` 事件按约 120 ms 间隔上报下载区间速度或上传累计估算速度，前端监听后驱动仪表盘与曲线；测速结束后可在下载 / 上传仪表间切换（国内节点无上传数据时禁用）。上传请求显式携带 `Content-Length` 以兼容公共测试节点。测速结果只保存在组件内存中，不写入本地存储。
-- **IP 信息**（`ip_info.rs` + 测速页顶部卡片）：进入 Wi-Fi 测速页自动调用 `lookup_ip_info`，依次尝试 `myip.ipip.net`（中文文本解析）与 `ipinfo.io/json`（JSON 解析），返回公网 IP、IPv4/IPv6、国家/地区、运营商、时区与数据来源，支持重新识别与复制 IP。查询地址固定为 HTTPS，沿用地址解析校验与地址固定、禁止重定向，响应体限制 64 KB。归属地卡片可点击触发 `open_ip_map`：后端校验并构造高德地图 URI 搜索链接（`uri.amap.com/search`），通过系统默认浏览器打开（Windows 使用 `rundll32 url.dll,FileProtocolHandler`，macOS `open`，Linux `xdg-open`）。
+- **IP 信息**（`ip_info.rs` + 测速页顶部卡片）：进入 Wi-Fi 测速页自动调用 `lookup_ip_info`，优先解析 `myip.ipip.net`（中文文本），同时并行发起 `ipinfo.io/json`（JSON）作为回退，避免主节点超时导致等待翻倍；返回公网 IP、IPv4/IPv6、国家/地区、运营商、时区与数据来源，支持重新识别与复制 IP。查询地址固定为 HTTPS，沿用地址解析校验与地址固定、禁止重定向，响应体按分块读取并限制 64 KB。归属地卡片可点击触发 `open_ip_map`：后端校验并构造高德地图 URI 搜索链接（`uri.amap.com/search`），通过系统默认浏览器打开（Windows 使用 `rundll32 url.dll,FileProtocolHandler`，macOS `open`，Linux `xdg-open`）。
 - 测速地址固定为 HTTPS 公共节点，后端沿用 `checked_destination` 校验并固定解析地址、禁止重定向，避免访问内网或保留地址；单个指标失败不会丢弃其他已取得的结果。
 
 ## 5. 数据与安全边界

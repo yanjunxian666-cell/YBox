@@ -117,7 +117,7 @@ async fn fetch_text(raw: &str) -> Result<String, String> {
         .resolve(host, destination)
         .build()
         .map_err(|error| format!("无法初始化查询请求：{error}"))?;
-    let response = client
+    let mut response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "YBox/0.1")
         .send()
@@ -132,34 +132,49 @@ async fn fetch_text(raw: &str) -> Result<String, String> {
     if !response.status().is_success() {
         return Err(format!("节点返回 HTTP {}", response.status().as_u16()));
     }
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|error| format!("读取结果失败：{}", error.without_url()))?;
-    if bytes.len() > MAX_BODY_BYTES {
-        return Err("返回内容超过大小限制".into());
+        .map_err(|error| format!("读取结果失败：{}", error.without_url()))?
+    {
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err("返回内容超过大小限制".into());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+async fn lookup_ipip() -> Result<IpInfo, String> {
+    let text = fetch_text(IPIP_URL).await?;
+    parse_ipip(&text)
+}
+
+async fn lookup_ipinfo() -> Result<IpInfo, String> {
+    let text = fetch_text(IPINFO_URL).await?;
+    parse_ipinfo(&text)
+}
+
 #[tauri::command]
 pub async fn lookup_ip_info() -> Result<IpInfo, String> {
-    let mut errors = Vec::new();
-    match fetch_text(IPIP_URL)
-        .await
-        .and_then(|text| parse_ipip(&text))
-    {
-        Ok(info) => return Ok(info),
-        Err(error) => errors.push(format!("ipip.net：{error}")),
+    // Start the fallback immediately so a slow or blocked ipip.net does not double the wait.
+    let fallback = tokio::spawn(lookup_ipinfo());
+    match lookup_ipip().await {
+        Ok(info) => {
+            fallback.abort();
+            Ok(info)
+        }
+        Err(first) => match fallback.await {
+            Ok(Ok(info)) => Ok(info),
+            Ok(Err(second)) => Err(format!(
+                "无法获取公网 IP 信息：ipip.net：{first}；ipinfo.io：{second}"
+            )),
+            Err(error) => Err(format!(
+                "无法获取公网 IP 信息：ipip.net：{first}；ipinfo.io：{error}"
+            )),
+        },
     }
-    match fetch_text(IPINFO_URL)
-        .await
-        .and_then(|text| parse_ipinfo(&text))
-    {
-        Ok(info) => return Ok(info),
-        Err(error) => errors.push(format!("ipinfo.io：{error}")),
-    }
-    Err(format!("无法获取公网 IP 信息：{}", errors.join("；")))
 }
 
 fn map_url(query: &str) -> Result<Url, String> {

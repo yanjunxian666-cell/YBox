@@ -227,7 +227,7 @@ function CreateKey({ token, close, execute, created, disabled }: { token: string
   const [value, setValue] = useState("");
   return <Modal open onOpenChange={() => { if (!disabled) close(); }} title="新建 Redis 键" className="max-w-md" description="设置键名、数据类型与初始值。"
     footer={<><Button disabled={disabled} onClick={close}>取消</Button>
-      <Button variant="default" disabled={disabled || !name || (["hash", "zset", "stream"].includes(type) && !field)} onClick={() => void execute(
+      <Button variant="default" disabled={disabled || !name.trim() || (["hash", "zset", "stream"].includes(type) && !field.trim())} onClick={() => void execute(
         () => invoke("redis_create", { token, name, kind: type, field, value }), () => created(name))}>创建</Button></>}>
     <div className="space-y-3 text-xs">
       <label className="block space-y-1.5">键名<Input value={name} placeholder="例如 user:1" className="font-mono" onChange={e => setName(e.target.value)} /></label>
@@ -332,6 +332,7 @@ function Collection({ kind, name, entries, offset, readonly, disabled, run }: {
   const [draft, setDraft] = useState<Draft>();
   const remove = draft?.action === "remove";
   const fieldLabel = ({ hash: "字段", zset: "成员", stream: remove ? "消息 ID" : "字段", list: "下标" } as Record<string, string>)[kind];
+  const fieldRequired = Boolean(fieldLabel) && !(kind === "list" && draft?.action === "add");
   return <>
     {!readonly && <Button size="sm" disabled={disabled} onClick={() => setDraft({ action: "add", field: "", value: "", previous: "" })}>
       <Plus size={13} />{kind === "list" || kind === "stream" ? "追加记录" : "添加成员"}
@@ -358,7 +359,8 @@ function Collection({ kind, name, entries, offset, readonly, disabled, run }: {
     {draft && <Modal open title={remove ? "删除成员" : draft.action === "add" ? "添加记录" : "编辑成员"}
       onOpenChange={() => { if (!disabled) setDraft(undefined); }} className="max-w-md"
       footer={<><Button disabled={disabled} onClick={() => setDraft(undefined)}>取消</Button>
-        <Button variant={remove ? "danger" : "default"} disabled={disabled || (!remove && kind === "zset" && !draft.value.trim())}
+        <Button variant={remove ? "danger" : "default"}
+          disabled={disabled || (!remove && ((fieldRequired && !draft.field.trim()) || (kind === "zset" && !draft.value.trim())))}
           onClick={() => void run(draft, () => setDraft(undefined))}>{remove ? "确认删除" : "保存成员"}</Button></>}>
       <div className="space-y-3 break-all text-xs">
         <strong>{name}</strong>

@@ -51,6 +51,7 @@ type KeyPage = [string, string[], string?];
 
 export async function findKeys(token: string, pattern: string, cursor: string, signal: AbortSignal): Promise<KeyPage> {
   if (!/[*?\[]/.test(pattern)) {
+    signal.throwIfAborted();
     const exists = await command(token, "EXISTS", pattern);
     return ["0", exists === "1" ? [pattern] : []];
   }

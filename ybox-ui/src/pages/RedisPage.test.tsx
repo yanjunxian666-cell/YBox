@@ -101,6 +101,30 @@ it("looks up exact keys directly and skips empty SCAN batches", async () => {
   mock.mockResolvedValueOnce(["7", [], "2"]).mockResolvedValueOnce(["0", ["a b"]]);
   expect(await findKeys("t", "a*", "0", signal)).toEqual(["0", ["a b"], "2"]);
   expect(invoke).toHaveBeenLastCalledWith("redis_command", { token: "t", args: ["SCAN", "7", "MATCH", "a*", "COUNT", "100"] });
+  const aborted = new AbortController();
+  aborted.abort();
+  const calls = mock.mock.calls.length;
+  await expect(findKeys("t", "exact", "0", aborted.signal)).rejects.toThrow();
+  expect(mock.mock.calls.length).toBe(calls);
+});
+
+it("requires a field before saving a new hash member", async () => {
+  const user = userEvent.setup();
+  const profile = { id: "1", name: "cache", database: 0, host: "localhost", port: 6379, readonly: false };
+  vi.mocked(invoke).mockImplementation(async (cmd, payload) => {
+    if (cmd === "redis_status") return { profiles: [profile], session: { token: "current", profile } };
+    const name = (payload as { args?: string[] }).args?.[0];
+    return ({ SCAN: ["0", ["item"]], DBSIZE: "1", TYPE: "hash", HSCAN: ["0", ["a", "old"]], TTL: "-1" } as Record<string, unknown>)[name ?? ""];
+  });
+  render(<QueryClientProvider client={new QueryClient()}><RedisPage /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "item" }));
+  await screen.findByText("a");
+  await user.click(screen.getByRole("button", { name: /添加成员/ }));
+  const save = await screen.findByRole("button", { name: "保存成员" });
+  expect(save).toBeDisabled();
+  await user.type(screen.getByLabelText("字段"), "b");
+  await user.type(screen.getByLabelText("成员值"), "value");
+  expect(save).toBeEnabled();
 });
 
 it("bounds sparse searches and stops scanning if the query is cancelled", async () => {

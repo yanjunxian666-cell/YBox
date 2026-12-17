@@ -57,8 +57,9 @@ pub async fn redis_status(
     storage: State<'_, Storage>,
     state: State<'_, RedisState>,
 ) -> Result<Json> {
+    let list = profiles(&storage)?;
     let lock = state.0.lock().await;
-    Ok(json!({"profiles":profiles(&storage)?, "session":lock.as_ref().map(|l| &l.session)}))
+    Ok(json!({"profiles": list, "session": lock.as_ref().map(|l| &l.session)}))
 }
 
 fn entry(id: &str) -> Result<keyring::Entry> {
@@ -151,6 +152,31 @@ async fn connect(p: &Profile, password: Option<String>) -> Result<MultiplexedCon
     .map_err(|_| "Redis 连接超时")?
 }
 
+fn clean_profile(profile: &mut Profile) -> Result<()> {
+    profile.host = profile.host.trim().to_string();
+    profile.name = profile.name.trim().to_string();
+    profile.username = profile.username.trim().to_string();
+    if profile.name.is_empty() {
+        return Err("请输入连接名称".into());
+    }
+    if profile.name.chars().count() > 100 {
+        return Err("连接名称不能超过 100 个字符".into());
+    }
+    if profile.host.is_empty() || profile.host.len() > 255 {
+        return Err("请输入有效的主机".into());
+    }
+    if profile.username.len() > 255 {
+        return Err("用户名不能超过 255 个字符".into());
+    }
+    if [&profile.name, &profile.host, &profile.username]
+        .iter()
+        .any(|value| value.chars().any(char::is_control))
+    {
+        return Err("连接名称、主机或用户名包含控制字符".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn redis_open(
     storage: State<'_, Storage>,
@@ -160,45 +186,56 @@ pub async fn redis_open(
     clear: bool,
     test: bool,
 ) -> Result<Option<Session>> {
-    let mut lock = state.0.lock().await;
-    let mut list = profiles(&storage)?;
-    profile.host = profile.host.trim().to_string();
-    profile.name = profile.name.trim().to_string();
-    profile.username = profile.username.trim().to_string();
-    if profile.name.is_empty() {
-        return Err("请输入连接名称".into());
-    }
-    if profile.id.is_empty() {
+    clean_profile(&mut profile)?;
+    let is_new = profile.id.is_empty();
+    if is_new {
         profile.id = Uuid::new_v4().to_string();
-    } else if !list.iter().any(|p| p.id == profile.id) {
-        return Err("Redis 连接已删除".into());
     }
-    let old = list.iter().find(|p| p.id == profile.id);
-    let previous = secret(old)?;
-    let password = if clear {
-        None
-    } else if let Some(s) = password.filter(|s| !s.is_empty()) {
-        Some(s)
-    } else {
-        if old.is_some_and(|p| {
-            p.has_password
-                && (previous.is_none()
-                    || p.host != profile.host
-                    || p.port != profile.port
-                    || p.tls != profile.tls
-                    || p.username != profile.username)
-        }) {
-            return Err("连接地址、认证信息已变更或原密码不可用，请重新输入密码或清除密码".into());
+    // Resolve the stored password before connecting so the slow network step
+    // does not keep the session lock (and other Redis commands) blocked.
+    let (previous, password) = {
+        let list = profiles(&storage)?;
+        if !is_new && !list.iter().any(|p| p.id == profile.id) {
+            return Err("Redis 连接已删除".into());
         }
-        previous.clone()
+        let old = list.iter().find(|p| p.id == profile.id);
+        let previous = secret(old)?;
+        let password = if clear {
+            None
+        } else if let Some(s) = password.filter(|s| !s.is_empty()) {
+            Some(s)
+        } else {
+            if old.is_some_and(|p| {
+                p.has_password
+                    && (previous.is_none()
+                        || p.host != profile.host
+                        || p.port != profile.port
+                        || p.tls != profile.tls
+                        || p.username != profile.username)
+            }) {
+                return Err(
+                    "连接地址、认证信息已变更或原密码不可用，请重新输入密码或清除密码".into(),
+                );
+            }
+            previous.clone()
+        };
+        (previous, password)
     };
     profile.has_password = password.is_some();
     let conn = connect(&profile, password.clone()).await?;
     if test {
         return Ok(None);
     }
-    list.retain(|p| p.id != profile.id);
-    list.push(profile.clone());
+    let mut lock = state.0.lock().await;
+    let mut list = profiles(&storage)?;
+    if !is_new && !list.iter().any(|p| p.id == profile.id) {
+        return Err("Redis 连接已删除".into());
+    }
+    if let Some(existing) = list.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile.clone();
+    } else {
+        list.push(profile.clone());
+    }
     save(
         &storage,
         &list,
