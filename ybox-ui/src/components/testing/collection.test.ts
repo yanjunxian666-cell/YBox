@@ -40,6 +40,23 @@ it("strips credentials when sanitizing file-body drafts", () => {
   expect(exported).toContain("page=1");
 });
 
+it("round-trips templated URLs while stripping template and explicit credentials", () => {
+  const draft = newDraft();
+  draft.name = "模板";
+  draft.url = "{{baseUrl}}/items?token=abc&page=1";
+  draft.headers = [
+    { id: "h1", enabled: true, name: "{{authHeader}}", value: "secret" },
+    { id: "h2", enabled: true, name: "X-Test", value: "1" },
+  ];
+  const exported = exportSavedRequests([{ id: "r1", name: "模板", at: "2026-12-17T08:00:00.000Z", draft }]);
+  expect(exported).not.toContain("abc");
+  expect(exported).not.toContain("{{authHeader}}");
+  const parsed = parseSavedRequests(exported);
+  expect(parsed.skipped).toBe(0);
+  expect(parsed.requests[0].draft.url).toBe("{{baseUrl}}/items?page=1");
+  expect(parsed.requests[0].draft.headers.map(({ name }) => name)).toEqual(["X-Test"]);
+});
+
 it("skips invalid collection entries", () => {
   const parsed = parseSavedRequests(JSON.stringify({
     requests: [

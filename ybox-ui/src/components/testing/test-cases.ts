@@ -4,7 +4,9 @@ import {
 } from "./assertions";
 import type { DataRow } from "./data-driven";
 import { cloneExtractions, validateExtractions, type Extraction, type ExtractionOutcome } from "./extractions";
-import { isCredentialField, methods, newDraft, parseUrl, type Field, type HttpMethod, type HttpResponse, type RequestDraft } from "./http-client";
+import { mask, sensitive } from "./capture-mask";
+import { methods, newDraft, parseUrl, type Field, type HttpMethod, type HttpResponse, type RequestDraft } from "./http-client";
+import { readTestingSection } from "./testing-storage";
 
 export const caseGroups = [
   { id: "positive", label: "正向" },
@@ -64,24 +66,19 @@ export const caseStorageKey = "ybox.testing.cases.v1";
 export const reportStorageKey = "ybox.testing.case-reports.v1";
 export const variableNamePattern = /^[A-Za-z_][\w.-]*$/;
 
-function readArray<T>(key: string): T[] {
-  try {
-    const data: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
-}
-
 export function readCases(): SavedCase[] {
-  return readArray<SavedCase>(caseStorageKey).filter((entry) => entry && typeof entry.id === "string" && entry.draft).map((entry) => ({
+  const stored = readTestingSection<SavedCase[]>("cases", []);
+  return (Array.isArray(stored) ? stored : []).filter((entry) => entry && typeof entry.id === "string" && entry.draft).map((entry) => ({
     ...entry,
     group: caseGroups.find(({ id }) => id === entry.group)?.id ?? "other",
   }));
 }
 
 export function readCaseReports(): CaseReport[] {
-  return readArray<CaseReport>(reportStorageKey).filter((report) => report && Array.isArray(report.results));
+  const stored = readTestingSection<CaseReport[]>("reports", []);
+  return (Array.isArray(stored) ? stored : [])
+    .filter((report) => report && Array.isArray(report.results))
+    .map(sanitizeReport);
 }
 
 function substitute(value: string, variables: Environment): string {
@@ -122,12 +119,12 @@ export function snapshotCaseDraft(draft: RequestDraft, variables: Environment): 
   const [base, ...query] = template.split("?");
   const isCredentialName = (name: string) => {
     const resolved = substitute(name, variables);
-    return isCredentialField(new URLSearchParams(`${resolved}=`).keys().next().value ?? resolved);
+    return sensitive(new URLSearchParams(`${resolved}=`).keys().next().value ?? resolved);
   };
-  const keepField = ({ name }: Field) => !isCredentialField(name) && !isCredentialName(name);
+  const keepField = ({ name }: Field) => !sensitive(name) && !isCredentialName(name);
   const usesFields = draft.bodyType === "form-data" || draft.bodyType === "urlencoded";
   if (url.searchParams.size && !query.length && template.includes("{{")) {
-    const containsCredentials = [...url.searchParams.keys()].some(isCredentialField);
+    const containsCredentials = [...url.searchParams.keys()].some(sensitive);
     if (containsCredentials) throw new Error("用例地址中的授权参数请移到授权页。");
   }
   const safeQuery = query.join("?").split("&").filter((entry) => entry && !isCredentialName(entry.split("=")[0])).join("&");
@@ -159,8 +156,12 @@ export function evaluateCase(entry: SavedCase, outcome: Outcome): CaseResult {
     assertions = evaluateAssertions(caseAssertions(entry), response);
     const failed = assertions.filter(({ passed }) => !passed);
     if (!failed.length) state = "passed";
-    else if (failed.some(({ partial }) => partial)) state = "incomplete";
-    if (failed.length) message = `${failed[0].description}${failed[0].actual ? ` · 实际：${failed[0].actual}` : ""}`;
+    else if (failed.every(({ partial }) => partial === true)) state = "incomplete";
+    if (failed.length) {
+      const first = failed[0];
+      const actual = first.actual && first.sensitive ? mask : first.actual;
+      message = `${first.description}${actual ? ` · 实际：${actual}` : ""}`;
+    }
   } else {
     message = outcome.error;
   }
@@ -170,35 +171,42 @@ export function evaluateCase(entry: SavedCase, outcome: Outcome): CaseResult {
 export const caseExportFormat = "ybox-test-cases";
 const importedBodyTypes = ["none", "json", "text", "xml", "raw", "form-data", "urlencoded"] as const;
 
-function sanitizeDraft(draft: RequestDraft): RequestDraft {
-  try {
-    return snapshotCaseDraft(draft, {});
-  } catch {
-    let url = draft.url;
+export function sanitizeTemplateDraft(draft: RequestDraft): RequestDraft {
+  const rawUrl = draft.url.trim().split("#")[0];
+  const [rawBase, ...query] = rawUrl.split("?");
+  const base = rawBase.replace(/^(https?:\/\/)[^/]*@/i, "$1");
+  const validationUrl = base
+    .replace(/^\{\{[^{}]*\}\}/, "https://placeholder")
+    .replace(/:(\{\{[^{}]*\}\})(?=[/?#]|$)/, ":443")
+    .replace(/\{\{[^{}]*\}\}/g, "placeholder");
+  parseUrl(validationUrl);
+  const keepName = (name: string) => !name.includes("{{") && !sensitive(name);
+  const safeQuery = query.join("?").split("&").filter((entry) => {
+    if (!entry) return false;
+    const key = entry.split("=")[0];
+    let decoded = key;
     try {
-      const parsed = new URL(url);
-      parsed.username = "";
-      parsed.password = "";
-      for (const key of [...parsed.searchParams.keys()]) {
-        if (isCredentialField(key)) parsed.searchParams.delete(key);
-      }
-      url = parsed.toString();
+      decoded = decodeURIComponent(key.replace(/\+/g, " "));
     } catch {
-      // 地址无法解析时保留原值，其余凭据字段仍会被移除。
+      // 保留原始键名用于判断。
     }
-    return {
-      ...draft,
-      url,
-      params: draft.params.filter(({ name }) => !isCredentialField(name)),
-      headers: draft.headers.filter(({ name }) => !isCredentialField(name)),
-      bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
-      bodyFile: undefined,
-      authType: "none",
-      token: "",
-      username: "",
-      password: "",
-    };
-  }
+    return !key.includes("{{") && !sensitive(decoded);
+  }).join("&");
+  const usesFields = draft.bodyType === "form-data" || draft.bodyType === "urlencoded";
+  return {
+    ...draft,
+    url: safeQuery ? `${base}?${safeQuery}` : base,
+    params: draft.params.filter(({ name }) => keepName(name)),
+    headers: draft.headers.filter(({ name }) => keepName(name)),
+    body: usesFields || draft.bodyType === "none" ? "" : draft.body,
+    bodyFields: usesFields ? draft.bodyFields?.filter(({ name }) => keepName(name)) : undefined,
+    bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
+    bodyFile: undefined,
+    authType: "none",
+    token: "",
+    username: "",
+    password: "",
+  };
 }
 
 export function exportCases(cases: SavedCase[]): string {
@@ -210,7 +218,7 @@ export function exportCases(cases: SavedCase[]): string {
       id: entry.id,
       name: entry.name,
       group: entry.group,
-      draft: sanitizeDraft(entry.draft),
+      draft: sanitizeTemplateDraft(entry.draft),
       assertions: cloneAssertions(caseAssertions(entry)),
       extractions: entry.extractions?.length ? cloneExtractions(entry.extractions) : undefined,
       expectedStatus: entry.expectedStatus,
@@ -345,7 +353,7 @@ export function parseCases(text: string): { cases: SavedCase[]; skipped: number 
     };
     let draft: RequestDraft;
     try {
-      draft = snapshotCaseDraft(merged, {});
+      draft = sanitizeTemplateDraft(merged);
     } catch {
       skipped += 1;
       continue;
@@ -394,7 +402,52 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => entities[character]);
 }
 
+export function maskDataRow(row: DataRow): DataRow {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, sensitive(key) ? mask : value]));
+}
+
+function outcomeSensitive(outcome: AssertionOutcome): boolean {
+  return outcome.sensitive === true || sensitive(outcome.description);
+}
+
+export function sanitizeReport(report: CaseReport): CaseReport {
+  return {
+    ...report,
+    results: report.results.map((result) => {
+      const extractions = result.extractions?.map((item) =>
+        item.value !== undefined && item.value !== mask && (item.sensitive === true || sensitive(item.variable))
+          ? { ...item, value: mask }
+          : item,
+      );
+      const assertions = result.assertions?.map((item) =>
+        item.actual && item.actual !== mask && outcomeSensitive(item)
+          ? { ...item, actual: mask, sensitive: true }
+          : item,
+      );
+      let message = result.message;
+      if (message) {
+        for (const item of result.assertions ?? []) {
+          if (item.actual && item.actual !== mask && outcomeSensitive(item)) {
+            const suffix = ` · 实际：${item.actual}`;
+            message = message.includes(suffix)
+              ? message.replace(suffix, ` · 实际：${mask}`)
+              : message.replaceAll(item.actual, mask);
+          }
+        }
+      }
+      return {
+        ...result,
+        ...(result.data ? { data: maskDataRow(result.data) } : {}),
+        ...(extractions ? { extractions } : {}),
+        ...(assertions ? { assertions } : {}),
+        ...(message !== undefined ? { message } : {}),
+      };
+    }),
+  };
+}
+
 export function reportHtml(report: CaseReport): string {
+  report = sanitizeReport(report);
   const passed = report.results.filter((entry) => entry.state === "passed").length;
   const failed = report.results.filter((entry) => entry.state === "failed").length;
   const incomplete = report.results.filter((entry) => entry.state === "incomplete").length;
@@ -402,13 +455,13 @@ export function reportHtml(report: CaseReport): string {
   const rows = report.results.map((result) => {
     const assertions = (result.assertions ?? []).map((item) => {
       const label = item.partial ? "截断" : item.passed ? "通过" : "失败";
-      return `<li>[${label}] ${escapeHtml(item.description)}${item.actual ? ` · 实际：${escapeHtml(item.actual)}` : ""}</li>`;
+      return `<li>[${label}] ${escapeHtml(item.description)}${item.actual ? ` · 实际：${escapeHtml(outcomeSensitive(item) ? mask : item.actual)}` : ""}</li>`;
     }).join("");
-    const extractions = (result.extractions ?? []).map((item) => `<li>[提取] ${escapeHtml(item.variable)} ${item.error ? `失败：${escapeHtml(item.error)}` : `= ${escapeHtml(item.value ?? "")}`}</li>`).join("");
+    const extractions = (result.extractions ?? []).map((item) => `<li>[提取] ${escapeHtml(item.variable)} ${item.error ? `失败：${escapeHtml(item.error)}` : `= ${escapeHtml(item.sensitive === true || sensitive(item.variable) ? mask : item.value ?? "")}`}</li>`).join("");
     const details = assertions || extractions ? `<ul>${assertions}${extractions}</ul>` : "";
     const message = result.message ? `<p>${escapeHtml(result.message)}</p>` : "";
     const dataSummary = result.dataRow !== undefined
-      ? `<p>数据行 ${result.dataRow}${result.data ? `：${Object.entries(result.data).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(isCredentialField(key) ? "••••••••" : value)}`).join(", ")}` : ""}</p>`
+      ? `<p>数据行 ${result.dataRow}${result.data ? `：${Object.entries(result.data).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(sensitive(key) ? mask : value)}`).join(", ")}` : ""}</p>`
       : "";
     return `<tr>
 <td>${escapeHtml(result.name)}</td>

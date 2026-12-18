@@ -1,4 +1,4 @@
-use crate::db::{get_table_data, DatabasePool, DatabaseType};
+use crate::db::{export_table_rows, DatabasePool, DatabaseType};
 use crate::error::AppResult;
 use crate::models::*;
 
@@ -6,39 +6,14 @@ pub async fn export_table(
     pool: &DatabasePool,
     database_type: DatabaseType,
     request: &ExportRequest,
-    readonly: bool,
+    _readonly: bool,
 ) -> AppResult<ExportResult> {
-    let mut collected = Vec::new();
-    let mut columns = Vec::new();
-    let mut page = 1u64;
-    loop {
-        let mut data_request = request.data.clone();
-        data_request.page = page;
-        data_request.page_size = 1000;
-        let result = get_table_data(pool, database_type, &data_request, readonly).await?;
-        if columns.is_empty() {
-            columns = result
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect();
-        }
-        let row_count = result.rows.len() as u64;
-        if collected.len() + result.rows.len() > 100_000 {
-            return Err(crate::error::AppError::validation(
-                "Export exceeds 100,000 rows. Add a filter to reduce the result.",
-            ));
-        }
-        collected.extend(result.rows.into_iter().map(|row| row.values));
-        if result
-            .total
-            .is_none_or(|total| collected.len() as u64 >= total)
-            || row_count == 0
-        {
-            break;
-        }
-        page += 1;
-    }
+    let (metadata_columns, collected) =
+        export_table_rows(pool, database_type, &request.data).await?;
+    let columns: Vec<String> = metadata_columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
     let safe_name: String = request
         .data
         .table

@@ -37,14 +37,16 @@ export function OverviewPage({
   onOpenTable: (table: string, schema?: string) => void;
   onOpenData: (table: string, schema?: string) => void;
   onOpenEr: () => void;
-  onOpenSql: () => void;
+  onOpenSql: (sql?: string) => void;
 }) {
   const overview = useQuery({
     queryKey: ["overview", connectionId, database, schema],
     queryFn: () => api.getOverview(connectionId, database, schema || undefined),
   });
-  const history = useQuery({ queryKey: ["sqlHistory", "overview"], queryFn: () => api.listSqlHistory(5) });
+  const history = useQuery({ queryKey: ["sqlHistory", "overview", connectionId, database], queryFn: () => api.listSqlHistory(50) });
   const recents = useQuery({ queryKey: ["recentTables"], queryFn: api.listRecentTables });
+  const scopedHistory = (history.data ?? []).filter((item) => item.connection_id === connectionId && item.database === database);
+  const scopedRecents = (recents.data ?? []).filter((item) => item.connection_id === connectionId && item.database === database);
   const data = overview.data;
 
   if (overview.isLoading) {
@@ -197,19 +199,19 @@ export function OverviewPage({
             <section aria-labelledby="overview-activity" className="min-w-0 rounded-xl border border-border bg-panel">
               <h2 id="overview-activity" className="border-b border-border px-5 py-4 text-sm font-semibold">最近活动</h2>
               <div className="p-2">
-                {recents.data?.slice(0, 3).map((recent) => (
+                {scopedRecents.slice(0, 3).map((recent) => (
                   <button type="button" key={recent.visited_at + "-" + recent.table} onClick={() => onOpenData(recent.table, recent.schema)} className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-panel-subtle">
                     <Table2 className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
                     <span className="min-w-0"><span className="block truncate text-xs font-medium">{recent.table}</span><span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{recent.connection_name} / {recent.database}</span></span>
                   </button>
                 ))}
-                {history.data?.slice(0, 3).map((item) => (
-                  <button type="button" key={item.id} onClick={() => onOpenSql()} className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-panel-subtle">
+                {scopedHistory.slice(0, 3).map((item) => (
+                  <button type="button" key={item.id} onClick={() => onOpenSql(item.sql)} className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-panel-subtle">
                     <Clock3 className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
                     <span className="min-w-0"><span className="block truncate font-mono text-[11px]">{item.sql.replace(/\s+/g, " ")}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground"><span className={item.status === "success" ? "text-success" : "text-danger"}>{item.status === "success" ? "成功" : "失败"}</span><span aria-hidden>·</span>{formatDuration(item.duration_ms)}</span></span>
                   </button>
                 ))}
-                {!recents.data?.length && !history.data?.length && <p className="px-3 py-4 text-xs text-muted-foreground">暂无浏览或查询记录</p>}
+                {!scopedRecents.length && !scopedHistory.length && <p className="px-3 py-4 text-xs text-muted-foreground">暂无浏览或查询记录</p>}
               </div>
             </section>
           </div>

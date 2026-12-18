@@ -11,10 +11,10 @@ import { cloneAssertions, validateAssertions, type Assertion } from "./assertion
 import { cloneExtractions, validateExtractions, type Extraction } from "./extractions";
 import { parseDataRows, type DataRow } from "./data-driven";
 import { activeVariables, exportEnvironments, parseEnvironments, type EnvironmentState } from "./environments";
-import { isCredentialField } from "./http-client";
+import { mask, sensitive } from "./capture-mask";
 import { MethodLabel, PanelTabs } from "./RequestEditor";
 import {
-  caseAssertions, caseGroups, exportCases, parseCases, reportHtml, variableNamePattern,
+  caseAssertions, caseGroups, exportCases, parseCases, reportHtml, sanitizeReport, variableNamePattern,
   type CaseGroup, type CaseReport, type CaseResult, type RunOptions, type SavedCase,
 } from "./test-cases";
 
@@ -54,14 +54,14 @@ export function CasesWorkspace({
   onRunVisible: (entries: SavedCase[]) => void;
   onRunDataRows: (entries: SavedCase[], rows: DataRow[]) => void;
   onStop: () => void;
-  onUpdate: (entry: SavedCase) => void;
+  onUpdate: (entry: SavedCase) => void | Promise<boolean>;
   onDelete: (id: string) => void;
   onDuplicate: (entry: SavedCase) => void;
   onImport: (entries: SavedCase[], skipped: number) => void;
   onDeleteReport: (id: string) => void;
   onClearReports: () => void;
   onRunOptionsChange: (options: RunOptions) => void;
-  onEnvironmentsChange: (environments: EnvironmentState) => void;
+  onEnvironmentsChange: (environments: EnvironmentState) => void | Promise<boolean>;
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("cases");
   const [group, setGroup] = useState<"all" | CaseGroup>("all");
@@ -171,7 +171,7 @@ export function CasesWorkspace({
     setEnvError("");
   }
 
-  function saveEnvironments() {
+  async function saveEnvironments() {
     if (!envDraft) return;
     const next = syncRows(envDraft, envRows);
     const names = next.environments.map((entry) => entry.name.trim());
@@ -188,6 +188,10 @@ export function CasesWorkspace({
       return;
     }
     for (const entry of next.environments) {
+      if (Object.keys(entry.variables).length > 50) {
+        setEnvError(`环境「${entry.name || "未命名"}」的变量不能超过 50 项。`);
+        return;
+      }
       for (const name of Object.keys(entry.variables)) {
         if (!variableNamePattern.test(name)) {
           setEnvError(`环境「${entry.name || "未命名"}」的变量名无效：${name}`);
@@ -204,10 +208,11 @@ export function CasesWorkspace({
       setEnvError("变量名不能重复。");
       return;
     }
-    onEnvironmentsChange({
+    const saved = await onEnvironmentsChange({
       activeId: next.activeId,
       environments: next.environments.map((entry) => ({ ...entry, name: entry.name.trim() })),
     });
+    if (saved === false) return;
     setEnvDraft(null);
     toast.success("已保存环境变量");
   }
@@ -245,7 +250,7 @@ export function CasesWorkspace({
     setEditError("");
   }
 
-  function saveEdit() {
+  async function saveEdit() {
     if (!editing) return;
     const name = editName.trim();
     if (!name) {
@@ -267,7 +272,7 @@ export function CasesWorkspace({
     const statusAssertion = checked.find((item) => item.type === "status");
     const textAssertion = checked.find((item) => item.type === "text");
     const durationAssertion = checked.find((item) => item.type === "duration");
-    onUpdate({
+    const saved = await onUpdate({
       ...editing,
       name,
       group: editGroup,
@@ -277,6 +282,7 @@ export function CasesWorkspace({
       expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
       expectedDurationMs: durationAssertion?.type === "duration" ? Math.round(Number(durationAssertion.maxMs)) : undefined,
     });
+    if (saved === false) return;
     setEditing(null);
   }
 
@@ -319,7 +325,7 @@ export function CasesWorkspace({
     if (format === "html") {
       downloadFile(`ybox-test-report-${report.id}.html`, reportHtml(report), "text/html;charset=utf-8");
     } else {
-      downloadFile("ybox-test-report.json", JSON.stringify(report, null, 2), "application/json");
+      downloadFile("ybox-test-report.json", JSON.stringify(sanitizeReport(report), null, 2), "application/json");
     }
   }
 
@@ -483,7 +489,7 @@ export function CasesWorkspace({
                     </div>
                     {entry.data && (
                       <p className="mt-1 break-all text-[11px] text-muted-foreground">
-                        {Object.entries(entry.data).map(([key, value]) => `${key}=${isCredentialField(key) ? "••••••••" : value}`).join(", ")}
+                        {Object.entries(entry.data).map(([key, value]) => `${key}=${sensitive(key) ? mask : value}`).join(", ")}
                       </p>
                     )}
                     {entry.message && <p className="mt-1 break-all text-[11px] text-danger">{entry.message}</p>}
@@ -492,7 +498,7 @@ export function CasesWorkspace({
                         {entry.extractions.map((item) => (
                           <li key={item.id} className="flex items-start gap-2">
                             <span className={item.error ? "text-danger" : "text-success"}>{item.error ? "提取失败" : "已提取"}</span>
-                            <span className="min-w-0 break-all">{item.variable}{item.error ? `：${item.error}` : ` = ${item.value ?? ""}`}</span>
+                            <span className="min-w-0 break-all">{item.variable}{item.error ? `：${item.error}` : ` = ${item.sensitive === true || sensitive(item.variable) ? mask : item.value ?? ""}`}</span>
                           </li>
                         ))}
                       </ul>
@@ -504,7 +510,7 @@ export function CasesWorkspace({
                           {assertions.map((item) => (
                             <li key={item.id} className="flex items-start gap-2">
                               <span className={item.partial ? "text-warning" : item.passed ? "text-success" : "text-danger"}>{item.partial ? "截断" : item.passed ? "通过" : "失败"}</span>
-                              <span className="min-w-0 break-all">{item.description}{item.actual ? ` · 实际：${item.actual}` : ""}</span>
+                              <span className="min-w-0 break-all">{item.description}{item.actual ? ` · 实际：${item.sensitive || sensitive(item.description) ? mask : item.actual}` : ""}</span>
                             </li>
                           ))}
                         </ul>

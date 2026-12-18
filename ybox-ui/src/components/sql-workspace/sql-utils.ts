@@ -66,6 +66,7 @@ const DML_WORDS = /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b/i;
 export function splitSqlStatements(sql: string, dialect?: string): string[] {
   const statements: string[] = [];
   const postgres = dialect === "postgres";
+  const mysql = dialect === "mysql";
   const dollarTag = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
   const identifierCharacter = /[A-Za-z0-9_$\u0080-\uFFFF]/;
   let current = "";
@@ -74,10 +75,46 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
   let lineComment = false;
   let blockDepth = 0;
   let hasStatement = false;
+  let delimiter = ";";
+  let routine = false;
+  let beginDepth = 0;
+  let word = "";
+
+  const flushWord = () => {
+    if (!word) return;
+    if (mysql) {
+      const upper = word.toUpperCase();
+      if (!routine && ["PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"].includes(upper) && /^\s*CREATE\b/i.test(current)) {
+        routine = true;
+      }
+      if (routine) {
+        if (upper === "BEGIN") beginDepth += 1;
+        else if (upper === "END" && beginDepth > 0) beginDepth -= 1;
+      }
+    }
+    word = "";
+  };
+  const resetStatement = () => {
+    current = "";
+    hasStatement = false;
+    routine = false;
+    beginDepth = 0;
+    word = "";
+  };
 
   for (let index = 0; index < sql.length; index += 1) {
     const character = sql[index];
     const next = sql[index + 1];
+
+    if (mysql && !quote && !lineComment && !blockDepth && current.trim() === "" && (index === 0 || sql[index - 1] === "\n")) {
+      const directive = /^DELIMITER[ \t]+(\S+)[ \t]*(?:\r?\n|$)/i.exec(sql.slice(index));
+      if (directive) {
+        flushWord();
+        delimiter = directive[1];
+        index += directive[0].length - 1;
+        continue;
+      }
+    }
 
     if (lineComment) {
       current += character;
@@ -115,6 +152,11 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
       continue;
     }
 
+    if (mysql) {
+      if (/[A-Za-z0-9_]/.test(character)) word += character;
+      else flushWord();
+    }
+
     if (character === "'" || character === '"' || character === "`") {
       quote = character;
       backslashEscapes = postgres
@@ -145,6 +187,12 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
       continue;
     }
 
+    if (mysql && character === "#") {
+      lineComment = true;
+      current += character;
+      continue;
+    }
+
     if (character === "/" && next === "*") {
       blockDepth = 1;
       current += character + next;
@@ -152,10 +200,21 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
       continue;
     }
 
-    if (character === ";") {
-      if (hasStatement) statements.push(current.trim());
-      current = "";
-      hasStatement = false;
+    if (sql.startsWith(delimiter, index)) {
+      flushWord();
+      if (hasStatement && (!mysql || beginDepth === 0)) {
+        statements.push(current.trim());
+        resetStatement();
+        index += delimiter.length - 1;
+        continue;
+      }
+      if (mysql && beginDepth > 0) {
+        current += sql.slice(index, index + delimiter.length);
+        index += delimiter.length - 1;
+        continue;
+      }
+      resetStatement();
+      index += delimiter.length - 1;
       continue;
     }
 
@@ -163,6 +222,7 @@ export function splitSqlStatements(sql: string, dialect?: string): string[] {
     if (character.trim()) hasStatement = true;
   }
 
+  flushWord();
   if (hasStatement) statements.push(current.trim());
   return statements;
 }
@@ -176,9 +236,9 @@ export interface SqlConfirmPreferences {
   delete: boolean;
 }
 
-function stripLeadingComments(statement: string) {
+export function stripLeadingComments(statement: string) {
   return statement
-    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:# [^\n]*(?:\n|$))|(?:#\n)|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
+    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:#[^\n]*(?:\n|$))|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
     .trim();
 }
 

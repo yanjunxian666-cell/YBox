@@ -3,6 +3,7 @@ mod export;
 mod mysql;
 mod mysql_rows;
 mod postgres;
+mod postgres_rows;
 mod query;
 mod sqlite;
 
@@ -17,10 +18,11 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 #[cfg(test)]
 use sqlx::Connection;
 use sqlx::{
-    Column, ConnectOptions, Database, Encode, Executor, IntoArguments, MySqlPool, Row, Type,
+    Column, Database, Encode, Executor, IntoArguments, MySqlPool, Row, Type, TypeInfo, ValueRef,
 };
 use std::str::FromStr;
 pub type AnyPool = sqlx::AnyPool;
+use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -157,6 +159,10 @@ pub struct DatabaseAccess {
 #[derive(Clone)]
 pub enum DatabasePool {
     Any(AnyPool),
+    Postgres {
+        any: AnyPool,
+        pg: sqlx::postgres::PgPool,
+    },
     Mysql(MySqlPool),
 }
 
@@ -164,13 +170,17 @@ impl DatabasePool {
     pub async fn close(&self) {
         match self {
             Self::Any(pool) => pool.close().await,
+            Self::Postgres { any, pg } => {
+                any.close().await;
+                pg.close().await;
+            }
             Self::Mysql(pool) => pool.close().await,
         }
     }
 
     fn any(&self) -> AppResult<&AnyPool> {
         match self {
-            Self::Any(pool) => Ok(pool),
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => Ok(pool),
             Self::Mysql(_) => Err(AppError::validation("Unexpected MySQL connection")),
         }
     }
@@ -178,7 +188,7 @@ impl DatabasePool {
     fn mysql(&self) -> AppResult<&MySqlPool> {
         match self {
             Self::Mysql(pool) => Ok(pool),
-            Self::Any(_) => Err(AppError::validation("Expected a MySQL connection")),
+            _ => Err(AppError::validation("Expected a MySQL connection")),
         }
     }
 
@@ -315,25 +325,53 @@ pub async fn build_pool(
             return Ok(DatabasePool::Mysql(pool));
         }
         DatabaseType::Postgres => {
-            let mut options = sqlx::postgres::PgConnectOptions::new()
+            let any = sqlx::any::AnyPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(Duration::from_secs(timeout))
+                .connect_with(AnyConnectOptions::from_str(&postgres_connection_url(
+                    stored, password,
+                )?)?)
+                .await?;
+            let mut pg_options = sqlx::postgres::PgConnectOptions::new()
                 .host(stored.host.as_deref().unwrap_or("127.0.0.1"))
                 .port(stored.port.unwrap_or(5432))
                 .username(stored.username.as_deref().unwrap_or("postgres"))
                 .application_name("YBox");
             if !stored.database.trim().is_empty() {
-                options = options.database(&stored.database);
+                pg_options = pg_options.database(stored.database.trim());
             }
             if let Some(password) = password {
-                options = options.password(password);
+                pg_options = pg_options.password(password);
             }
-            options = match stored.ssl_mode.as_deref().unwrap_or("preferred") {
-                "disable" | "disabled" => options.ssl_mode(sqlx::postgres::PgSslMode::Disable),
-                "require" | "required" => options.ssl_mode(sqlx::postgres::PgSslMode::Require),
-                "verify-ca" => options.ssl_mode(sqlx::postgres::PgSslMode::VerifyCa),
-                "verify-full" => options.ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
-                _ => options.ssl_mode(sqlx::postgres::PgSslMode::Prefer),
+            pg_options = match stored.ssl_mode.as_deref() {
+                None | Some("prefer" | "preferred") => {
+                    pg_options.ssl_mode(sqlx::postgres::PgSslMode::Prefer)
+                }
+                Some("disable" | "disabled") => {
+                    pg_options.ssl_mode(sqlx::postgres::PgSslMode::Disable)
+                }
+                Some("require" | "required") => {
+                    pg_options.ssl_mode(sqlx::postgres::PgSslMode::Require)
+                }
+                Some("verify-ca" | "verify_ca") => {
+                    pg_options.ssl_mode(sqlx::postgres::PgSslMode::VerifyCa)
+                }
+                Some("verify-full" | "verify_identity" | "verify-identity") => {
+                    pg_options.ssl_mode(sqlx::postgres::PgSslMode::VerifyFull)
+                }
+                Some(other) => {
+                    any.close().await;
+                    return Err(AppError::validation(format!(
+                        "Unsupported SSL mode: {other}"
+                    )));
+                }
             };
-            AnyConnectOptions::from_str(options.to_url_lossy().as_ref())?
+            let pg = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(Duration::from_secs(timeout))
+                .connect_with(pg_options)
+                .await?;
+            return Ok(DatabasePool::Postgres { any, pg });
         }
     };
     let pool = sqlx::any::AnyPoolOptions::new()
@@ -360,7 +398,7 @@ fn mysql_connection_url(stored: &StoredConnection, password: Option<&str>) -> St
         "disable" => "disabled",
         "require" => "required",
         "verify-ca" => "verify_ca",
-        "verify-full" => "verify_identity",
+        "verify-full" | "verify-identity" => "verify_identity",
         other => other,
     };
     let database_path = if stored.database.trim().is_empty() {
@@ -369,6 +407,41 @@ fn mysql_connection_url(stored: &StoredConnection, password: Option<&str>) -> St
         format!("/{}", encode_component(&stored.database))
     };
     format!("mysql://{username}:{secret}@{host}:{port}{database_path}?ssl-mode={ssl_mode}&connect-timeout={timeout}s")
+}
+
+fn postgres_connection_url(stored: &StoredConnection, password: Option<&str>) -> AppResult<String> {
+    let host = stored.host.as_deref().unwrap_or("127.0.0.1");
+    let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let username = encode_component(stored.username.as_deref().unwrap_or("postgres"));
+    let credentials = match password {
+        Some(password) => format!("{username}:{}", encode_component(password)),
+        None => username,
+    };
+    let port = stored.port.unwrap_or(5432);
+    let database = if stored.database.trim().is_empty() {
+        String::new()
+    } else {
+        format!("/{}", encode_component(stored.database.trim()))
+    };
+    let ssl_mode = match stored.ssl_mode.as_deref() {
+        None | Some("prefer" | "preferred") => "prefer",
+        Some("disable" | "disabled") => "disable",
+        Some("require" | "required") => "require",
+        Some("verify-ca" | "verify_ca") => "verify-ca",
+        Some("verify-full" | "verify_identity" | "verify-identity") => "verify-full",
+        Some(other) => {
+            return Err(AppError::validation(format!(
+                "Unsupported SSL mode: {other}"
+            )))
+        }
+    };
+    Ok(format!(
+        "postgres://{credentials}@{host}:{port}{database}?sslmode={ssl_mode}&application_name=YBox"
+    ))
 }
 
 fn encode_component(value: &str) -> String {
@@ -639,13 +712,20 @@ pub async fn get_overview(
     })
 }
 
-pub async fn get_table_data(
+struct TableQueryPlan {
+    metadata: TableMetadata,
+    target: String,
+    where_clause: String,
+    binds: Vec<String>,
+    order: String,
+    projection: String,
+}
+
+async fn build_table_query(
     pool: &DatabasePool,
     database_type: DatabaseType,
     request: &TableDataRequest,
-    _enforce_readonly: bool,
-) -> AppResult<TableDataResult> {
-    let started = Instant::now();
+) -> AppResult<TableQueryPlan> {
     let metadata = get_table_metadata(
         pool,
         database_type,
@@ -712,11 +792,6 @@ pub async fn get_table_data(
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
-    let count_sql = format!("SELECT COUNT(*) AS count FROM {target}{where_clause}");
-    let binds: Vec<_> = binds.iter().map(|value| Some(value.as_str())).collect();
-    let total = pool.count_rows(&count_sql, &binds).await;
-    let page_size = request.page_size.clamp(1, 1000);
-    let page = request.page.max(1);
     let order = if let Some(sort) = &request.sort {
         let direction = match sort.direction {
             SortDirection::Asc => "ASC",
@@ -757,9 +832,42 @@ pub async fn get_table_data(
     } else {
         "*".into()
     };
-    let limit = parameter(database_type, binds.len() + 1);
-    let offset_parameter = parameter(database_type, binds.len() + 2);
-    let data_sql = format!("SELECT {projection} FROM {target} AS ybox_row{where_clause}{order} LIMIT {limit} OFFSET {offset_parameter}");
+    Ok(TableQueryPlan {
+        metadata,
+        target,
+        where_clause,
+        binds,
+        order,
+        projection,
+    })
+}
+
+pub async fn get_table_data(
+    pool: &DatabasePool,
+    database_type: DatabaseType,
+    request: &TableDataRequest,
+    _enforce_readonly: bool,
+) -> AppResult<TableDataResult> {
+    let started = Instant::now();
+    let plan = build_table_query(pool, database_type, request).await?;
+    let count_sql = format!(
+        "SELECT COUNT(*) AS count FROM {}{}",
+        plan.target, plan.where_clause
+    );
+    let binds: Vec<_> = plan
+        .binds
+        .iter()
+        .map(|value| Some(value.as_str()))
+        .collect();
+    let total = pool.count_rows(&count_sql, &binds).await;
+    let page_size = request.page_size.clamp(1, 1000);
+    let page = request.page.max(1);
+    let limit = parameter(database_type, plan.binds.len() + 1);
+    let offset_parameter = parameter(database_type, plan.binds.len() + 2);
+    let data_sql = format!(
+        "SELECT {} FROM {} AS ybox_row{}{} LIMIT {limit} OFFSET {offset_parameter}",
+        plan.projection, plan.target, plan.where_clause, plan.order
+    );
     let offset = (page - 1).saturating_mul(page_size);
     let offset =
         i64::try_from(offset).map_err(|_| AppError::validation("Page offset is too large"))?;
@@ -772,7 +880,7 @@ pub async fn get_table_data(
         )
         .await?;
     Ok(TableDataResult {
-        columns: metadata.columns,
+        columns: plan.metadata.columns,
         rows: result
             .rows
             .into_iter()
@@ -783,6 +891,37 @@ pub async fn get_table_data(
         page_size,
         duration_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+pub async fn export_table_rows(
+    pool: &DatabasePool,
+    database_type: DatabaseType,
+    request: &TableDataRequest,
+) -> AppResult<(
+    Vec<ColumnInfo>,
+    Vec<serde_json::Map<String, serde_json::Value>>,
+)> {
+    let plan = build_table_query(pool, database_type, request).await?;
+    let binds: Vec<_> = plan
+        .binds
+        .iter()
+        .map(|value| Some(value.as_str()))
+        .collect();
+    let limit = parameter(database_type, plan.binds.len() + 1);
+    let offset_parameter = parameter(database_type, plan.binds.len() + 2);
+    let data_sql = format!(
+        "SELECT {} FROM {} AS ybox_row{}{} LIMIT {limit} OFFSET {offset_parameter}",
+        plan.projection, plan.target, plan.where_clause, plan.order
+    );
+    let result = pool
+        .fetch_rows(&data_sql, &binds, Some((100_001, 0)), 100_001)
+        .await?;
+    if result.rows.len() > 100_000 {
+        return Err(AppError::validation(
+            "Export exceeds 100,000 rows. Add a filter to reduce the result.",
+        ));
+    }
+    Ok((plan.metadata.columns, result.rows))
 }
 
 pub async fn insert_row(
@@ -843,23 +982,22 @@ pub async fn insert_row(
         .map(|column| quote_ident(column, database_type))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            Ok(column_parameter(
-                database_type,
-                index + 1,
-                table_column(&metadata, column)?,
-            ))
-        })
-        .collect::<AppResult<Vec<_>>>()?
-        .join(", ");
-    let insert_sql = format!("INSERT INTO {target} ({names}) VALUES ({placeholders})");
-    let values: Vec<_> = columns
-        .iter()
-        .map(|name| request.values[*name].as_deref())
-        .collect();
+    let mut placeholders = Vec::with_capacity(columns.len());
+    let mut values: Vec<Option<&str>> = Vec::with_capacity(columns.len());
+    for column in &columns {
+        let info = table_column(&metadata, column)?;
+        let value = request.values[*column].as_deref();
+        if is_binary_column(database_type, info) {
+            placeholders.push(binary_literal(database_type, value)?);
+        } else {
+            values.push(value);
+            placeholders.push(column_parameter(database_type, values.len(), info));
+        }
+    }
+    let insert_sql = format!(
+        "INSERT INTO {target} ({names}) VALUES ({})",
+        placeholders.join(", ")
+    );
     pool.execute(&insert_sql, &values).await
 }
 
@@ -892,21 +1030,22 @@ pub async fn update_row(
         request.schema.as_deref(),
         &request.table,
     );
-    let assignments = request
-        .values
-        .keys()
-        .enumerate()
-        .map(|(index, column)| {
-            let parameter =
-                column_parameter(database_type, index + 1, table_column(&metadata, column)?);
-            Ok(format!(
-                "{} = {parameter}",
-                quote_ident(column, database_type)
-            ))
-        })
-        .collect::<AppResult<Vec<_>>>()?
-        .join(", ");
-    let mut values: Vec<_> = request.values.values().map(Option::as_deref).collect();
+    let mut assignments = Vec::with_capacity(request.values.len());
+    let mut values: Vec<Option<&str>> = Vec::with_capacity(request.values.len());
+    for (column, value) in &request.values {
+        let info = table_column(&metadata, column)?;
+        let parameter = if is_binary_column(database_type, info) {
+            binary_literal(database_type, value.as_deref())?
+        } else {
+            values.push(value.as_deref());
+            column_parameter(database_type, values.len(), info)
+        };
+        assignments.push(format!(
+            "{} = {parameter}",
+            quote_ident(column, database_type)
+        ));
+    }
+    let assignments = assignments.join(", ");
     let conditions = row_conditions(&metadata, database_type, &request.key_values, &mut values)?;
     let query_text = format!("UPDATE {target} SET {assignments} WHERE {conditions}");
     pool.execute_row_changes(&[(query_text, values)]).await
@@ -977,6 +1116,12 @@ fn row_conditions<'a>(
             let Some(value) = value else {
                 return Ok(format!("{name} IS NULL"));
             };
+            if is_binary_column(database_type, info) {
+                return Ok(format!(
+                    "{name} = {}",
+                    binary_literal(database_type, Some(value.as_str()))?
+                ));
+            }
             let parameter = column_parameter(database_type, values.len() + 1, info);
             values.push(Some(value.as_str()));
             Ok(format!("{name} = {parameter}"))
@@ -1110,6 +1255,43 @@ fn column_parameter(database_type: DatabaseType, index: usize, column: &ColumnIn
     }
 }
 
+fn is_binary_column(database_type: DatabaseType, column: &ColumnInfo) -> bool {
+    let data_type = column.data_type.trim().to_ascii_uppercase();
+    match database_type {
+        DatabaseType::Mysql => matches!(
+            data_type.as_str(),
+            "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" | "GEOMETRY"
+        ),
+        DatabaseType::Sqlite => {
+            data_type.contains("BLOB")
+                || data_type.starts_with("BINARY")
+                || data_type.starts_with("VARBINARY")
+                || data_type.starts_with("GEOMETRY")
+        }
+        // PostgreSQL 网格列经 ::text 投影返回 \x 十六进制文本，继续沿用 CAST($n::text AS bytea)。
+        DatabaseType::Postgres => false,
+    }
+}
+
+fn binary_literal(database_type: DatabaseType, value: Option<&str>) -> AppResult<String> {
+    let Some(value) = value else {
+        return Ok("NULL".into());
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .map_err(|_| AppError::validation("二进制列的值必须是有效的 Base64 编码"))?;
+    match database_type {
+        DatabaseType::Postgres => Ok(format!(
+            "decode('{}', 'base64')",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )),
+        DatabaseType::Mysql | DatabaseType::Sqlite => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+            Ok(format!("X'{hex}'"))
+        }
+    }
+}
+
 fn contains_condition(database_type: DatabaseType, column: &str, index: usize) -> String {
     let parameter = parameter(database_type, index);
     format!(
@@ -1120,6 +1302,17 @@ fn contains_condition(database_type: DatabaseType, column: &str, index: usize) -
 
 pub fn decode_dynamic(row: &AnyRow, index: usize) -> serde_json::Value {
     use serde_json::Value;
+    let binary = row.try_get_raw(index).ok().is_some_and(|raw| {
+        let name = raw.type_info().name().to_ascii_uppercase();
+        name.contains("BLOB") || matches!(name.as_str(), "BYTEA" | "BINARY" | "VARBINARY")
+    });
+    if binary {
+        if let Ok(value) = row.try_get::<Option<Vec<u8>>, _>(index) {
+            return value
+                .map(|value| Value::String(base64::engine::general_purpose::STANDARD.encode(value)))
+                .unwrap_or(Value::Null);
+        }
+    }
     if let Ok(value) = row.try_get::<Option<String>, _>(index) {
         return value.map(Value::String).unwrap_or(Value::Null);
     }
@@ -1171,7 +1364,7 @@ impl DatabasePool {
         statements: &[(String, Vec<Option<&str>>)],
     ) -> AppResult<u64> {
         match self {
-            Self::Any(pool) => {
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => {
                 execute_batch(pool, statements, |result| result.rows_affected()).await
             }
             Self::Mysql(pool) => {
@@ -1182,7 +1375,7 @@ impl DatabasePool {
 
     async fn count_rows(&self, sql: &str, values: &[Option<&str>]) -> Option<u64> {
         let count = match self {
-            Self::Any(pool) => bound_query(sql, values)
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => bound_query(sql, values)
                 .fetch_one(pool)
                 .await
                 .ok()?
@@ -1214,7 +1407,7 @@ impl DatabasePool {
                 let rows = query.fetch_all(pool).await?;
                 display_rows(&rows, max_rows, mysql_rows::decode)
             }
-            Self::Any(pool) => {
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => {
                 let mut query = bound_query(sql, values);
                 if let Some((limit, offset)) = pagination {
                     query = query.bind(limit).bind(offset);
@@ -1231,7 +1424,7 @@ impl DatabasePool {
                 .execute(pool)
                 .await?
                 .rows_affected()),
-            Self::Any(pool) => Ok(bound_query(sql, values)
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => Ok(bound_query(sql, values)
                 .execute(pool)
                 .await?
                 .rows_affected()),
@@ -1466,6 +1659,7 @@ pub async fn drop_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::ConnectOptions;
 
     #[test]
     fn quotes_identifiers_by_dialect() {
@@ -1544,6 +1738,150 @@ mod tests {
         assert!(!sessions.cancel_query("missing"));
         sessions.remove_query("query-one");
         assert!(!sessions.cancel_query("query-one"));
+    }
+
+    #[test]
+    fn postgres_url_handles_ipv6_and_special_credentials() {
+        use std::str::FromStr;
+        let stored = StoredConnection {
+            id: "pg".into(),
+            name: "pg".into(),
+            group_name: None,
+            database_type: DatabaseType::Postgres,
+            host: Some("::1".into()),
+            port: Some(5432),
+            database: "my db".into(),
+            username: Some("user:name/@".into()),
+            ssl_mode: Some("verify_ca".into()),
+            connect_timeout_secs: Some(10),
+            readonly: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let url = postgres_connection_url(&stored, Some("p@ss:word")).unwrap();
+        assert!(
+            url.starts_with("postgres://user%3Aname%2F%40:p%40ss%3Aword@[::1]:5432/my%20db?"),
+            "{url}"
+        );
+        assert!(url.contains("sslmode=verify-ca"), "{url}");
+        let options = sqlx::postgres::PgConnectOptions::from_str(&url).unwrap();
+        assert_eq!(options.get_host().trim_matches(['[', ']']), "::1");
+        assert!(AnyConnectOptions::from_str(&url).is_ok());
+
+        let verify_identity = StoredConnection {
+            ssl_mode: Some("verify_identity".into()),
+            ..stored
+        };
+        let url = postgres_connection_url(&verify_identity, None).unwrap();
+        assert!(url.contains("sslmode=verify-full"), "{url}");
+        assert!(!url.contains(":word@"), "{url}");
+        let invalid_ssl = StoredConnection {
+            ssl_mode: Some("bogus".into()),
+            ..verify_identity
+        };
+        assert!(postgres_connection_url(&invalid_ssl, None).is_err());
+    }
+
+    #[test]
+    fn encodes_binary_values_as_sql_literals() {
+        assert_eq!(
+            binary_literal(DatabaseType::Mysql, Some("AAEC/w==")).unwrap(),
+            "X'000102FF'"
+        );
+        assert_eq!(
+            binary_literal(DatabaseType::Sqlite, Some("")).unwrap(),
+            "X''"
+        );
+        assert_eq!(
+            binary_literal(DatabaseType::Postgres, Some("AAEC/w==")).unwrap(),
+            "decode('AAEC/w==', 'base64')"
+        );
+        assert_eq!(binary_literal(DatabaseType::Mysql, None).unwrap(), "NULL");
+        assert!(binary_literal(DatabaseType::Mysql, Some("not base64!")).is_err());
+    }
+
+    #[tokio::test]
+    async fn sqlite_binary_columns_round_trip_base64_values() {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE blobs (id BLOB PRIMARY KEY, payload BLOB, note TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let database = DatabasePool::Any(pool);
+        let insert = RowMutationRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            table: "blobs".into(),
+            values: BTreeMap::from([
+                ("id".into(), Some("AAEC/w==".into())),
+                ("payload".into(), Some("AQID".into())),
+                ("note".into(), Some("first".into())),
+            ]),
+        };
+        assert_eq!(
+            insert_row(&database, DatabaseType::Sqlite, &insert, false)
+                .await
+                .unwrap(),
+            1
+        );
+        let read = TableDataRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            table: "blobs".into(),
+            page: 1,
+            page_size: 10,
+            filters: vec![],
+            search: None,
+            sort: None,
+        };
+        let page = get_table_data(&database, DatabaseType::Sqlite, &read, false)
+            .await
+            .unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].values["id"], serde_json::json!("AAEC/w=="));
+        assert_eq!(page.rows[0].values["payload"], serde_json::json!("AQID"));
+        let update = UpdateRowRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            table: "blobs".into(),
+            values: BTreeMap::from([("payload".into(), Some("BAUG".into()))]),
+            key_values: BTreeMap::from([("id".into(), Some("AAEC/w==".into()))]),
+        };
+        assert_eq!(
+            update_row(&database, DatabaseType::Sqlite, &update, false)
+                .await
+                .unwrap(),
+            1
+        );
+        let page = get_table_data(&database, DatabaseType::Sqlite, &read, false)
+            .await
+            .unwrap();
+        assert_eq!(page.rows[0].values["payload"], serde_json::json!("BAUG"));
+        let delete = DeleteRowsRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            table: "blobs".into(),
+            key_values: vec![BTreeMap::from([("id".into(), Some("AAEC/w==".into()))])],
+        };
+        assert_eq!(
+            delete_rows(&database, DatabaseType::Sqlite, &delete, false)
+                .await
+                .unwrap(),
+            1
+        );
+        let page = get_table_data(&database, DatabaseType::Sqlite, &read, false)
+            .await
+            .unwrap();
+        assert!(page.rows.is_empty());
     }
 
     #[test]

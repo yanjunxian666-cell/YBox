@@ -10,7 +10,9 @@ import type { SpeedTestNode } from "../toolbox/speed-test-api";
 import { buildRequest, sendRequest } from "../testing/http-client";
 import { activeVariables, readEnvironments } from "../testing/environments";
 import { applyExtractions } from "../testing/extractions";
+import { collectSetCookies, mergeCookies, readCookies } from "../testing/cookies";
 import { evaluateCase, readCases, resolveDraft, type Environment, type Outcome } from "../testing/test-cases";
+import { writeTestingSection } from "../testing/testing-storage";
 import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./agent";
 
 const sections = ["home", "database", "operations", "testing", "services", "toolbox", "settings"] as const;
@@ -269,11 +271,15 @@ function variablesFrom(value: unknown): Environment {
 async function runCase(entry: ReturnType<typeof findCase>, args: Record<string, unknown>) {
   const baseVariables = { ...activeVariables(readEnvironments()), ...variablesFrom(args.variables) };
   const resolved = resolveDraft(entry.draft, baseVariables);
-  const request = buildRequest(resolved);
+  const request = mergeCookies(buildRequest(resolved), readCookies());
   const outcome: Outcome = await sendRequest(request).then(
     (response) => ({ response }),
     (error) => ({ error: error instanceof Error ? error.message : String(error) }),
   );
+  if (outcome.response && outcome.response.headers.some(({ name }) => name.toLowerCase() === "set-cookie")) {
+    const nextCookies = collectSetCookies(readCookies(), request.url, outcome.response);
+    void writeTestingSection("cookies", nextCookies);
+  }
   const result = evaluateCase(entry, outcome);
   if (outcome.response && entry.extractions?.length) {
     result.extractions = applyExtractions(entry.extractions, outcome.response, baseVariables).outcomes;

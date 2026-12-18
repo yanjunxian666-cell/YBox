@@ -1,3 +1,4 @@
+import { sensitive } from "./capture-mask";
 import type { HttpResponse } from "./http-client";
 
 export type AssertionType = "status" | "header" | "json" | "regex" | "text" | "duration" | "size";
@@ -65,6 +66,7 @@ export interface AssertionOutcome {
   partial?: boolean;
   description: string;
   actual?: string;
+  sensitive?: boolean;
 }
 
 export function validateAssertions(assertions: Assertion[]): string | undefined {
@@ -118,9 +120,11 @@ function compareValue(actual: unknown, operator: ValueOperator, expected: string
   if (operator === "exists") return actual !== undefined;
   const text = typeof actual === "string"
     ? actual
-    : actual !== null && typeof actual === "object"
-      ? JSON.stringify(actual)
-      : String(actual ?? "");
+    : actual === null
+      ? "null"
+      : typeof actual === "object"
+        ? JSON.stringify(actual)
+        : String(actual);
   return operator === "equals" ? text === expected : text.includes(expected);
 }
 
@@ -141,10 +145,18 @@ export function readJsonPath(root: unknown, path: string): { found: boolean; val
       if (!Array.isArray(current) || token >= current.length) return { found: false, value: undefined };
       current = current[token];
     } else {
-      if (current === null || typeof current !== "object" || !(token in (current as Record<string, unknown>))) {
+      if (current === null || typeof current !== "object") {
         return { found: false, value: undefined };
       }
-      current = (current as Record<string, unknown>)[token];
+      if (Array.isArray(current)) {
+        if (!/^\d+$/.test(token)) return { found: false, value: undefined };
+        const arrayIndex = Number(token);
+        if (arrayIndex >= current.length) return { found: false, value: undefined };
+        current = current[arrayIndex];
+      } else {
+        if (!Object.hasOwn(current, token)) return { found: false, value: undefined };
+        current = (current as Record<string, unknown>)[token];
+      }
     }
   }
   return { found: true, value: current };
@@ -175,6 +187,7 @@ export function evaluateAssertions(assertions: Assertion[], response: HttpRespon
           passed,
           description: `响应头 ${assertion.name.trim()} ${operatorLabels[assertion.operator]}${assertion.operator === "exists" ? "" : `「${assertion.value}」`}`,
           actual: actual ?? "缺失",
+          sensitive: sensitive(assertion.name),
         };
       }
       case "json": {
@@ -197,6 +210,7 @@ export function evaluateAssertions(assertions: Assertion[], response: HttpRespon
           passed,
           description: `JSON ${assertion.path} ${operatorLabels[assertion.operator]}${assertion.operator === "exists" ? "" : `「${assertion.value}」`}`,
           actual,
+          sensitive: sensitive(assertion.path),
         };
       }
       case "regex": {

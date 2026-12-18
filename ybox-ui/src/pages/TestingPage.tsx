@@ -11,6 +11,7 @@ import { Input, Select, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
 import {
   buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests, sendRequest,
+  stripClientManagedHeaders,
   type CodeLanguage, type HttpMethod, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
 } from "../components/testing/http-client";
 import {
@@ -29,11 +30,12 @@ import {
 import { applyExtractions, cloneExtractions, validateExtractions, type Extraction } from "../components/testing/extractions";
 import { activeEnvironment, activeVariables, readEnvironments, type EnvironmentState } from "../components/testing/environments";
 import { collectSetCookies, mergeCookies, readCookies, type StoredCookie } from "../components/testing/cookies";
+import { mask, maskUrl } from "../components/testing/capture-mask";
 import { writeTestingSection } from "../components/testing/testing-storage";
 import { exportSavedRequests, parseSavedRequests } from "../components/testing/collection";
 import type { DataRow } from "../components/testing/data-driven";
 import {
-  caseAssertions, caseGroups, evaluateCase, readCaseReports, readCases, resolveDraft, snapshotCaseDraft, variableNamePattern,
+  caseAssertions, caseGroups, evaluateCase, maskDataRow, readCaseReports, readCases, resolveDraft, sanitizeReport, snapshotCaseDraft, variableNamePattern,
   type CaseGroup, type CaseReport, type CaseResult, type Environment, type Outcome, type RunOptions, type SavedCase,
 } from "../components/testing/test-cases";
 
@@ -74,6 +76,8 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+const managedHeaderPattern = /(^|\n)\s*(?:host|connection|content-length|keep-alive|proxy-authorization|te|trailer|transfer-encoding|upgrade)\s*:/i;
+
 export function TestingPage({ visible = true, view: controlledView, onViewChange }: {
   visible?: boolean;
   view?: TestingView;
@@ -95,6 +99,8 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const captureScope = useRef({ active: false });
   const [cases, setCases] = useState(readCases);
   const [reports, setReports] = useState(readCaseReports);
+  const reportsRef = useRef(reports);
+  reportsRef.current = reports;
   const [environmentState, setEnvironmentState] = useState(readEnvironments);
   const environmentRef = useRef(environmentState);
   const variables = useMemo(() => activeVariables(environmentState), [environmentState]);
@@ -109,7 +115,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [caseOpen, setCaseOpen] = useState(false);
   const [caseName, setCaseName] = useState("");
   const [caseGroup, setCaseGroup] = useState<CaseGroup>("positive");
-  const [assertions, setAssertions] = useState<Assertion[]>(() => [newAssertion("status"), newAssertion("text")]);
+  const [assertions, setAssertions] = useState<Assertion[]>(() => [newAssertion("status")]);
   const [extractions, setExtractions] = useState<Extraction[]>([]);
   const [testRun, setTestRun] = useState<TestRun | null>(null);
   const [assertionsOpen, setAssertionsOpen] = useState(false);
@@ -131,7 +137,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [codeLang, setCodeLang] = useState<CodeLanguage>("curl");
   const [codeText, setCodeText] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [history, setHistory] = useState(readRequestHistory);
+  const [history, setHistory] = useState<RequestHistoryEntry[]>(() => readRequestHistory().map((entry) => ({ ...entry, url: maskUrl(entry.url) })));
   const [cookieOpen, setCookieOpen] = useState(false);
   const [cookieTab, setCookieTab] = useState<"jar" | "request">("request");
   const [cookieRows, setCookieRows] = useState<KeyValueRow[]>([]);
@@ -151,15 +157,18 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     return !search || `${entry.name} ${entry.draft.method} ${entry.draft.url}`.toLowerCase().includes(search);
   });
 
-  const updateEnvironmentState = (next: EnvironmentState) => {
+  const updateEnvironmentState = (next: EnvironmentState): Promise<boolean> => {
     environmentRef.current = next;
     setEnvironmentState(next);
-    writeTestingSection("environments", next);
+    return writeTestingSection("environments", next).then((ok) => {
+      if (!ok) toast.error("环境变量无法保存到本机。");
+      return ok;
+    });
   };
 
   const updateActiveVariables = (nextVariables: Environment) => {
     const current = environmentRef.current;
-    updateEnvironmentState({
+    return updateEnvironmentState({
       ...current,
       environments: current.environments.map((entry) => entry.id === current.activeId ? { ...entry, variables: nextVariables } : entry),
     });
@@ -168,7 +177,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const updateCookies = (next: StoredCookie[]) => {
     cookiesRef.current = next;
     setCookies(next);
-    writeTestingSection("cookies", next);
+    void writeTestingSection("cookies", next).then((ok) => {
+      if (!ok) toast.error("Cookie Jar 无法保存到本机。");
+    });
   };
 
   useEffect(() => {
@@ -246,11 +257,13 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       at: new Date().toISOString(),
       name: requestName(target),
       method: target.method,
-      url: target.url.trim(),
+      url: maskUrl(target.url.trim()),
     };
     const next = [entry, ...history].slice(0, 50);
     setHistory(next);
-    writeTestingSection("request_history", next);
+    void writeTestingSection("request_history", next).then((ok) => {
+      if (!ok) toast.error("请求历史无法保存到本机。");
+    });
   };
 
   const send = async (event: FormEvent<HTMLFormElement>) => {
@@ -295,7 +308,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       setRawOpen(false);
       setRawError("");
       setResults((current) => ({ ...current, [draft.id]: undefined }));
-      toast.success("已导入报文");
+      toast.success(managedHeaderPattern.test(value) ? "已导入报文，已忽略由客户端管理的请求头" : "已导入报文");
     } catch (error) {
       setRawError(message(error));
     }
@@ -346,15 +359,16 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     setSaveOpen(true);
   };
 
-  const saveRequestToCollection = () => {
+  const saveRequestToCollection = async () => {
     try {
       const name = saveName.trim();
       if (!name) throw new Error("请输入请求名称。");
+      if (savedRequests.length >= 100) throw new Error("我的集合已达到 100 条上限，请先删除部分请求。");
       const snapshot = snapshotCaseDraft(draft, variables);
       const entry: SavedRequest = { id: crypto.randomUUID(), name, at: new Date().toISOString(), draft: { ...snapshot, name } };
-      const next = [entry, ...savedRequests].slice(0, 100);
+      const next = [entry, ...savedRequests];
+      if (!(await writeTestingSection("saved_requests", next))) throw new Error("集合无法保存到本机。");
       setSavedRequests(next);
-      writeTestingSection("saved_requests", next);
       setSaveOpen(false);
       toast.success("已保存到我的集合");
     } catch (error) {
@@ -362,22 +376,28 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }
   };
 
-  const removeSavedRequest = (id: string) => {
+  const removeSavedRequest = async (id: string) => {
     const next = savedRequests.filter((entry) => entry.id !== id);
+    if (!(await writeTestingSection("saved_requests", next))) {
+      toast.error("无法保存集合到本机。");
+      return;
+    }
     setSavedRequests(next);
-    writeTestingSection("saved_requests", next);
     if (editingSavedId === id) setEditingSavedId(undefined);
   };
 
-  const renameSavedRequest = (id: string) => {
+  const renameSavedRequest = async (id: string) => {
     const name = editingSavedName.trim();
     if (!name) {
       toast.error("请输入请求名称。");
       return;
     }
     const next = savedRequests.map((entry) => entry.id === id ? { ...entry, name, draft: { ...entry.draft, name } } : entry);
+    if (!(await writeTestingSection("saved_requests", next))) {
+      toast.error("无法保存集合到本机。");
+      return;
+    }
     setSavedRequests(next);
-    writeTestingSection("saved_requests", next);
     setEditingSavedId(undefined);
     setEditingSavedName("");
     toast.success("已重命名请求");
@@ -390,10 +410,17 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     try {
       if (file.size > 2_000_000) throw new Error("集合文件不能超过 2 MB。");
       const parsed = parseSavedRequests(await file.text());
-      const next = [...parsed.requests, ...savedRequests].slice(0, 100);
+      const available = Math.max(0, 100 - savedRequests.length);
+      const accepted = parsed.requests.slice(0, available);
+      const dropped = parsed.requests.length - accepted.length;
+      if (!accepted.length) {
+        toast.error(`已有 ${savedRequests.length} 条请求，已达到 100 条上限，无法继续导入。`);
+        return;
+      }
+      const next = [...accepted, ...savedRequests];
+      if (!(await writeTestingSection("saved_requests", next))) throw new Error("集合无法保存到本机。");
       setSavedRequests(next);
-      writeTestingSection("saved_requests", next);
-      toast.success(`已导入 ${parsed.requests.length} 条请求${parsed.skipped ? `，跳过 ${parsed.skipped} 条无效记录` : ""}`);
+      toast.success(`已导入 ${accepted.length} 条请求${dropped ? `，因达到 100 条上限跳过 ${dropped} 条` : ""}${parsed.skipped ? `，跳过 ${parsed.skipped} 条无效或超限记录` : ""}`);
     } catch (error) {
       toast.error(message(error));
     }
@@ -423,7 +450,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const clearHistory = () => {
     setHistory([]);
-    writeTestingSection("request_history", []);
+    void writeTestingSection("request_history", []).then((ok) => {
+      if (!ok) toast.error("请求历史无法保存到本机。");
+    });
   };
 
   const openCookies = () => {
@@ -465,7 +494,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     setVariablesOpen(true);
   };
 
-  const saveVariables = () => {
+  const saveVariables = async () => {
     const defined = variableRows.map(({ name, value }) => [name.trim(), value] as const).filter(([name, value]) => name || value);
     if (defined.some(([name]) => !variableNamePattern.test(name))) {
       setVariableError("变量名请以字母或下划线开头，可包含字母、数字、下划线、点和连字符。");
@@ -475,9 +504,14 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       setVariableError("变量名不能重复。");
       return;
     }
-    updateActiveVariables(Object.fromEntries(defined));
-    setVariablesOpen(false);
-    toast.success(`已保存环境「${activeEnvName}」的变量`);
+    if (defined.length > 50) {
+      setVariableError("当前环境最多支持 50 个变量。");
+      return;
+    }
+    if (await updateActiveVariables(Object.fromEntries(defined))) {
+      setVariablesOpen(false);
+      toast.success(`已保存环境「${activeEnvName}」的变量`);
+    }
   };
 
   const applyCurl = (value: string) => {
@@ -487,7 +521,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       setImportOpen(false);
       setImportError("");
       setResults((current) => ({ ...current, [draft.id]: undefined }));
-      toast.success("已导入请求");
+      toast.success(managedHeaderPattern.test(value) ? "已导入请求，已忽略由客户端管理的请求头" : "已导入请求");
     } catch (error) {
       setImportOpen(true);
       setImportValue(value);
@@ -508,38 +542,62 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     return cloneAssertions(assertions);
   };
 
-  const persistCases = (next: SavedCase[]) => {
+  const persistCases = async (next: SavedCase[]): Promise<boolean> => {
     try {
-      if (!writeTestingSection("cases", next)) throw new Error("无法保存测试用例");
+      if (!(await writeTestingSection("cases", next))) throw new Error("无法保存测试用例");
       setCases(next);
       return true;
     } catch {
-      toast.error("无法保存测试用例");
+      toast.error("无法保存测试用例到本机。");
       return false;
     }
   };
 
-  const persistReports = (next: CaseReport[]) => {
+  const applyReports = (next: CaseReport[]) => {
+    reportsRef.current = next;
     setReports(next);
-    if (!writeTestingSection("reports", next)) toast.error("报告无法保存到本机。");
   };
 
-  const updateCase = (entry: SavedCase) => {
-    if (persistCases(cases.map((item) => item.id === entry.id ? entry : item))) toast.success("已更新测试用例");
+  const persistReports = async (next: CaseReport[], failureMessage = "报告无法保存到本机。"): Promise<boolean> => {
+    applyReports(next);
+    const ok = await writeTestingSection("reports", next);
+    if (!ok) toast.error(failureMessage);
+    return ok;
   };
 
-  const importCases = (entries: SavedCase[], skipped: number) => {
-    if (persistCases([...entries, ...cases].slice(0, 500))) {
-      toast.success(`已导入 ${entries.length} 条测试用例${skipped ? `，跳过 ${skipped} 条无效记录` : ""}`);
+  const updateCase = async (entry: SavedCase): Promise<boolean> => {
+    const ok = await persistCases(cases.map((item) => item.id === entry.id ? entry : item));
+    if (ok) toast.success("已更新测试用例");
+    return ok;
+  };
+
+  const importCases = async (entries: SavedCase[], skipped: number) => {
+    const available = Math.max(0, 500 - cases.length);
+    const accepted = entries.slice(0, available);
+    const dropped = entries.length - accepted.length;
+    if (!accepted.length) {
+      toast.error(`已有 ${cases.length} 条用例，已达到 500 条上限，无法继续导入。`);
+      return;
+    }
+    if (await persistCases([...accepted, ...cases])) {
+      toast.success(`已导入 ${accepted.length} 条测试用例${dropped ? `，因达到 500 条上限跳过 ${dropped} 条` : ""}${skipped ? `，跳过 ${skipped} 条无效或超限记录` : ""}`);
     }
   };
 
+  const duplicateCase = (entry: SavedCase) => {
+    if (cases.length >= 500) {
+      toast.error("测试用例已达到 500 条上限，请先删除部分用例。");
+      return;
+    }
+    void persistCases([{ ...entry, id: crypto.randomUUID(), name: `${entry.name} 副本` }, ...cases]);
+  };
+
   const deleteReport = (id: string) => {
-    persistReports(reports.filter((report) => report.id !== id));
+    void persistReports(reportsRef.current.filter((report) => report.id !== id));
   };
 
   const clearReports = () => {
-    persistReports([]);
+    void persistReports([]);
   };
 
   const openCaseDialog = () => {
@@ -549,10 +607,11 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     setCaseOpen(true);
   };
 
-  const saveCase = () => {
+  const saveCase = async () => {
     try {
       const name = caseName.trim();
       if (!name) throw new Error("请输入用例名称。");
+      if (cases.length >= 500) throw new Error("测试用例已达到 500 条上限，请先删除部分用例。");
       const checked = getCheckedAssertions();
       const extractionError = validateExtractions(extractions);
       if (extractionError) throw new Error(extractionError);
@@ -571,7 +630,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         expectedText: textAssertion?.type === "text" ? textAssertion.value : "",
         expectedDurationMs: durationAssertion?.type === "duration" ? Math.round(Number(durationAssertion.maxMs)) : undefined,
       };
-      if (persistCases([next, ...cases])) {
+      if (await persistCases([next, ...cases])) {
         setCaseOpen(false);
         toast.success("已保存测试用例");
       }
@@ -617,7 +676,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             result.extractions = applied.outcomes;
             if (!row) {
               const current = environmentRef.current;
-              updateEnvironmentState({
+              void updateEnvironmentState({
                 ...current,
                 environments: current.environments.map((item) => item.id === current.activeId ? { ...item, variables: runVariables } : item),
               });
@@ -629,7 +688,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
               id: `${entry.id}#${rowIndex + 1}`,
               caseId: entry.id,
               dataRow: rowIndex + 1,
-              data: row,
+              data: maskDataRow(row),
             };
           }
           results.push(result);
@@ -645,17 +704,16 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       batch.current = null;
       setBatchRunning(false);
       setSuiteProgress(undefined);
-      const report: CaseReport = {
+      const report: CaseReport = sanitizeReport({
         id: crypto.randomUUID(),
         date,
         total,
         results,
         options,
         ...(dataRows?.length ? { dataRows: dataRows.length } : {}),
-      };
-      const next = [report, ...reports].slice(0, 30);
-      setReports(next);
-      if (!writeTestingSection("reports", next)) toast.error("报告已生成，但无法保存到本机。");
+      });
+      const next = [report, ...reportsRef.current].slice(0, 30);
+      await persistReports(next, "报告已生成，但无法保存到本机。");
       if (stoppedByFailure) toast.info("用例失败，已按策略停止后续运行");
     }
   };
@@ -678,9 +736,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const replayCapture = (entry: CaptureEntry) => {
     const base = newDraft();
-    const headers = entry.request.headers
-      .filter(({ name }) => !["content-type", "content-length", "host"].includes(name.toLowerCase()))
-      .map(({ name, value }) => ({ id: crypto.randomUUID(), enabled: true, name, value }));
+    const withoutContentType = entry.request.headers.filter(({ name }) => name.toLowerCase() !== "content-type");
+    const filtered = stripClientManagedHeaders(withoutContentType);
+    const ignoredManaged = filtered.length !== withoutContentType.length;
+    const headers = filtered.map(({ name, value }) => ({ id: crypto.randomUUID(), enabled: true, name, value }));
     const contentType = entry.request.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
     let bodyType: RequestDraft["bodyType"] = "none";
     let body = entry.request.body ?? "";
@@ -693,7 +752,8 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     addDraft({ ...base, method: entry.request.method, url: entry.request.url, headers, bodyType, body });
     setView("request");
     const masked = entry.request.url.includes("••••••••") || entry.request.headers.some(({ value }) => value.includes("••••••••"));
-    toast.success(masked ? "已在 API 请求中打开，脱敏字段请重新填写" : "已在 API 请求中打开");
+    const notes = [masked ? "脱敏字段请重新填写" : "", ignoredManaged ? "已忽略由客户端管理的请求头" : ""].filter(Boolean);
+    toast.success(notes.length ? `已在 API 请求中打开，${notes.join("；")}` : "已在 API 请求中打开");
   };
 
   return (
@@ -906,9 +966,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
             setSuiteProgress((current) => current && { ...current, stopping: true });
           }}
           onUpdate={updateCase}
-          onDelete={(id) => persistCases(cases.filter((entry) => entry.id !== id))}
-          onDuplicate={(entry) => persistCases([{ ...entry, id: crypto.randomUUID(), name: `${entry.name} 副本` }, ...cases])}
-          onImport={importCases}
+          onDelete={(id) => void persistCases(cases.filter((entry) => entry.id !== id))}
+          onDuplicate={duplicateCase}
+          onImport={(entries, skipped) => void importCases(entries, skipped)}
           onDeleteReport={deleteReport}
           onClearReports={clearReports}
           onEnvironmentsChange={updateEnvironmentState}
@@ -923,7 +983,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         <Textarea aria-label="HTTP 请求报文" value={rawValue} onChange={(event) => setRawValue(event.target.value)} className="min-h-40 resize-y font-mono" placeholder={'GET https://example.com HTTP/1.1\nHost: example.com'} />
         {rawError && <p className="mt-2 text-xs text-danger" role="alert">{rawError}</p>}
       </Modal>
-      <Modal open={saveOpen} onOpenChange={setSaveOpen} title="保存到我的集合" description="请求保存在当前设备，授权字段会从保存内容中移除。" className="max-w-md" footer={<Button variant="default" onClick={saveRequestToCollection}>保存</Button>}>
+      <Modal open={saveOpen} onOpenChange={setSaveOpen} title="保存到我的集合" description="请求保存在当前设备，授权字段会从保存内容中移除。" className="max-w-md" footer={<Button variant="default" onClick={() => void saveRequestToCollection()}>保存</Button>}>
         <label className="grid gap-2 text-xs">请求名称<Input value={saveName} onChange={(event) => setSaveName(event.target.value)} /></label>
       </Modal>
       <Modal open={collectionOpen} onOpenChange={(open) => { setCollectionOpen(open); if (!open) { setEditingSavedId(undefined); setEditingSavedName(""); } }} title="我的集合" className="max-w-2xl">
@@ -953,14 +1013,14 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                 </div>
                 {editingSavedId === entry.id ? (
                   <>
-                    <Button size="sm" variant="default" onClick={() => renameSavedRequest(entry.id)}>保存</Button>
+                    <Button size="sm" variant="default" onClick={() => void renameSavedRequest(entry.id)}>保存</Button>
                     <Button size="sm" variant="ghost" onClick={() => setEditingSavedId(undefined)}>取消</Button>
                   </>
                 ) : (
                   <>
                     <Button size="sm" onClick={() => openSavedRequest(entry)}>打开</Button>
                     <Button size="icon-sm" variant="ghost" aria-label={`重命名 ${entry.name}`} title="重命名" onClick={() => { setEditingSavedId(entry.id); setEditingSavedName(entry.name); }}><Pencil className="size-3.5" /></Button>
-                    <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} onClick={() => removeSavedRequest(entry.id)}><Trash2 className="size-3.5" /></Button>
+                    <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} onClick={() => void removeSavedRequest(entry.id)}><Trash2 className="size-3.5" /></Button>
                   </>
                 )}
               </li>
@@ -1059,7 +1119,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           </>
         )}
       </Modal>
-      <Modal open={variablesOpen} onOpenChange={setVariablesOpen} title="环境变量" description={`编辑当前环境「${activeEnvName}」的变量；在 URL、参数、请求头等位置使用 {{变量名}} 引用。多环境切换与导入导出请在「测试用例 → 环境变量」中操作。`} className="max-w-lg" footer={<Button variant="default" onClick={saveVariables}>保存变量</Button>}>
+      <Modal open={variablesOpen} onOpenChange={setVariablesOpen} title="环境变量" description={`编辑当前环境「${activeEnvName}」的变量；在 URL、参数、请求头等位置使用 {{变量名}} 引用。多环境切换与导入导出请在「测试用例 → 环境变量」中操作。`} className="max-w-lg" footer={<Button variant="default" onClick={() => void saveVariables()}>保存变量</Button>}>
         <div className="space-y-2">
           {variableRows.map((row, index) => (
             <div key={row.id} className="flex items-center gap-2">
@@ -1072,7 +1132,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         </div>
         {variableError && <p className="mt-2 text-xs text-danger" role="alert">{variableError}</p>}
       </Modal>
-      <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-xl" footer={<Button variant="default" onClick={saveCase}>保存用例</Button>}>
+      <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-xl" footer={<Button variant="default" onClick={() => void saveCase()}>保存用例</Button>}>
         <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={caseName} onChange={(event) => setCaseName(event.target.value)} /></label>
         <label className="mb-4 grid gap-2 text-xs">用例分组
           <Select value={caseGroup} onChange={(event) => setCaseGroup(event.target.value as CaseGroup)}>
@@ -1109,7 +1169,7 @@ function TestRunPanel({ run }: { run: TestRun }) {
             passed={outcomeItem.passed}
             partial={outcomeItem.partial}
             description={outcomeItem.description}
-            actual={outcomeItem.passed ? undefined : outcomeItem.actual}
+            actual={outcomeItem.passed ? undefined : outcomeItem.sensitive ? mask : outcomeItem.actual}
           />
         ))}
       </div>

@@ -8,6 +8,7 @@ import { Input, Select, Textarea } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import {
   columnDefaultValue,
+  columnPlaceholder,
   hasRowIdentity,
   isBooleanColumn,
   isGeneratedOnInsert,
@@ -52,7 +53,7 @@ export function RowEditorDialog({
         columns
           .filter((column) => target?.mode === "update" && target.row
             ? target.row.values[column.name] === null || target.row.values[column.name] === undefined
-            : isGeneratedOnInsert(column, keyColumns))
+            : isGeneratedOnInsert(column))
           .map((column) => column.name),
       ),
   );
@@ -82,22 +83,24 @@ export function RowEditorDialog({
       name,
       nullFields.has(name) ? null : (values[name] ?? ""),
     ] as const).filter(([name, value]) => target.mode === "insert"
-      ? value !== "" && !(value === null && columns.some(c => c.name === name && isGeneratedOnInsert(c, keyColumns)))
+      ? value !== "" && !(value === null && columns.some(c => c.name === name && isGeneratedOnInsert(c)))
       : value !== serializeCellValue(target.row?.values[name]));
     const submittedValues = Object.fromEntries(changes);
     if (target.mode === "update" && changes.length === 0) {
       setValidationError("没有需要保存的更改。");
       return;
     }
-    const missing = columns.filter(
-      (column) =>
-        !column.nullable &&
-        (target.mode === "update"
-          ? Object.hasOwn(submittedValues, column.name)
-          : !isGeneratedOnInsert(column, keyColumns)) &&
-        !nullFields.has(column.name) &&
-        !values[column.name]?.trim(),
-    );
+    const missing = columns.filter((column) => {
+      if (column.nullable || nullFields.has(column.name) || values[column.name]?.trim()) return false;
+      if (target.mode === "insert") {
+        if (isGeneratedOnInsert(column)) return false;
+        if (column.default_value !== undefined && column.default_value !== null && column.default_value !== "") {
+          return false;
+        }
+        return true;
+      }
+      return Object.hasOwn(submittedValues, column.name);
+    });
     if (missing.length > 0) {
       setValidationError(`必填字段不能为空：${missing.map((column) => column.name).join("、")}`);
       return;
@@ -125,7 +128,7 @@ export function RowEditorDialog({
       title={target.mode === "insert" ? "新增记录" : "编辑记录"}
       description={
         target.mode === "insert"
-          ? "未填写且可为 NULL 的字段将使用 NULL；自增字段请留空。"
+          ? "未填写且可为 NULL 的字段将使用 NULL，带默认值的字段将使用数据库默认值；自增字段请留空。"
           : "更新通过完整主键定位当前行，只保存修改过的字段。"
       }
       className="max-w-2xl"
@@ -186,8 +189,32 @@ export function RowEditorDialog({
               </span>
               <span>
                 {isBooleanColumn(column) ? (
-                  <Select value={nullFields.has(column.name) ? "" : value} onChange={(event) => setValue(column, event.target.value)} disabled={disabled || nullFields.has(column.name)}>
-                    <option value="">NULL</option>
+                  <Select
+                    value={nullFields.has(column.name) ? "" : value}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (next === "") {
+                        if (column.nullable) {
+                          setNullFields((current) => new Set(current).add(column.name));
+                        }
+                        setValue(column, "");
+                      } else {
+                        setNullFields((current) => {
+                          if (!current.has(column.name)) return current;
+                          const copy = new Set(current);
+                          copy.delete(column.name);
+                          return copy;
+                        });
+                        setValue(column, next);
+                      }
+                    }}
+                    disabled={disabled || nullFields.has(column.name)}
+                  >
+                    {column.nullable ? (
+                      <option value="">NULL</option>
+                    ) : column.default_value !== undefined && column.default_value !== null && column.default_value !== "" ? (
+                      <option value="">默认</option>
+                    ) : null}
                     <option value="1">true</option>
                     <option value="0">false</option>
                   </Select>
@@ -197,14 +224,14 @@ export function RowEditorDialog({
                     onChange={(event) => setValue(column, event.target.value)}
                     disabled={disabled || nullFields.has(column.name)}
                     rows={2}
-                    placeholder={column.nullable ? "NULL" : "必填"}
+                    placeholder={columnPlaceholder(column, target.mode === "insert")}
                   />
                 ) : (
                   <Input
                     value={value}
                     onChange={(event) => setValue(column, event.target.value)}
                     disabled={disabled || nullFields.has(column.name)}
-                    placeholder={column.nullable ? "NULL" : "必填"}
+                    placeholder={columnPlaceholder(column, target.mode === "insert")}
                   />
                 )}
                 {target.mode === "update" && isKey && (

@@ -42,7 +42,7 @@ describe("HAR export", () => {
     expect(item.time).toBe(42);
     expect(item.request.method).toBe("POST");
     expect(item.request.queryString).toEqual([{ name: "page", value: "2" }, { name: "size", value: "10" }]);
-    expect(item.request.cookies).toEqual([{ name: "sid", value: "abc" }, { name: "theme", value: "dark" }]);
+    expect(item.request.cookies).toEqual([{ name: "sid", value: "••••••••" }, { name: "theme", value: "••••••••" }]);
     expect(item.request.postData).toEqual({ mimeType: "application/json", text: "{\"name\":\"demo\"}" });
     expect(item.response.status).toBe(201);
     expect(item.response.content).toEqual({ size: 8, mimeType: "application/json; charset=utf-8", text: "{\"id\":1}" });
@@ -79,6 +79,27 @@ describe("HAR export", () => {
     expect(item.at.toISOString()).toBe("2026-12-17T08:00:00.000Z");
   });
 
+  it("masks sensitive JSON fields in request and response bodies", () => {
+    const sensitiveEntry = entry({
+      request: {
+        ...entry().request,
+        body: "{\"username\":\"alice\",\"password\":\"secret\"}",
+      },
+      outcome: {
+        response: {
+          ...entry().outcome.response!,
+          body: "{\"token\":\"abc\",\"ok\":true}",
+        },
+      },
+    });
+    const parsed = parseHar(harJson([sensitiveEntry]));
+    expect(parsed.entries[0].request.body).toBe("{\"username\":\"alice\",\"password\":\"••••••••\"}");
+    expect(parsed.entries[0].outcome.response?.body).toBe("{\"token\":\"••••••••\",\"ok\":true}");
+    const exported = harJson([sensitiveEntry]);
+    expect(exported).not.toContain("secret");
+    expect(exported).not.toContain("abc");
+  });
+
   it("imports failed HAR entries and skips invalid ones", () => {
     const failed = entry({ request: { ...entry().request, headers: [] }, outcome: { error: "连接失败" } });
     const parsed = parseHar(harJson([failed]));
@@ -86,5 +107,19 @@ describe("HAR export", () => {
     expect(() => parseHar("{")).toThrow("JSON");
     expect(() => parseHar(JSON.stringify({ log: {} }))).toThrow("log.entries");
     expect(() => parseHar(JSON.stringify({ log: { entries: [{ request: { method: "BAD", url: "ftp://x" } }] } }))).toThrow("没有可导入");
+  });
+
+  it("masks request URLs in failed HAR error details", () => {
+    const rawUrl = "https://example.com/api?token=abc";
+    const parsed = parseHar(JSON.stringify({
+      log: {
+        entries: [{
+          request: { method: "GET", url: rawUrl, headers: [] },
+          response: { status: 0, _error: `请求 ${rawUrl} 失败` },
+        }],
+      },
+    }));
+    expect(parsed.entries[0].outcome.error).not.toContain("abc");
+    expect(parsed.entries[0].outcome.error).toContain("token=••••••••");
   });
 });

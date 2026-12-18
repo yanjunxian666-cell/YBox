@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqlWorkspace } from "./SqlWorkspace";
-import { isUnsafeSql, splitSqlStatements } from "./sql-utils";
+import { isUnsafeSql, splitSqlStatements, sqlStatementCategory } from "./sql-utils";
 
 vi.mock("monaco-editor", () => ({}));
 vi.mock("./SqlCodeEditor", () => ({
@@ -21,6 +21,15 @@ vi.mock("../../services/tauri", () => ({
 
 afterEach(() => localStorage.clear());
 
+it("handles MySQL hash comments, routine bodies and custom delimiters", () => {
+  expect(splitSqlStatements("# note; drop\nSELECT 1; SELECT 2", "mysql")).toEqual(["# note; drop\nSELECT 1", "SELECT 2"]);
+  const routine = "CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND";
+  expect(splitSqlStatements(`${routine}; SELECT 3;`, "mysql")).toEqual([routine, "SELECT 3"]);
+  const delimited = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\nSELECT 2;";
+  expect(splitSqlStatements(delimited, "mysql")).toEqual(["CREATE PROCEDURE p() BEGIN SELECT 1; END", "SELECT 2"]);
+  expect(sqlStatementCategory("#note\nSELECT 1")).toBe("read");
+});
+
 it("keeps PostgreSQL dollar-quoted strings and function bodies together", () => {
   const body = "CREATE FUNCTION fixture() RETURNS text AS $body$ BEGIN RETURN $$one;two$$; END; $body$ LANGUAGE plpgsql";
   const select = "SELECT $$three;four$$, $tag$five;-- six$tag$, sample$label$ FROM items";
@@ -29,8 +38,8 @@ it("keeps PostgreSQL dollar-quoted strings and function bodies together", () => 
 });
 
 it("flushes the last draft on a database switch or disconnect without overwriting another draft", () => {
-  const primaryKey = "ybox.sql-draft.fixture.primary.default.tab.query";
-  const analyticsKey = "ybox.sql-draft.fixture.analytics.default.tab.query";
+  const primaryKey = "ybox.sql-draft.fixture.primary.tab.query";
+  const analyticsKey = "ybox.sql-draft.fixture.analytics.tab.query";
   localStorage.setItem(primaryKey, "SELECT 1");
   localStorage.setItem(analyticsKey, "SELECT 2");
   const queryClient = new QueryClient();
@@ -53,6 +62,25 @@ it("flushes the last draft on a database switch or disconnect without overwritin
   editor.unmount();
 
   expect(localStorage.getItem(analyticsKey)).toBe("");
+});
+
+it("keeps the draft across schema changes and falls back to legacy schema-scoped drafts", () => {
+  const legacyKey = "ybox.sql-draft.fixture.primary.public.tab.query";
+  const storageKey = "ybox.sql-draft.fixture.primary.tab.query";
+  localStorage.setItem(legacyKey, "SELECT legacy");
+  const queryClient = new QueryClient();
+  const workspace = (schema: string) => (
+    <QueryClientProvider client={queryClient}>
+      <SqlWorkspace connectionId="fixture" database="primary" schema={schema} active={false} workspaceTabId="query" />
+    </QueryClientProvider>
+  );
+  const view = render(workspace("public"));
+  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT legacy");
+  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "SELECT edited" } });
+  view.rerender(workspace("app"));
+  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT edited");
+  view.unmount();
+  expect(localStorage.getItem(storageKey)).toBe("SELECT edited");
 });
 
 it("asks before write CTEs, SELECT INTO and EXPLAIN ANALYZE writes", () => {

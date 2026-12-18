@@ -513,7 +513,7 @@ export function AppShell() {
       const selectedDatabase = getActiveDatabase(session);
       const current = useWorkspace.getState();
       if (current.activeConnectionId === before.activeConnectionId && current.database === before.database && current.activeTabId === before.activeTabId) {
-        previousConnection.current = connectionId;
+        previousConnection.current = `${connectionId}:${selectedDatabase}`;
         if (tab.database !== selectedDatabase) current.updateTab(tab.id, { database: selectedDatabase });
         current.setConnection(connectionId, selectedDatabase, tab.schema);
       }
@@ -539,8 +539,9 @@ export function AppShell() {
       previousConnection.current = null;
       return;
     }
-    if (!databaseReady || previousConnection.current === activeConnectionId) return;
-    previousConnection.current = activeConnectionId;
+    const scopeKey = `${activeConnectionId}:${database}`;
+    if (!databaseReady || previousConnection.current === scopeKey) return;
+    previousConnection.current = scopeKey;
     if (activeTab?.connectionId === activeConnectionId && activeTab.database === database) return;
     const existing = tabs.find((tab) => tab.kind !== "redis" && tab.connectionId === activeConnectionId && tab.database === database);
     if (existing) useWorkspace.getState().setActiveTab(existing.id);
@@ -832,9 +833,9 @@ export function AppShell() {
                       <div className={cn("flex min-h-0 flex-1 flex-col", (section === "home" || workbenchShown) && "hidden")}>
                         <div className="relative min-h-0 flex-1">
                           <div className={cn("h-full min-h-0", activeIsRedis && "hidden")}>
-                            {tabs.map((tab) => tab.kind !== "redis" && isInScope(tab) && (
-                              <DatabaseTabPanel key={tab.id} visible={databaseActive && tab.id === activeTab?.id} title={tab.title}>
-                                {renderTab(tab, databaseActive && tab.id === activeTab?.id)}
+                            {tabs.map((tab) => tab.kind !== "redis" && (tab.connectionId === activeConnectionId || isInScope(tab)) && (
+                              <DatabaseTabPanel key={tab.id} visible={databaseActive && tab.id === activeTab?.id && isInScope(tab)} title={tab.title}>
+                                {renderTab(tab, databaseActive && tab.id === activeTab?.id && isInScope(tab))}
                               </DatabaseTabPanel>
                             ))}
                             {!activeIsRedis && activeTab && !isInScope(activeTab) && (

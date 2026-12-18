@@ -14,67 +14,91 @@ export const testingStorageKeys: Record<TestingSection, string> = {
 };
 
 const sections = Object.keys(testingStorageKeys) as TestingSection[];
-const pendingWrites: Partial<Record<TestingSection, Promise<unknown>>> = {};
+const memory = new Map<TestingSection, unknown>();
+const pendingWrites: Partial<Record<TestingSection, Promise<boolean>>> = {};
+let hydrated = false;
 
-function queueBackendWrite(section: TestingSection, data: unknown): Promise<unknown> {
+function readLocal(section: TestingSection): unknown | undefined {
+  try {
+    const raw = localStorage.getItem(testingStorageKeys[section]);
+    if (raw === null) return undefined;
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function queueBackendWrite(section: TestingSection, data: unknown): Promise<boolean> {
+  const run = () => invoke("save_testing_section", { section, data }).then(() => true).catch(() => false);
   const previous = pendingWrites[section];
   if (!previous) {
-    const current = invoke("save_testing_section", { section, data }).catch(() => undefined);
+    const current = run();
     pendingWrites[section] = current;
     void current.finally(() => {
       if (pendingWrites[section] === current) delete pendingWrites[section];
     });
     return current;
   }
-  const next = previous
-    .catch(() => undefined)
-    .then(() => invoke("save_testing_section", { section, data }))
-    .catch(() => undefined);
+  const next = previous.then(run, run);
   pendingWrites[section] = next;
+  void next.finally(() => {
+    if (pendingWrites[section] === next) delete pendingWrites[section];
+  });
   return next;
 }
 
-export function writeTestingSection(section: TestingSection, data: unknown): boolean {
+export function readTestingSection<T>(section: TestingSection, fallback: T): T {
+  if (hydrated) return memory.has(section) ? memory.get(section) as T : fallback;
+  const local = readLocal(section);
+  return local === undefined ? fallback : local as T;
+}
+
+export async function writeTestingSection(section: TestingSection, data: unknown): Promise<boolean> {
+  memory.set(section, data);
   let stored = false;
   try {
     localStorage.setItem(testingStorageKeys[section], JSON.stringify(data));
     stored = true;
   } catch {
-    // localStorage 不可用时仍尝试写入后端存储。
+    // localStorage 仅作为镜像缓存，配额不足时仍可从内存与后端读取。
   }
-  if (isTauri()) {
-    void queueBackendWrite(section, data);
-    return true;
-  }
+  if (isTauri()) return queueBackendWrite(section, data);
   return stored;
 }
 
 export async function hydrateTestingStorage(): Promise<void> {
-  if (!isTauri()) return;
-  let stored: Record<string, unknown>;
+  const migrations: Promise<boolean>[] = [];
+  if (!isTauri()) {
+    for (const section of sections) {
+      const local = readLocal(section);
+      if (local !== undefined) memory.set(section, local);
+    }
+    hydrated = true;
+    return;
+  }
+  let stored: Record<string, unknown> | undefined;
   try {
     stored = await invoke<Record<string, unknown>>("get_testing_data");
   } catch {
-    return;
+    stored = undefined;
   }
-  const migrations: Promise<unknown>[] = [];
   for (const section of sections) {
     if (stored && Object.prototype.hasOwnProperty.call(stored, section)) {
+      const value = stored[section];
+      memory.set(section, value);
       try {
-        localStorage.setItem(testingStorageKeys[section], JSON.stringify(stored[section]));
+        localStorage.setItem(testingStorageKeys[section], JSON.stringify(value));
       } catch {
-        // 忽略 localStorage 写入失败，页面会回退到默认值。
+        // localStorage 配额不足时忽略镜像写入，读取直接使用内存中的后端数据。
       }
       continue;
     }
-    const local = localStorage.getItem(testingStorageKeys[section]);
-    if (local === null) continue;
-    try {
-      const parsed: unknown = JSON.parse(local);
-      migrations.push(queueBackendWrite(section, parsed));
-    } catch {
-      // 旧数据不是合法 JSON 时跳过迁移。
+    const local = readLocal(section);
+    if (local !== undefined) {
+      memory.set(section, local);
+      if (stored !== undefined) migrations.push(queueBackendWrite(section, local));
     }
   }
+  hydrated = true;
   await Promise.all(migrations);
 }

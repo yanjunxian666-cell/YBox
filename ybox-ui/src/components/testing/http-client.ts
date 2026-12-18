@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../../services/tauri";
+import { readTestingSection } from "./testing-storage";
 
 export const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 export type HttpMethod = (typeof methods)[number];
@@ -106,6 +107,19 @@ function enabledFields(fields: Field[]): Header[] {
   return fields.filter((field) => field.enabled && field.name.trim()).map(({ name, value }) => ({ name: name.trim(), value }));
 }
 
+const clientManagedHeaders = new Set([
+  "host", "connection", "content-length", "keep-alive", "proxy-authorization",
+  "te", "trailer", "transfer-encoding", "upgrade",
+]);
+
+export function isClientManagedHeader(name: string): boolean {
+  return clientManagedHeaders.has(name.trim().toLowerCase());
+}
+
+export function stripClientManagedHeaders<T extends Header>(headers: T[]): T[] {
+  return headers.filter(({ name }) => !isClientManagedHeader(name));
+}
+
 export function parseUrl(value: string): URL {
   let url: URL;
   try {
@@ -189,7 +203,7 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
     throw new Error("请求体不能超过 1 MiB。");
   }
   const isContentType = ({ name }: Header) => name.toLowerCase() === "content-type";
-  let headers = enabledFields(draft.headers);
+  let headers = stripClientManagedHeaders(enabledFields(draft.headers));
   if (contentType && draft.bodyType === "form-data") {
     headers = headers.filter((header) => !isContentType(header));
   }
@@ -384,6 +398,7 @@ export function importCurl(command: string): RequestDraft {
   const selectedMethod = method ?? (payloads.length ? "POST" : "GET");
   if (!methods.some((value) => value === selectedMethod)) throw new Error(`暂不支持 HTTP 方法 ${selectedMethod}。`);
   const contentType = draft.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value;
+  draft.headers = draft.headers.filter(({ name }) => !isClientManagedHeader(name));
   draft.method = selectedMethod as HttpMethod;
   draft.url = url.href;
   if (payloads.length) {
@@ -458,7 +473,7 @@ export function parseRawRequest(text: string): RequestDraft {
     const index = line.indexOf(":");
     if (index <= 0) throw new Error(`请求头格式无效：${line}`);
     return { id: crypto.randomUUID(), enabled: true, name: line.slice(0, index).trim(), value: line.slice(index + 1).trim() };
-  });
+  }).filter(({ name }) => !isClientManagedHeader(name));
   const body = rest.join("\n\n");
   const contentType = headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
   let bodyType: BodyType = "none";
@@ -496,19 +511,12 @@ export interface RequestHistoryEntry {
 export const savedRequestsStorageKey = "ybox.testing.saved-requests.v1";
 export const requestHistoryStorageKey = "ybox.testing.request-history.v1";
 
-function readStorageArray<T>(key: string): T[] {
-  try {
-    const data: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(data) ? data as T[] : [];
-  } catch {
-    return [];
-  }
-}
-
 export function readSavedRequests(): SavedRequest[] {
-  return readStorageArray<SavedRequest>(savedRequestsStorageKey).filter((entry) => entry && typeof entry.id === "string" && entry.draft);
+  const stored = readTestingSection<SavedRequest[]>("saved_requests", []);
+  return (Array.isArray(stored) ? stored : []).filter((entry) => entry && typeof entry.id === "string" && entry.draft);
 }
 
 export function readRequestHistory(): RequestHistoryEntry[] {
-  return readStorageArray<RequestHistoryEntry>(requestHistoryStorageKey).filter((entry) => entry && typeof entry.id === "string" && typeof entry.url === "string");
+  const stored = readTestingSection<RequestHistoryEntry[]>("request_history", []);
+  return (Array.isArray(stored) ? stored : []).filter((entry) => entry && typeof entry.id === "string" && typeof entry.url === "string");
 }

@@ -1,4 +1,5 @@
 import type { Environment } from "./test-cases";
+import { readTestingSection } from "./testing-storage";
 
 export const environmentsStorageKey = "ybox.testing.environments.v1";
 export const environmentExportFormat = "ybox-test-environments";
@@ -25,7 +26,7 @@ export function createEnvironmentState(): EnvironmentState {
 function normalizeVariables(raw: unknown): Environment {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const variables: Environment = {};
-  for (const [name, value] of Object.entries(raw as Record<string, unknown>).slice(0, maxVariables)) {
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
     if (variableNamePattern.test(name) && typeof value === "string") variables[name] = value;
   }
   return variables;
@@ -55,12 +56,8 @@ export function normalizeEnvironmentState(raw: unknown): EnvironmentState {
 }
 
 export function readEnvironments(): EnvironmentState {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(environmentsStorageKey) ?? "null");
-    return raw === null ? createEnvironmentState() : normalizeEnvironmentState(raw);
-  } catch {
-    return createEnvironmentState();
-  }
+  const raw = readTestingSection<unknown>("environments", null);
+  return raw === null ? createEnvironmentState() : normalizeEnvironmentState(raw);
 }
 
 export function activeEnvironment(state: EnvironmentState): TestEnvironment {

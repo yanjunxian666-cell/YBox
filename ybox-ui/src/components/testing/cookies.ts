@@ -1,4 +1,5 @@
 import type { HttpRequest, HttpResponse } from "./http-client";
+import { readTestingSection } from "./testing-storage";
 
 export const cookiesStorageKey = "ybox.testing.cookies.v1";
 export const maxCookies = 200;
@@ -33,6 +34,23 @@ function domainMatches(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
+const commonSecondLevelLabels = new Set([
+  "ac", "co", "com", "edu", "go", "gov", "gr", "id", "ltd", "mil", "ne", "net", "nom", "or", "org", "plc", "res", "sch",
+]);
+const sharedHostingSuffixes = [
+  "github.io", "gitlab.io", "herokuapp.com", "vercel.app", "netlify.app", "pages.dev", "workers.dev",
+  "web.app", "firebaseapp.com", "appspot.com", "blogspot.com", "tumblr.com", "wordpress.com",
+  "azurewebsites.net", "cloudfront.net", "s3.amazonaws.com", "onrender.com", "fly.dev", "deno.dev",
+  "glitch.me", "repl.co", "codesandbox.io", "stackblitz.io", "surge.sh", "now.sh",
+];
+
+export function isPublicSuffix(domain: string): boolean {
+  const normalized = domain.toLowerCase();
+  if (sharedHostingSuffixes.includes(normalized)) return true;
+  const labels = normalized.split(".");
+  return labels.length === 2 && labels[1].length === 2 && commonSecondLevelLabels.has(labels[0]);
+}
+
 function pathMatches(requestPath: string, cookiePath: string): boolean {
   if (cookiePath === "/") return true;
   if (requestPath === cookiePath) return true;
@@ -57,13 +75,9 @@ function validCookie(raw: unknown): StoredCookie | null {
 }
 
 export function readCookies(): StoredCookie[] {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(cookiesStorageKey) ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw.map(validCookie).filter((cookie): cookie is StoredCookie => cookie !== null).slice(-maxCookies);
-  } catch {
-    return [];
-  }
+  const raw = readTestingSection<unknown>("cookies", []);
+  if (!Array.isArray(raw)) return [];
+  return raw.map(validCookie).filter((cookie): cookie is StoredCookie => cookie !== null).slice(-maxCookies);
 }
 
 export function applySetCookies(jar: StoredCookie[], requestUrl: string, setCookieHeaders: string[], now = Date.now()): StoredCookie[] {
@@ -94,7 +108,7 @@ export function applySetCookies(jar: StoredCookie[], requestUrl: string, setCook
         const requested = rawValue.replace(/^\./, "").toLowerCase();
         const singleLabel = !requested.includes(".") && requested !== host;
         const ipDomain = /^[\d.]+$/.test(requested) && requested !== host;
-        if (!requested || !domainMatches(host, requested) || singleLabel || ipDomain) {
+        if (!requested || !domainMatches(host, requested) || singleLabel || ipDomain || isPublicSuffix(requested)) {
           invalid = true;
           break;
         }

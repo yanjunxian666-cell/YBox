@@ -1,4 +1,4 @@
-use super::{decode_dynamic, display_rows, mysql_rows, DatabasePool};
+use super::{decode_dynamic, display_rows, mysql_rows, postgres_rows, DatabasePool};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlparser::ast::{Expr, LimitClause, Query, SetExpr, Value};
@@ -58,10 +58,19 @@ pub fn classify_statement(statement: &Statement) -> StatementKind {
     match statement {
         Statement::Query(query) if query_writes(query) => StatementKind::Write,
         Statement::Query(_)
+        | Statement::ShowFunctions { .. }
         | Statement::ShowVariable { .. }
+        | Statement::ShowStatus { .. }
         | Statement::ShowVariables { .. }
-        | Statement::ShowTables { .. }
+        | Statement::ShowCreate { .. }
         | Statement::ShowColumns { .. }
+        | Statement::ShowDatabases { .. }
+        | Statement::ShowSchemas { .. }
+        | Statement::ShowCharset(_)
+        | Statement::ShowObjects(_)
+        | Statement::ShowTables { .. }
+        | Statement::ShowViews { .. }
+        | Statement::ShowCollation { .. }
         | Statement::ExplainTable { .. } => StatementKind::Read,
         Statement::Explain {
             analyze,
@@ -119,6 +128,87 @@ fn is_transaction_control(statement: &Statement) -> bool {
             | Statement::Savepoint { .. }
             | Statement::ReleaseSavepoint { .. }
     )
+}
+
+fn validate_transaction_sequence(statements: &[Statement]) -> AppResult<()> {
+    if statements.len() == 1 && is_transaction_control(&statements[0]) {
+        // 单条事务控制语句由执行层给出更明确的提示。
+        return Ok(());
+    }
+    let mut in_transaction = false;
+    let mut savepoints: Vec<String> = Vec::new();
+    for statement in statements {
+        match statement {
+            Statement::StartTransaction { .. } => {
+                if in_transaction {
+                    return Err(AppError::validation(
+                        "不支持嵌套事务；请先提交或回滚当前事务。",
+                    ));
+                }
+                in_transaction = true;
+                savepoints.clear();
+            }
+            Statement::Commit { chain, .. } => {
+                if !in_transaction {
+                    return Err(AppError::validation(
+                        "COMMIT 缺少匹配的 BEGIN 或 START TRANSACTION。",
+                    ));
+                }
+                in_transaction = *chain;
+                savepoints.clear();
+            }
+            Statement::Rollback {
+                chain, savepoint, ..
+            } => {
+                if !in_transaction {
+                    return Err(AppError::validation(
+                        "ROLLBACK 缺少匹配的 BEGIN 或 START TRANSACTION。",
+                    ));
+                }
+                if let Some(name) = savepoint {
+                    if let Some(index) = savepoints.iter().rposition(|item| item == &name.value) {
+                        savepoints.truncate(index + 1);
+                    } else {
+                        return Err(AppError::validation(format!(
+                            "未找到保存点 {}。",
+                            name.value
+                        )));
+                    }
+                } else {
+                    in_transaction = *chain;
+                    savepoints.clear();
+                }
+            }
+            Statement::Savepoint { name } => {
+                if !in_transaction {
+                    return Err(AppError::validation("SAVEPOINT 需要在显式事务中使用。"));
+                }
+                savepoints.push(name.value.clone());
+            }
+            Statement::ReleaseSavepoint { name } => {
+                if !in_transaction {
+                    return Err(AppError::validation(
+                        "RELEASE SAVEPOINT 需要在显式事务中使用。",
+                    ));
+                }
+                if let Some(index) = savepoints.iter().rposition(|item| item == &name.value) {
+                    savepoints.truncate(index);
+                } else {
+                    return Err(AppError::validation(format!(
+                        "未找到保存点 {}。",
+                        name.value
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    if in_transaction {
+        return Err(AppError::validation(
+            "事务尚未提交或回滚；请在本次执行中包含 COMMIT 或 ROLLBACK。",
+        ));
+    }
+    Ok(())
 }
 
 fn literal_number(expression: &Expr) -> Option<u64> {
@@ -200,6 +290,7 @@ pub fn parse_statements(
             "At most 200 statements can be executed at once",
         ));
     }
+    validate_transaction_sequence(&statements)?;
     statements
         .into_iter()
         .map(|statement| {
@@ -239,6 +330,12 @@ pub async fn execute_sql(
     execute_sql_cancellable(pool, database_type, request, readonly, None).await
 }
 
+enum SqlConnection {
+    Mysql(sqlx::pool::PoolConnection<sqlx::MySql>),
+    Postgres(sqlx::pool::PoolConnection<sqlx::postgres::Postgres>),
+    Any(sqlx::pool::PoolConnection<sqlx::Any>),
+}
+
 pub async fn execute_sql_cancellable(
     pool: &DatabasePool,
     database_type: DatabaseType,
@@ -254,17 +351,9 @@ pub async fn execute_sql_cancellable(
     {
         return Err(AppError::validation("This connection is read-only. Only SELECT, SHOW, EXPLAIN and other read statements are allowed."));
     }
-    if database_type == DatabaseType::Postgres
-        && request
-            .schema
-            .as_ref()
-            .is_some_and(|schema| !schema.is_empty())
-        && statements
-            .iter()
-            .any(|statement| statement.transaction_control)
-    {
+    if statements.len() == 1 && statements[0].transaction_control {
         return Err(AppError::validation(
-            "Explicit transactions require a PostgreSQL SQL tab without a fixed schema.",
+            "显式事务语句需与后续语句在同一次执行中提交，避免事务停留在连接池连接上。",
         ));
     }
     if request.confirm_unsafe != Some(true)
@@ -274,11 +363,65 @@ pub async fn execute_sql_cancellable(
             "This SQL modifies the database. Confirm the risk to continue.",
         ));
     }
+    let mut connection = match pool {
+        DatabasePool::Mysql(pool) => {
+            let mut connection = pool.acquire().await?;
+            if pool.connect_options().get_database().unwrap_or_default() != request.database {
+                return Err(AppError::validation(
+                    "当前会话的数据库已改变。请重新选择查询所在的数据库。",
+                ));
+            }
+            connection.close_on_drop();
+            SqlConnection::Mysql(connection)
+        }
+        DatabasePool::Postgres { pg, .. } => {
+            let mut connection = pg.acquire().await?;
+            connection.close_on_drop();
+            SqlConnection::Postgres(connection)
+        }
+        DatabasePool::Any(pool) => {
+            let mut connection = pool.acquire().await?;
+            connection.close_on_drop();
+            SqlConnection::Any(connection)
+        }
+    };
+    if database_type == DatabaseType::Postgres {
+        if let Some(schema) = request
+            .schema
+            .as_deref()
+            .filter(|schema| !schema.is_empty())
+        {
+            let schema_query = "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(nspname::text) || ', pg_catalog, pg_temp', false)
+                 FROM pg_catalog.pg_namespace
+                 WHERE nspname::text = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')";
+            let selected = match &mut connection {
+                SqlConnection::Postgres(connection) => {
+                    sqlx::query_scalar::<_, String>(schema_query)
+                        .bind(schema)
+                        .fetch_optional(&mut **connection)
+                        .await?
+                }
+                SqlConnection::Any(connection) => {
+                    sqlx::query_scalar::<_, String>(schema_query)
+                        .bind(schema)
+                        .fetch_optional(&mut **connection)
+                        .await?
+                }
+                SqlConnection::Mysql(_) => None,
+            };
+            if selected.is_none() {
+                return Err(AppError::validation(format!(
+                    "PostgreSQL schema '{schema}' is unavailable"
+                )));
+            }
+        }
+    }
     let mut results = Vec::new();
     let started = Instant::now();
     for statement in &statements {
         let kind = statement.kind.clone();
-        let execution = execute_statement(pool, database_type, statement, request, readonly);
+        let execution =
+            execute_statement(&mut connection, database_type, statement, request, readonly);
         let result = tokio::select! {
             biased;
             _ = async {
@@ -292,26 +435,29 @@ pub async fn execute_sql_cancellable(
             result = tokio::time::timeout(
                 std::time::Duration::from_secs(request.timeout_secs.clamp(1, 3600)),
                 execution,
-            ) => Ok(result
+            ) => result
                 .map_err(|_| AppError::validation(
                     "Query timed out. The server may still be executing the statement; check for side effects before retrying.",
-                ))??),
-        };
+                ))?,
+        }?;
         results.push((kind, result));
     }
     if results.len() == 1 {
-        let (_, result) = results.remove(0);
-        let result = result?;
-        return Ok(result);
+        return Ok(results.remove(0).1);
     }
+    let mut columns = Vec::new();
     let mut rows = Vec::new();
+    let mut have_result_set = false;
     let mut messages = Vec::new();
     let mut affected = 0u64;
     for (kind, result) in results {
-        let result = result?;
         let statement_affected = result.affected_rows.unwrap_or(0);
         affected += statement_affected;
-        rows.extend(result.rows);
+        if !have_result_set && !result.columns.is_empty() {
+            columns = result.columns;
+            rows = result.rows;
+            have_result_set = true;
+        }
         messages.push(format!(
             "{}: {} row(s), {}",
             kind_label(&kind),
@@ -320,8 +466,8 @@ pub async fn execute_sql_cancellable(
         ));
     }
     Ok(SqlResult {
-        columns: vec![],
-        rows: vec![],
+        columns,
+        rows,
         affected_rows: Some(affected),
         duration_ms: started.elapsed().as_millis() as u64,
         statement_type: "MULTI".into(),
@@ -331,49 +477,13 @@ pub async fn execute_sql_cancellable(
 }
 
 async fn execute_statement(
-    pool: &DatabasePool,
+    connection: &mut SqlConnection,
     database_type: DatabaseType,
     statement: &ClassifiedStatement,
     request: &SqlRequest,
     readonly: bool,
 ) -> AppResult<SqlResult> {
     let started = Instant::now();
-    let mut mysql = match pool {
-        DatabasePool::Mysql(pool) => {
-            let connection = pool.acquire().await?;
-            if pool.connect_options().get_database().unwrap_or_default() != request.database {
-                return Err(AppError::validation(
-                    "当前会话的数据库已改变。请重新选择查询所在的数据库。",
-                ));
-            }
-            Some(connection)
-        }
-        DatabasePool::Any(_) => None,
-    };
-    let mut postgres = if database_type == DatabaseType::Postgres {
-        let mut connection = pool.any()?.acquire().await?;
-        if let Some(schema) = request
-            .schema
-            .as_deref()
-            .filter(|schema| !schema.is_empty())
-        {
-            // The selected search path belongs to this execution, including on cancellation.
-            connection.close_on_drop();
-            let selected = sqlx::query_scalar::<_, String>(
-                "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(nspname::text) || ', pg_catalog, pg_temp', false)
-                 FROM pg_catalog.pg_namespace
-                 WHERE nspname::text = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
-            ).bind(schema).fetch_optional(&mut *connection).await?;
-            if selected.is_none() {
-                return Err(AppError::validation(format!(
-                    "PostgreSQL schema '{schema}' is unavailable"
-                )));
-            }
-        }
-        Some(connection)
-    } else {
-        None
-    };
     if statement.returns_rows {
         let sql = if statement.limit_required {
             bounded_select_sql(&statement.sql, database_type, request.max_rows).ok_or_else(
@@ -382,26 +492,39 @@ async fn execute_statement(
         } else {
             statement.sql.clone()
         };
-        let result = if let Some(connection) = mysql.as_deref_mut() {
-            let rows = sqlx::query(&sql).fetch_all(connection).await?;
-            display_rows(&rows, request.max_rows, mysql_rows::decode)?
-        } else if let Some(connection) = postgres.as_deref_mut() {
-            let rows = if readonly {
-                let mut transaction = connection.begin().await?;
-                sqlx::query("SET TRANSACTION READ ONLY")
-                    .execute(&mut *transaction)
-                    .await?;
-                let rows = sqlx::query(&sql).fetch_all(&mut *transaction).await?;
-                transaction.commit().await?;
-                rows
-            } else {
-                sqlx::query(&sql).fetch_all(connection).await?
-            };
-            display_rows(&rows, request.max_rows, |row, index| {
-                Ok(decode_dynamic(row, index))
-            })?
-        } else {
-            pool.fetch_rows(&sql, &[], None, request.max_rows).await?
+        let result = match connection {
+            SqlConnection::Mysql(connection) => {
+                if readonly {
+                    sqlx::query("START TRANSACTION READ ONLY")
+                        .execute(&mut **connection)
+                        .await?;
+                }
+                let rows = sqlx::query(&sql).fetch_all(&mut **connection).await?;
+                if readonly {
+                    sqlx::query("COMMIT").execute(&mut **connection).await?;
+                }
+                display_rows(&rows, request.max_rows, mysql_rows::decode)?
+            }
+            SqlConnection::Postgres(connection) => {
+                let rows = if readonly {
+                    let mut transaction = connection.begin().await?;
+                    sqlx::query("SET TRANSACTION READ ONLY")
+                        .execute(&mut *transaction)
+                        .await?;
+                    let rows = sqlx::query(&sql).fetch_all(&mut *transaction).await?;
+                    transaction.commit().await?;
+                    rows
+                } else {
+                    sqlx::query(&sql).fetch_all(&mut **connection).await?
+                };
+                display_rows(&rows, request.max_rows, postgres_rows::decode)?
+            }
+            SqlConnection::Any(connection) => {
+                let rows = sqlx::query(&sql).fetch_all(&mut **connection).await?;
+                display_rows(&rows, request.max_rows, |row, index| {
+                    Ok(decode_dynamic(row, index))
+                })?
+            }
         };
         Ok(SqlResult {
             columns: result.columns,
@@ -413,18 +536,24 @@ async fn execute_statement(
             messages: vec![],
         })
     } else {
-        let affected_rows = if let Some(connection) = mysql.as_deref_mut() {
-            sqlx::query(&statement.sql)
-                .execute(connection)
+        let rows_affected = match connection {
+            SqlConnection::Mysql(connection) => sqlx::query(&statement.sql)
+                .execute(&mut **connection)
                 .await?
-                .rows_affected()
-        } else if let Some(connection) = postgres.as_deref_mut() {
-            sqlx::query(&statement.sql)
-                .execute(connection)
+                .rows_affected(),
+            SqlConnection::Postgres(connection) => sqlx::query(&statement.sql)
+                .execute(&mut **connection)
                 .await?
-                .rows_affected()
+                .rows_affected(),
+            SqlConnection::Any(connection) => sqlx::query(&statement.sql)
+                .execute(&mut **connection)
+                .await?
+                .rows_affected(),
+        };
+        let affected_rows = if statement.transaction_control {
+            0
         } else {
-            pool.execute(&statement.sql, &[]).await?
+            rows_affected
         };
         Ok(SqlResult {
             columns: vec![],
@@ -472,6 +601,26 @@ mod tests {
             .unwrap()[0]
                 .kind,
             StatementKind::Read
+        );
+    }
+
+    #[test]
+    fn classifies_read_only_show_variants_as_reads() {
+        let statements = parse_statements(
+            "SHOW CREATE TABLE users; SHOW DATABASES; SHOW STATUS; SHOW VIEWS; \
+             SHOW COLLATION; SHOW CHARSET utf8mb4; SHOW FUNCTIONS; SHOW SCHEMAS",
+            DatabaseType::Mysql,
+        )
+        .unwrap();
+        assert!(
+            statements
+                .iter()
+                .all(|statement| statement.kind == StatementKind::Read),
+            "{:?}",
+            statements
+                .iter()
+                .map(|statement| (&statement.sql, &statement.kind))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -579,5 +728,139 @@ mod tests {
             "{:?}",
             result.messages
         );
+    }
+
+    #[tokio::test]
+    async fn multi_statement_queries_keep_the_first_result_set() {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let database = DatabasePool::Any(pool);
+        let request = SqlRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            sql: "SELECT 1 AS first; SELECT 2 AS second".into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: None,
+            query_id: None,
+        };
+        let result =
+            execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+                .await
+                .unwrap();
+        assert_eq!(result.statement_type, "MULTI");
+        assert_eq!(result.columns, vec!["first"]);
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0]["first"], serde_json::json!(1));
+        assert_eq!(result.messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejects_standalone_transaction_control() {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let database = DatabasePool::Any(pool);
+        let request = SqlRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            sql: "BEGIN".into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: Some(true),
+            query_id: None,
+        };
+        let error = execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("显式事务"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn transaction_batches_require_commit_or_rollback() {
+        sqlx::any::install_default_drivers();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("transactions.db");
+        std::fs::write(&path, b"").unwrap();
+        let url = crate::db::sqlite_connection_url(&path.to_string_lossy(), false).unwrap();
+        let pool = sqlx::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (n INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let database = DatabasePool::Any(pool);
+        let mut request = SqlRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            sql: "BEGIN; INSERT INTO items VALUES (1); COMMIT".into(),
+            max_rows: 10,
+            timeout_secs: 5,
+            confirm_unsafe: Some(true),
+            query_id: None,
+        };
+        let result =
+            execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+                .await
+                .unwrap();
+        assert_eq!(result.statement_type, "MULTI");
+        assert_eq!(result.affected_rows, Some(1));
+        assert_eq!(result.messages.len(), 3);
+        assert!(
+            result.messages[0].starts_with("STATEMENT: 0 row(s)")
+                && result.messages[1].starts_with("WRITE: 1 row(s)"),
+            "{:?}",
+            result.messages
+        );
+        request.sql = "SELECT COUNT(*) AS count FROM items".into();
+        let count = execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+            .await
+            .unwrap();
+        assert_eq!(count.rows[0]["count"], serde_json::json!(1));
+        request.sql = "BEGIN; INSERT INTO items VALUES (2)".into();
+        let error = execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("未提交或回滚"), "{error}");
+        request.sql = "SELECT COUNT(*) AS count FROM items".into();
+        let count = execute_sql_cancellable(&database, DatabaseType::Sqlite, &request, false, None)
+            .await
+            .unwrap();
+        assert_eq!(count.rows[0]["count"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn rejects_unbalanced_transaction_batches() {
+        for (sql, database_type) in [
+            ("BEGIN; UPDATE items SET n=1", DatabaseType::Sqlite),
+            ("BEGIN; UPDATE items SET n=1", DatabaseType::Postgres),
+            ("BEGIN; UPDATE items SET n=1", DatabaseType::Mysql),
+            ("SELECT 1; COMMIT", DatabaseType::Sqlite),
+            ("BEGIN; BEGIN; COMMIT; COMMIT", DatabaseType::Postgres),
+        ] {
+            assert!(parse_statements(sql, database_type).is_err(), "{sql}");
+        }
+        for sql in [
+            "BEGIN; UPDATE items SET n=1; COMMIT",
+            "START TRANSACTION; SELECT 1; ROLLBACK",
+        ] {
+            let parsed = parse_statements(sql, DatabaseType::Postgres);
+            assert!(parsed.is_ok(), "{sql}: {:?}", parsed.err());
+        }
     }
 }

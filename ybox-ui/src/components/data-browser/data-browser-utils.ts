@@ -35,23 +35,37 @@ export function displayCellValue(value: unknown): string {
 }
 
 export function columnDefaultValue(column: ColumnInfo): string {
-  if (column.default_value !== undefined && column.default_value !== null) {
-    return String(column.default_value);
+  // 数据库默认值不预填为可提交文本，避免把 CURRENT_TIMESTAMP 等表达式当字符串写入。
+  if (
+    !column.nullable
+    && !column.auto_increment
+    && isBooleanColumn(column)
+    && (column.default_value === undefined || column.default_value === null || column.default_value === "")
+  ) {
+    return "0";
   }
-  if (column.nullable) return "";
-  if (column.auto_increment) return "";
-  if (isBooleanColumn(column)) return "0";
   return "";
+}
+
+export function columnPlaceholder(column: ColumnInfo, insert: boolean): string {
+  if (
+    insert
+    && column.default_value !== undefined
+    && column.default_value !== null
+    && column.default_value !== ""
+  ) {
+    return `默认: ${column.default_value}`;
+  }
+  return column.nullable ? "NULL" : "必填";
 }
 
 export function primaryKeyColumns(columns: ColumnInfo[]): ColumnInfo[] {
   return columns.filter((column) => column.primary_key);
 }
 
-export function isGeneratedOnInsert(column: ColumnInfo, keyColumns: ColumnInfo[]): boolean {
+export function isGeneratedOnInsert(column: ColumnInfo): boolean {
   if (column.auto_increment) return true;
-  if (/AUTOINCREMENT|NEXTVAL/i.test(column.default_value ?? "")) return true;
-  return keyColumns.length === 1 && column.primary_key && /int/i.test(column.data_type);
+  return /AUTOINCREMENT|NEXTVAL\s*\(/i.test(column.default_value ?? "");
 }
 
 export function rowIdentity(row: DataRow, keyColumns: ColumnInfo[]): string {

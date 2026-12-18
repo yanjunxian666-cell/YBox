@@ -1,5 +1,5 @@
-import { isCredentialField, methods, newDraft, type Field, type HttpMethod, type RequestDraft, type SavedRequest } from "./http-client";
-import { snapshotCaseDraft } from "./test-cases";
+import { methods, newDraft, type Field, type HttpMethod, type RequestDraft, type SavedRequest } from "./http-client";
+import { sanitizeTemplateDraft } from "./test-cases";
 
 export const collectionExportFormat = "ybox-request-collection";
 const maxSavedRequests = 100;
@@ -19,37 +19,6 @@ function importedFields(value: unknown): Field[] {
   });
 }
 
-function sanitizeDraft(draft: RequestDraft): RequestDraft {
-  try {
-    return snapshotCaseDraft(draft, {});
-  } catch {
-    let url = draft.url;
-    try {
-      const parsed = new URL(url);
-      parsed.username = "";
-      parsed.password = "";
-      for (const key of [...parsed.searchParams.keys()]) {
-        if (isCredentialField(key)) parsed.searchParams.delete(key);
-      }
-      url = parsed.toString();
-    } catch {
-      // 地址无法解析时保留原值，其余凭据字段仍会被移除。
-    }
-    return {
-      ...draft,
-      url,
-      params: draft.params.filter(({ name }) => !isCredentialField(name)),
-      headers: draft.headers.filter(({ name }) => !isCredentialField(name)),
-      bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
-      bodyFile: undefined,
-      authType: "none",
-      token: "",
-      username: "",
-      password: "",
-    };
-  }
-}
-
 export function exportSavedRequests(requests: SavedRequest[]): string {
   return JSON.stringify({
     format: collectionExportFormat,
@@ -59,7 +28,7 @@ export function exportSavedRequests(requests: SavedRequest[]): string {
       id: entry.id,
       name: entry.name,
       at: entry.at,
-      draft: sanitizeDraft(entry.draft),
+      draft: sanitizeTemplateDraft(entry.draft),
     })),
   }, null, 2);
 }
@@ -128,7 +97,7 @@ export function parseSavedRequests(text: string): { requests: SavedRequest[]; sk
     };
     let draft: RequestDraft;
     try {
-      draft = snapshotCaseDraft(merged, {});
+      draft = sanitizeTemplateDraft(merged);
     } catch {
       skipped += 1;
       continue;

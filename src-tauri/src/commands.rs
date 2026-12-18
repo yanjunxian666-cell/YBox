@@ -38,6 +38,7 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
                     | "verify-full"
                     | "verify_ca"
                     | "verify_identity"
+                    | "verify-identity"
             )
         ) {
             return Err(AppError::validation("Unsupported SSL mode"));
@@ -172,8 +173,30 @@ pub async fn save_connection(
     let stored = storage
         .get_connection(&id)?
         .ok_or_else(|| AppError::validation("Saved connection could not be loaded"))?;
+    let old_session = sessions.lock().await.remove(&id);
+    if let Some(session) = old_session {
+        session.close().await;
+    }
     let has_password = security::credential_present(&stored);
     Ok(SavedConnection::from_stored(stored, has_password))
+}
+
+fn same_connection_target(input: &ConnectionInput, stored: &StoredConnection) -> bool {
+    if input.database_type != stored.database_type {
+        return false;
+    }
+    let default_port = match input.database_type {
+        DatabaseType::Mysql => 3306,
+        DatabaseType::Postgres => 5432,
+        DatabaseType::Sqlite => 0,
+    };
+    let input_host = input.host.as_deref().unwrap_or("").trim();
+    let stored_host = stored.host.as_deref().unwrap_or("").trim();
+    input_host.eq_ignore_ascii_case(stored_host)
+        && input.port.unwrap_or(default_port) == stored.port.unwrap_or(default_port)
+        && input.username.as_deref().unwrap_or("").trim()
+            == stored.username.as_deref().unwrap_or("").trim()
+        && input.database.trim() == stored.database.trim()
 }
 
 #[tauri::command]
@@ -204,9 +227,19 @@ pub async fn test_connection(
     validate_connection_input(&input)?;
     let started = Instant::now();
     let mut password = input.password.clone();
-    if let Some(id) = input.id.as_deref() {
-        if storage.get_connection(id)?.is_some() && password.as_deref().is_none_or(str::is_empty) {
-            password = security::get_password(id)?;
+    if input.database_type != DatabaseType::Sqlite {
+        if let Some(id) = input.id.as_deref() {
+            if let Some(saved) = storage.get_connection(id)? {
+                if password.as_deref().is_none_or(str::is_empty) {
+                    if same_connection_target(&input, &saved) {
+                        password = security::get_password(id)?;
+                    } else {
+                        return Err(AppError::validation(
+                            "连接目标已变更，请重新输入密码后再测试连接",
+                        ));
+                    }
+                }
+            }
         }
     }
     let stored = stored_from_input(input, "test".into());
@@ -890,6 +923,55 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn password_reuse_requires_the_same_connection_target() {
+        let stored = StoredConnection {
+            id: "saved".into(),
+            name: "Saved".into(),
+            group_name: None,
+            database_type: DatabaseType::Postgres,
+            host: Some("db.example.com".into()),
+            port: Some(5432),
+            database: "shop".into(),
+            username: Some("app".into()),
+            ssl_mode: Some("require".into()),
+            connect_timeout_secs: Some(10),
+            readonly: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let input = ConnectionInput {
+            id: Some("saved".into()),
+            name: "Saved".into(),
+            group_name: None,
+            database_type: DatabaseType::Postgres,
+            host: Some("DB.EXAMPLE.COM".into()),
+            port: None,
+            database: "shop".into(),
+            username: Some("app".into()),
+            ssl_mode: Some("require".into()),
+            connect_timeout_secs: Some(10),
+            readonly: Some(false),
+            password: None,
+            clear_password: None,
+        };
+        assert!(same_connection_target(&input, &stored));
+        assert!(!same_connection_target(
+            &ConnectionInput {
+                host: Some("attacker.example.com".into()),
+                ..input.clone()
+            },
+            &stored
+        ));
+        assert!(!same_connection_target(
+            &ConnectionInput {
+                database: "other".into(),
+                ..input
+            },
+            &stored
+        ));
     }
 
     #[tokio::test]

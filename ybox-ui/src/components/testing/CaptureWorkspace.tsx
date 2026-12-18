@@ -5,7 +5,7 @@ import { cn, downloadFile } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { EmptyPanel, HeadersTable, MethodLabel, PanelTabs, ResponsePanel } from "./RequestEditor";
-import { maskHeaders, maskUrl } from "./capture-mask";
+import { maskBody, maskHeaders, maskUrl } from "./capture-mask";
 import { curlFromRequest, methods, type Header, type HttpMethod, type HttpRequest, type HttpResponse } from "./http-client";
 import { harJson, parseHar } from "./har";
 
@@ -39,6 +39,8 @@ export function createCaptureEntry(request: HttpRequest, outcome: CaptureEntry["
   const url = maskUrl(request.url);
   const response = outcome.response;
   const bodyOmitted = request.body_base64 !== undefined || (request.body !== undefined && hasBinaryContent(request.headers));
+  const requestContentType = request.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value;
+  const responseContentType = response?.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value;
   return {
     id: crypto.randomUUID(),
     at,
@@ -47,14 +49,14 @@ export function createCaptureEntry(request: HttpRequest, outcome: CaptureEntry["
       url,
       timeout_ms: request.timeout_ms,
       headers: maskHeaders(request.headers, url),
-      body: bodyOmitted ? undefined : request.body,
+      body: bodyOmitted ? undefined : maskBody(request.body, requestContentType),
     },
     bodyOmitted,
     outcome: response ? {
       response: {
         ...response,
         headers: maskHeaders(response.headers, url),
-        body: hasBinaryContent(response.headers) ? "" : response.body,
+        body: hasBinaryContent(response.headers) ? "" : maskBody(response.body, responseContentType) ?? "",
       },
     } : { error: outcome.error?.replaceAll(request.url, url) },
   };

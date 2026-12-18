@@ -1,4 +1,5 @@
 import { readJsonPath } from "./assertions";
+import { sensitive } from "./capture-mask";
 import type { HttpResponse } from "./http-client";
 import type { Environment } from "./test-cases";
 
@@ -56,6 +57,14 @@ export interface ExtractionOutcome {
   variable: string;
   value?: string;
   error?: string;
+  sensitive?: boolean;
+}
+
+function extractionSensitive(item: Extraction): boolean {
+  if (sensitive(item.variable.trim())) return true;
+  if (item.type === "json") return sensitive(item.path);
+  if (item.type === "header") return sensitive(item.name);
+  return sensitive(item.pattern);
 }
 
 export function applyExtractions(extractions: Extraction[], response: HttpResponse, variables: Environment): { variables: Environment; outcomes: ExtractionOutcome[] } {
@@ -63,6 +72,7 @@ export function applyExtractions(extractions: Extraction[], response: HttpRespon
   const outcomes: ExtractionOutcome[] = [];
   for (const item of extractions.filter(({ enabled }) => enabled)) {
     const variable = item.variable.trim();
+    const masked = extractionSensitive(item);
     let value: string | undefined;
     let error: string | undefined;
     if (item.type === "json") {
@@ -98,7 +108,7 @@ export function applyExtractions(extractions: Extraction[], response: HttpRespon
     }
     if (error === undefined && value !== undefined) {
       next[variable] = value;
-      outcomes.push({ id: item.id, variable, value });
+      outcomes.push({ id: item.id, variable, value, ...(masked ? { sensitive: true } : {}) });
     } else {
       outcomes.push({ id: item.id, variable, error: error ?? "未提取到值" });
     }

@@ -44,6 +44,57 @@ describe("RowEditorDialog", () => {
     expect(submit).toHaveBeenCalledWith({ name: "alice" }, "insert");
   });
 
+  it("allows entering a manual integer primary key when inserting", async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(async () => {});
+    render(<RowEditorDialog open target={{ mode: "insert" }} onClose={vi.fn()} onSubmit={submit} columns={[
+      { name: "id", data_type: "INT", primary_key: true, auto_increment: false, nullable: false },
+      { name: "name", data_type: "VARCHAR", primary_key: false, auto_increment: false, nullable: false },
+    ]} />);
+    await user.type(screen.getByRole("textbox", { name: /id/ }), "7");
+    await user.type(screen.getByRole("textbox", { name: /name/ }), "alice");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(submit).toHaveBeenCalledWith({ id: "7", name: "alice" }, "insert");
+  });
+
+  it("submits NULL when choosing NULL for a boolean column", async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(async () => {});
+    render(<RowEditorDialog
+      open
+      target={{ mode: "update", row: { values: { id: 1, active: 1 } } }}
+      onClose={vi.fn()}
+      onSubmit={submit}
+      columns={[
+        { name: "id", data_type: "INT", primary_key: true, auto_increment: true, nullable: false },
+        { name: "active", data_type: "BOOLEAN", primary_key: false, auto_increment: false, nullable: true },
+      ]}
+    />);
+    await user.selectOptions(screen.getByRole("combobox"), "");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(submit).toHaveBeenCalledWith({ active: null }, "update", { id: "1" });
+  });
+
+  it("does not submit untouched default expressions when inserting", async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(async () => {});
+    render(<RowEditorDialog
+      open
+      target={{ mode: "insert" }}
+      onClose={vi.fn()}
+      onSubmit={submit}
+      columns={[
+        { name: "id", data_type: "INT", primary_key: true, auto_increment: true, nullable: false },
+        { name: "name", data_type: "VARCHAR", primary_key: false, auto_increment: false, nullable: false },
+        { name: "created_at", data_type: "TIMESTAMP", primary_key: false, auto_increment: false, nullable: false, default_value: "CURRENT_TIMESTAMP" },
+        { name: "note", data_type: "VARCHAR", primary_key: false, auto_increment: false, nullable: true, default_value: "'draft'" },
+      ]}
+    />);
+    await user.type(screen.getByRole("textbox", { name: /name/ }), "alice");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(submit).toHaveBeenCalledWith({ name: "alice" }, "insert");
+  });
+
   it("skips an update if all values are unchanged", async () => {
     const user = userEvent.setup();
     const { onClose, onSubmit } = renderRowEditor();

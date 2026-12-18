@@ -9,9 +9,11 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { MethodLabel } from "./RequestEditor";
 import { benchmarkCsv } from "./benchmark-csv";
+import { maskUrl } from "./capture-mask";
+import { mergeCookies, readCookies } from "./cookies";
 import { buildRequest, type HttpRequest, type RequestDraft } from "./http-client";
 import { resolveDraft, type Environment } from "./test-cases";
-import { writeTestingSection } from "./testing-storage";
+import { readTestingSection, writeTestingSection } from "./testing-storage";
 
 const profiles = [
   { id: "smoke", title: "冒烟", requests: 8, concurrency: 1 },
@@ -83,13 +85,12 @@ interface BenchmarkProgress {
   error: string | null;
 }
 
-const historyKey = "ybox.testing.localBenchmarks.v1";
 const historyLimit = 20;
 const maxSamples = 1000;
 
 function readHistory(): BenchmarkReport[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(historyKey) ?? "[]");
+    const parsed: unknown = readTestingSection<unknown>("benchmarks", []);
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((item) =>
@@ -103,11 +104,24 @@ function readHistory(): BenchmarkReport[] {
           sample && Number.isFinite(sample.elapsedMs) && Number.isFinite(sample.latencyMs),
         ),
       )
-      .map((item): BenchmarkReport => ({
-        ...item,
-        kind: item.kind === "target" ? "target" : "local",
-        mode: item.kind === "target" ? (item.mode === "duration" ? "duration" : "count") : undefined,
-      }))
+      .map((item): BenchmarkReport => {
+        const rawTargetUrl = item.kind === "target" && item.target && typeof item.target === "object" && typeof item.target.url === "string"
+          ? item.target.url
+          : undefined;
+        const maskedTargetUrl = rawTargetUrl ? maskUrl(rawTargetUrl) : undefined;
+        const samples = rawTargetUrl && maskedTargetUrl && maskedTargetUrl !== rawTargetUrl
+          ? item.samples.map((sample: BenchmarkSample) => sample.error
+            ? { ...sample, error: sample.error.replaceAll(rawTargetUrl, maskedTargetUrl) }
+            : sample)
+          : item.samples;
+        return {
+          ...item,
+          samples,
+          kind: item.kind === "target" ? "target" : "local",
+          mode: item.kind === "target" ? (item.mode === "duration" ? "duration" : "count") : undefined,
+          ...(item.kind === "target" && item.target && maskedTargetUrl ? { target: { ...item.target, url: maskedTargetUrl } } : {}),
+        };
+      })
       .filter((item) => item.kind === "target"
         ? Boolean(item.target && typeof item.target.url === "string" && typeof item.target.method === "string")
         : profiles.some(({ id }) => id === item.preset))
@@ -211,6 +225,8 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
   const [failureThreshold, setFailureThreshold] = useState("");
   const [keepAlive, setKeepAlive] = useState(true);
   const [history, setHistory] = useState(readHistory);
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const [selected, setSelected] = useState<string>();
   const [latest, setLatest] = useState<BenchmarkReport>();
   const [running, setRunning] = useState(false);
@@ -232,26 +248,27 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
     unlistenRef.current = null;
   }, []);
 
-  const persistHistory = (next: BenchmarkReport[]) => {
+  const persistHistory = async (next: BenchmarkReport[]) => {
+    historyRef.current = next;
     setHistory(next);
-    if (!writeTestingSection("benchmarks", next)) toast.error("历史报告无法保存至本机");
+    if (!(await writeTestingSection("benchmarks", next))) toast.error("历史报告无法保存至本机");
   };
 
-  const saveReport = (report: BenchmarkReport) => {
-    const next = [report, ...history].slice(0, historyLimit);
+  const saveReport = async (report: BenchmarkReport) => {
+    const next = [report, ...historyRef.current].slice(0, historyLimit);
     setLatest(report);
     setSelected(report.id);
-    persistHistory(next);
+    await persistHistory(next);
   };
 
   const removeReport = (id: string) => {
-    persistHistory(history.filter((report) => report.id !== id));
+    void persistHistory(historyRef.current.filter((report) => report.id !== id));
     if (selected === id) setSelected(undefined);
     if (latest?.id === id) setLatest(undefined);
   };
 
   const clearHistory = () => {
-    persistHistory([]);
+    void persistHistory([]);
     setSelected(undefined);
     setLatest(undefined);
   };
@@ -264,7 +281,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
     try {
       const result = await invoke<LocalBenchmarkResult>("run_local_benchmark", { preset: profile });
       const report: BenchmarkReport = { ...result, id: crypto.randomUUID(), completedAt: new Date().toISOString(), kind: "local" };
-      saveReport(report);
+      await saveReport(report);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -280,7 +297,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
     }
     let request: HttpRequest;
     try {
-      request = buildRequest(resolveDraft(draft, variables ?? {}));
+      request = mergeCookies(buildRequest(resolveDraft(draft, variables ?? {})), readCookies());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       return;
@@ -352,15 +369,18 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
           failure_threshold_percent: parsedThreshold,
         },
       });
+      const maskedUrl = maskUrl(result.url);
       const report: BenchmarkReport = {
         id: crypto.randomUUID(),
         completedAt: new Date().toISOString(),
         kind: "target",
-        target: { method: result.method, url: result.url },
+        target: { method: result.method, url: maskedUrl },
         plannedRequests: result.plannedRequests,
         concurrency: result.concurrency,
         durationMs: result.durationMs,
-        samples: result.samples,
+        samples: result.samples.map((sample) => sample.error
+          ? { ...sample, error: sample.error.replaceAll(result.url, maskedUrl) }
+          : sample),
         cancelled: result.cancelled,
         mode: result.targetDurationMs ? "duration" : "count",
         stopReason: result.stopReason,
@@ -368,7 +388,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
         targetDurationMs: result.targetDurationMs ?? undefined,
         failureThresholdPercent: result.failureThresholdPercent ?? undefined,
       };
-      saveReport(report);
+      await saveReport(report);
       if (result.stopReason === "failure-threshold") toast.warning(`失败率达到阈值，压测已自动停止（已完成 ${result.samples.length} 次）`);
       else if (result.cancelled) toast.info("压测已停止，已保留当前结果");
       else if (result.stopReason === "limit") toast.info("已达到持续时间模式的最大请求数上限");
@@ -452,7 +472,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
                     <Definition label="运行模式">{targetMode === "duration" ? "按持续时间（最多 1000 次）" : "按次数"}</Definition>
                     <Definition label="成功判定">HTTP 状态码小于 400</Definition>
                   </dl>
-                  <p className="mt-4 text-xs leading-5 text-muted-foreground">复用 API 请求页当前请求的 URL、方法、请求头、请求体与授权，并沿用相同的内网地址拦截规则。速率限制按请求开始时间均匀分配；失败率达到阈值时自动停止（至少完成 5 次或全部计划次数后判定）。</p>
+                  <p className="mt-4 text-xs leading-5 text-muted-foreground">复用 API 请求页当前请求的 URL、方法、请求头、请求体与授权，并沿用相同的内网地址拦截规则；会携带 Cookie Jar 中的自动 Cookie，压测响应不会写回 Cookie Jar。速率限制按请求开始时间均匀分配；失败率达到阈值时自动停止（至少完成 5 次或全部计划次数后判定）。</p>
                 </>
               ) : (
                 <>

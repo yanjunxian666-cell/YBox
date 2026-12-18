@@ -265,7 +265,7 @@ mod tests {
     use crate::db::{
         create_table, delete_rows, get_table_data, insert_row, query, update_row, DatabasePool,
     };
-    use crate::models::ColumnDefinition;
+    use crate::models::{ColumnDefinition, CreateTableRequest};
     use std::collections::BTreeMap;
 
     async fn pool() -> AnyPool {
@@ -635,5 +635,62 @@ mod tests {
         assert_eq!(counts.procedures, None);
         assert_eq!(counts.functions, None);
         assert_eq!(counts.events, None);
+    }
+
+    #[tokio::test]
+    async fn creates_sqlite_autoincrement_primary_key_and_reads_metadata() {
+        let pool = pool().await;
+        let database_pool = DatabasePool::Any(pool.clone());
+        let create = CreateTableRequest {
+            connection_id: "test".into(),
+            database: "main".into(),
+            schema: None,
+            table: "auto_items".into(),
+            charset: None,
+            collation: None,
+            columns: vec![
+                ColumnDefinition {
+                    name: "id".into(),
+                    data_type: "INTEGER".into(),
+                    length: None,
+                    nullable: false,
+                    primary_key: true,
+                    auto_increment: true,
+                    default_value: None,
+                    comment: None,
+                },
+                ColumnDefinition {
+                    name: "name".into(),
+                    data_type: "TEXT".into(),
+                    length: None,
+                    nullable: false,
+                    primary_key: false,
+                    auto_increment: false,
+                    default_value: None,
+                    comment: None,
+                },
+            ],
+        };
+        create_table(&database_pool, DatabaseType::Sqlite, &create, false)
+            .await
+            .unwrap();
+        let metadata = get_table_metadata(&pool, "main", "auto_items")
+            .await
+            .unwrap();
+        assert!(metadata.columns[0].auto_increment);
+        sqlx::query("INSERT INTO auto_items (name) VALUES ('first')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let page = get_table_data(
+            &database_pool,
+            DatabaseType::Sqlite,
+            &request("test", "auto_items", 1),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.rows[0].values["id"], serde_json::json!(1));
+        assert_eq!(page.rows[0].values["name"], serde_json::json!("first"));
     }
 }

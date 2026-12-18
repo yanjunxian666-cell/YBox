@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { curlFromRequest, exportCurl, generateCode, parseRawRequest, type RequestDraft } from "./http-client";
+import { buildRequest, curlFromRequest, exportCurl, generateCode, importCurl, parseRawRequest, type RequestDraft } from "./http-client";
 
 function sample(overrides: Partial<RequestDraft> = {}): RequestDraft {
   return {
@@ -43,6 +43,19 @@ describe("request tools", () => {
     const curl = curlFromRequest({ method: "GET", url: "https://example.com/a", headers: [{ name: "X-Test", value: "1" }], timeout_ms: 1000 });
     expect(curl).toContain("curl -X GET 'https://example.com/a'");
     expect(curl).toContain("-H 'X-Test: 1'");
+  });
+
+  it("filters client-managed headers when importing or building requests", () => {
+    const draft = sample({
+      headers: [
+        { id: "h1", enabled: true, name: "Host", value: "example.com" },
+        { id: "h2", enabled: true, name: "Connection", value: "keep-alive" },
+        { id: "h3", enabled: true, name: "X-Test", value: "1" },
+      ],
+    });
+    expect(buildRequest(draft).headers).toEqual([{ name: "X-Test", value: "1" }]);
+    expect(importCurl("curl https://example.com -H 'Host: example.com' -H 'X-Test: 1'").headers.map(({ name }) => name)).toEqual(["X-Test"]);
+    expect(parseRawRequest("GET https://example.com HTTP/1.1\nHost: example.com\nConnection: keep-alive\nX-Test: 1").headers.map(({ name }) => name)).toEqual(["X-Test"]);
   });
 
   it("rejects invalid raw requests", () => {

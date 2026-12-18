@@ -75,18 +75,31 @@ fn column_definition_sql_with_primary_key(
     if column.primary_key && inline_primary_key {
         sql.push_str(" PRIMARY KEY");
     }
-    if column.auto_increment && database_type != DatabaseType::Sqlite {
-        sql.push_str(" AUTO_INCREMENT");
+    if column.auto_increment && !column.primary_key {
+        return Err(AppError::validation(
+            "Auto increment requires a primary key",
+        ));
+    }
+    if column.auto_increment {
+        match database_type {
+            DatabaseType::Sqlite => {
+                if !inline_primary_key {
+                    return Err(AppError::validation(
+                        "SQLite 自增主键必须是单列 INTEGER 主键",
+                    ));
+                }
+                if !data_type.eq_ignore_ascii_case("INTEGER") {
+                    return Err(AppError::validation("SQLite 自增主键必须使用 INTEGER 类型"));
+                }
+                sql.push_str(" AUTOINCREMENT");
+            }
+            _ => sql.push_str(" AUTO_INCREMENT"),
+        }
     }
     if (database_type == DatabaseType::Sqlite && column.primary_key)
         || (!column.nullable && !column.primary_key)
     {
         sql.push_str(" NOT NULL");
-    }
-    if column.auto_increment && !column.primary_key {
-        return Err(AppError::validation(
-            "Auto increment requires a primary key",
-        ));
     }
     if let Some(default) = column
         .default_value
@@ -94,11 +107,11 @@ fn column_definition_sql_with_primary_key(
         .filter(|value| !value.is_empty())
     {
         sql.push_str(" DEFAULT ");
-        sql.push_str(&safe_default(default));
+        sql.push_str(&safe_default_for(database_type, default));
     }
     if database == "mysql" {
         if let Some(comment) = column.comment.as_deref().filter(|value| !value.is_empty()) {
-            sql.push_str(&format!(" COMMENT {}", quote_literal(comment)));
+            sql.push_str(&format!(" COMMENT {}", mysql_quote_literal(comment)));
         }
     }
     Ok(sql)
@@ -146,6 +159,10 @@ fn numeric_literal(value: &str) -> bool {
 }
 
 pub fn safe_default(value: &str) -> String {
+    safe_default_for(DatabaseType::Postgres, value)
+}
+
+fn safe_default_for(database_type: DatabaseType, value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("NULL")
         || trimmed.eq_ignore_ascii_case("CURRENT_TIMESTAMP")
@@ -154,6 +171,8 @@ pub fn safe_default(value: &str) -> String {
         || numeric_literal(trimmed)
     {
         trimmed.to_string()
+    } else if database_type == DatabaseType::Mysql {
+        mysql_quote_literal(trimmed)
     } else {
         quote_literal(trimmed)
     }
@@ -161,6 +180,13 @@ pub fn safe_default(value: &str) -> String {
 
 pub fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+pub fn mysql_quote_literal(value: &str) -> String {
+    // MySQL treats backslash as an escape character by default, so it must be
+    // escaped together with single quotes before embedding user text in DDL.
+    let escaped = value.replace('\\', "\\\\").replace('\'', "''");
+    format!("'{escaped}'")
 }
 
 pub fn mysql_column_definition(column: &ColumnDefinition) -> AppResult<String> {
@@ -473,6 +499,28 @@ mod tests {
     }
 
     #[test]
+    fn escapes_mysql_backslashes_and_quotes_in_literals() {
+        assert_eq!(mysql_quote_literal("abc\\"), "'abc\\\\'");
+        assert_eq!(mysql_quote_literal("O'Reilly\\"), "'O''Reilly\\\\'");
+        let column = ColumnDefinition {
+            name: "note".into(),
+            data_type: "VARCHAR".into(),
+            length: None,
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            default_value: Some("abc\\".into()),
+            comment: Some("\\', UNIQUE (id), COMMENT '".into()),
+        };
+        let sql = mysql_column_definition(&column).unwrap();
+        assert!(sql.contains("DEFAULT 'abc\\\\'"), "{sql}");
+        assert!(
+            sql.contains("COMMENT '\\\\'', UNIQUE (id), COMMENT '''"),
+            "{sql}"
+        );
+    }
+
+    #[test]
     fn creates_databases_with_safe_identifiers() {
         assert_eq!(
             mysql_create_database("shop", None, None, false).unwrap(),
@@ -572,6 +620,30 @@ mod tests {
         }
         assert_eq!(safe_default("current_timestamp"), "current_timestamp");
         assert_eq!(safe_default("NULL"), "NULL");
+    }
+
+    #[test]
+    fn renders_sqlite_autoincrement_only_for_single_integer_primary_key() {
+        let column = ColumnDefinition {
+            name: "id".into(),
+            data_type: "INTEGER".into(),
+            length: None,
+            nullable: false,
+            primary_key: true,
+            auto_increment: true,
+            default_value: None,
+            comment: None,
+        };
+        assert_eq!(
+            column_definition_sql("sqlite", &column).unwrap(),
+            "\"id\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL"
+        );
+        assert!(column_definition_sql_no_primary_key("sqlite", &column).is_err());
+        let int_column = ColumnDefinition {
+            data_type: "INT".into(),
+            ..column
+        };
+        assert!(column_definition_sql("sqlite", &int_column).is_err());
     }
 
     #[test]

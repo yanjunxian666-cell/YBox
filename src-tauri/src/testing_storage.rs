@@ -13,7 +13,7 @@ const SECTIONS: [&str; 7] = [
     "environments",
     "cookies",
 ];
-const MAX_SECTION_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SECTION_BYTES: usize = 16 * 1024 * 1024;
 
 fn section_key(section: &str) -> AppResult<String> {
     if !SECTIONS.contains(&section) {
@@ -37,6 +37,13 @@ pub(crate) fn read_testing_data(storage: &Storage) -> AppResult<Value> {
     Ok(Value::Object(map))
 }
 
+fn ensure_section_size(size: usize) -> AppResult<()> {
+    if size > MAX_SECTION_BYTES {
+        return Err(AppError::validation("测试数据超过 16 MiB 存储上限"));
+    }
+    Ok(())
+}
+
 pub(crate) fn write_testing_section(
     storage: &Storage,
     section: &str,
@@ -44,9 +51,7 @@ pub(crate) fn write_testing_section(
 ) -> AppResult<()> {
     let key = section_key(section)?;
     let encoded = serde_json::to_string(data)?;
-    if encoded.len() > MAX_SECTION_BYTES {
-        return Err(AppError::validation("测试数据超过 2 MiB 存储上限"));
-    }
+    ensure_section_size(encoded.len())?;
     storage.set_setting(&key, data)
 }
 
@@ -84,7 +89,7 @@ mod tests {
     fn rejects_unknown_sections_and_oversized_payloads() {
         let storage = Storage::open(":memory:").unwrap();
         assert!(write_testing_section(&storage, "../other", &json!([])).is_err());
-        let oversized = json!("x".repeat(MAX_SECTION_BYTES + 1));
-        assert!(write_testing_section(&storage, "cases", &oversized).is_err());
+        assert!(ensure_section_size(MAX_SECTION_BYTES).is_ok());
+        assert!(ensure_section_size(MAX_SECTION_BYTES + 1).is_err());
     }
 }

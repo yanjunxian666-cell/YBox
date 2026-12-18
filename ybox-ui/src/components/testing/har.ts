@@ -1,5 +1,5 @@
 import type { CaptureEntry } from "./CaptureWorkspace";
-import { maskHeaders, maskUrl } from "./capture-mask";
+import { mask, maskBody, maskHeaders, maskUrl } from "./capture-mask";
 import { methods, type Header, type HttpMethod, type HttpResponse } from "./http-client";
 
 function byteLength(text: string): number {
@@ -34,20 +34,25 @@ export function buildHar(entries: readonly CaptureEntry[]) {
       creator: { name: "YBox", version: "0.1.0" },
       entries: entries.map((entry) => {
         const response = entry.outcome.response;
-        const requestContentType = headerValue(entry.request.headers, "content-type") ?? "";
-        const responseContentType = headerValue(response?.headers ?? [], "content-type") ?? "";
-        const postText = entry.request.body;
+        const requestUrl = maskUrl(entry.request.url);
+        const requestHeaders = maskHeaders(entry.request.headers, requestUrl);
+        const responseHeaders = maskHeaders(response?.headers ?? [], requestUrl);
+        const requestContentType = headerValue(requestHeaders, "content-type") ?? "";
+        const responseContentType = headerValue(responseHeaders, "content-type") ?? "";
+        const postText = maskBody(entry.request.body, requestContentType);
+        const responseText = maskBody(response?.body, responseContentType) ?? "";
+        const cookies = parseCookies(headerValue(entry.request.headers, "cookie")).map(({ name }) => ({ name, value: mask }));
         const time = response?.duration_ms ?? 0;
         return {
           startedDateTime: entry.at.toISOString(),
           time,
           request: {
             method: entry.request.method,
-            url: entry.request.url,
+            url: requestUrl,
             httpVersion: "HTTP/1.1",
-            cookies: parseCookies(headerValue(entry.request.headers, "cookie")),
-            headers: entry.request.headers.map(({ name, value }) => ({ name, value })),
-            queryString: parseQuery(entry.request.url),
+            cookies,
+            headers: requestHeaders.map(({ name, value }) => ({ name, value })),
+            queryString: parseQuery(requestUrl),
             ...(postText !== undefined
               ? { postData: { mimeType: requestContentType, text: postText } }
               : {}),
@@ -59,13 +64,13 @@ export function buildHar(entries: readonly CaptureEntry[]) {
             statusText: response.status_text,
             httpVersion: "HTTP/1.1",
             cookies: [],
-            headers: response.headers.map(({ name, value }) => ({ name, value })),
+            headers: responseHeaders.map(({ name, value }) => ({ name, value })),
             content: {
               size: response.bytes_received,
               mimeType: responseContentType,
-              text: response.body,
+              text: responseText,
             },
-            redirectURL: headerValue(response.headers, "location") ?? "",
+            redirectURL: headerValue(responseHeaders, "location") ?? "",
             headersSize: -1,
             bodySize: response.bytes_received,
             _truncated: response.truncated,
@@ -165,7 +170,7 @@ export function parseHar(text: string): { entries: CaptureEntry[]; skipped: numb
     }
     const url = maskUrl(rawUrl);
     const headers = maskHeaders(harHeaders(requestRecord.headers), url);
-    const body = harPostBody(requestRecord.postData);
+    const body = maskBody(harPostBody(requestRecord.postData), headerValue(headers, "content-type"));
     const parsedStart = typeof item.startedDateTime === "string" ? new Date(item.startedDateTime) : new Date();
     const at = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
     const rawResponse = item.response;
@@ -179,7 +184,9 @@ export function parseHar(text: string): { entries: CaptureEntry[]; skipped: numb
         const content = responseRecord.content && typeof responseRecord.content === "object"
           ? responseRecord.content as Record<string, unknown>
           : {};
-        const responseBody = typeof content.text === "string" ? content.text : "";
+        const rawResponseBody = typeof content.text === "string" ? content.text : "";
+        const responseHeaders = maskHeaders(harHeaders(responseRecord.headers), url);
+        const responseBody = maskBody(rawResponseBody, headerValue(responseHeaders, "content-type")) ?? "";
         const size = typeof content.size === "number" && Number.isFinite(content.size) && content.size >= 0
           ? Math.trunc(content.size)
           : byteLength(responseBody);
@@ -187,7 +194,7 @@ export function parseHar(text: string): { entries: CaptureEntry[]; skipped: numb
         const response: HttpResponse = {
           status,
           status_text: typeof responseRecord.statusText === "string" ? responseRecord.statusText : "",
-          headers: maskHeaders(harHeaders(responseRecord.headers), url),
+          headers: responseHeaders,
           body: responseBody,
           bytes_received: size,
           truncated: false,
@@ -195,7 +202,7 @@ export function parseHar(text: string): { entries: CaptureEntry[]; skipped: numb
         };
         outcome = { response };
       } else {
-        outcome = { error: typeof responseRecord._error === "string" ? responseRecord._error : "HAR 记录无响应" };
+        outcome = { error: typeof responseRecord._error === "string" ? responseRecord._error.replaceAll(rawUrl, url) : "HAR 记录无响应" };
       }
     } else {
       outcome = { error: "HAR 记录无响应" };

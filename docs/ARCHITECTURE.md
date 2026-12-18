@@ -98,7 +98,9 @@ Redis 使用独立的 RedisDialog 和 RedisPage。redis-api.ts 解析 redis:// �
 | Dangerous | DROP、TRUNCATE、CREATE DATABASE | 拒绝且需风险确认 |
 | Unknown | 解析器无法识别的语句 | 只读连接拒绝 |
 
-限制包括 SQL 最大 2 MB、单次最多 200 条语句、超时 1–3,600 秒。界面会先按自己的规则拆分多语句，再逐条调用后端，因此**多语句执行不是一个原子事务**。
+限制包括 SQL 最大 2 MB、单次最多 200 条语句、超时 1–3,600 秒。一次 `execute_sql_cancellable` 调用内的所有语句复用同一连接顺序执行，执行结束后关闭连接（`close_on_drop`），避免未提交事务或 `USE`/`SET` 等会话状态污染连接池；多语句结果会返回第一条结果集并在 `messages` 中记录每条语句的受影响行数（事务控制语句不计受影响行数）。界面普通多语句仍按语句拆分展示，因此**普通多语句执行不是一个原子事务**；检测到 `BEGIN/COMMIT/ROLLBACK/SAVEPOINT` 等显式事务语句时，界面把整段 SQL 作为一次请求提交，使事务在同一连接内执行；单独提交事务控制语句、嵌套事务、未匹配的 `COMMIT/ROLLBACK` 以及缺少 `COMMIT/ROLLBACK` 的未闭合事务批次都会被后端拒绝，避免连接关闭时静默回滚。MySQL 的 DDL 字面量同时转义反斜杠与单引号；二进制列（MySQL `BINARY/BLOB/GEOMETRY`、SQLite `BLOB` 等）在读取时编码为 Base64，在插入、更新和主键条件中按列类型解码为二进制字面量（PostgreSQL 使用 `decode(..., 'base64')`），避免把 Base64 文本写入二进制列。PostgreSQL 连接 URL 由 `postgres_connection_url` 手工编码用户名、密码、数据库和 IPv6 方括号主机后交给 `AnyConnectOptions` 解析，避免 sqlx `PgConnectOptions::to_url_lossy()` 在 IPv6 或特殊字符用户名下 panic。
+
+只读保护按数据库类型落到服务端：SQLite 使用 `mode=ro`，PostgreSQL 在只读事务中执行查询，MySQL 在查询前执行 `START TRANSACTION READ ONLY` 并在成功后提交，阻止存储函数写入与加锁语句。`classify_statement` 将 sqlparser 的 `SHOW CREATE/DATABASES/SCHEMAS/STATUS/VIEWS/COLLATION/CHARSET/FUNCTIONS/OBJECTS` 等只读变体统一归为 Read。PostgreSQL 连接同时持有 `AnyPool`（元数据与网格查询）和原生 `PgPool`（SQL 标签页执行），`postgres_rows.rs` 按列类型解码 bool/int/float/numeric（手写二进制解析）/text/uuid/date/time/timestamp/json/jsonb/bytea/interval 及常见数组，避免 sqlx Any 对 timestamp/numeric/uuid/jsonb 等类型整体报错。SQLite 建表在单列 `INTEGER PRIMARY KEY` 且 `auto_increment=true` 时生成 `AUTOINCREMENT`，非 INTEGER 或复合主键明确拒绝。表导出改为单条查询（`LIMIT 100001`）一次读取，不再按 OFFSET 分页或重复 `COUNT(*)`，避免无主键表重复/漏行并保证单语句快照一致性。
 
 每次执行请求带有 `query_id`。后端在 `SessionManager` 中注册对应的 `CancellationToken`，`cancel_query` 触发 token；数据库调用通过 `tokio::select!` 等待取消信号或超时。触发后停止客户端等待，界面也不再发送后续语句。这个机制**不能终止或回滚数据库端已开始的语句**，调用返回后仍可能发生副作用。
 
@@ -151,7 +153,7 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 
 SSH 标签只保存本地 React 状态。启用隧道后，测试和保存按钮被禁用，也没有对应后端命令或持久化字段。该页面是未实现能力的明确预览，不参与数据库连接路径。
 
-连接保存后，前端调用 `connect_connection` 并刷新连接、会话和数据库列表。密码由现有凭据管理器处理，URI 原文不单独保存。
+连接保存后，后端关闭该连接的活动会话，前端随即调用 `connect_connection` 并刷新连接、会话和数据库列表，确保只读、主机、账号等修改立即生效。密码由现有凭据管理器处理，URI 原文不单独保存。`test_connection` 仅在输入的类型、主机、端口、用户名与数据库和已保存连接完全一致时才复用 keyring 中的密码，目标变化时必须重新输入密码；PostgreSQL 的 `ssl_mode` 别名（`verify_ca`、`verify_identity` 等）统一规范化，未知值直接拒绝而不降级。
 
 ### 4.3 数据契约
 
@@ -174,11 +176,11 @@ ER 模块位于 `components/er-diagram/`：
 - `ErDiagram.tsx`：React Flow、侧栏、搜索、筛选、关系检查器、保存与导出。
 - `er-diagram.css`：基于全局 CSS 变量的浅色/深色样式。
 
-关系来自 `TableMetadata.foreign_keys`。节点 ID 优先使用 `schema.table`，避免同名表冲突。保存的布局记录坐标和视口，不保存业务数据。
+关系来自 `TableMetadata.foreign_keys`。节点 ID 优先使用 `schema.table`，避免同名表冲突。保存的布局记录坐标和视口，不保存业务数据。数据库树刷新、表结构变更和数据写入会通过 `ybox:schema-refreshed` 事件通知已打开的 ER 图重新读取结构；ER 图加载失败时会清空旧模型并展示错误页，不再静默保留过期结构。
 
 ### 4.6 创建数据表与数据库
 
-`components/database/CreateTableDialog.tsx` 提供基础建表流程：定义表名和字段、选择类型、长度、可空性、主键、自增、默认值和注释，然后生成 SQL 预览并调用 `create_table`。后端按数据库类型生成真实 `CREATE TABLE`，并再次检查只读权限和标识符。
+`components/database/CreateTableDialog.tsx` 提供基础建表流程：定义表名和字段、选择类型、长度、可空性、主键、自增、默认值和注释，然后生成 SQL 预览并调用 `create_table`。后端按数据库类型生成真实 `CREATE TABLE`，并再次检查只读权限和标识符。SQLite 仅允许单列 `INTEGER PRIMARY KEY` 使用 `AUTOINCREMENT`，其他类型或复合主键会返回校验错误。数据行编辑器中，手动整数主键可正常填写；布尔列选择 NULL 会提交 `NULL` 而不是空字符串；新增行不会把 `CURRENT_TIMESTAMP` 等默认表达式预填为字符串提交，留空时由数据库应用默认值。
 
 `components/database/CreateDatabaseDialog.tsx` 提供「新建数据库」弹窗，入口位于已连接的 MySQL/PostgreSQL 连接操作菜单与数据库树顶部。弹窗包含「基本设置 / SQL 预览」两个标签：数据库名为空或非法时禁用「创建数据库」按钮，SQL 预览显示真实 `CREATE DATABASE` 语句或普通提示文本，不会把校验错误写成 `-- Error` 注释。MySQL 可选字符集与排序规则，PostgreSQL 使用服务器默认模板与编码。后端 `create_database` 在连接存在已连接数据库池时复用该池，否则临时建立无默认库连接；SQLite 和只读连接直接拒绝，数据库名经标识符校验、长度校验与安全引用后再执行。
 
@@ -190,9 +192,9 @@ ER 模块位于 `components/er-diagram/`：
 
 `pages/RedisPage.tsx` 作为 Redis 标签页工作区：顶部工具栏提供执行、添加 Key、重命名、TTL、删除、刷新、键名匹配输入、清空库和清空命令，并提示 F5 执行；命令区显示当前 `DB` 编号，支持 Enter/Ctrl+Enter/F5 执行单条受支持命令；结果区展示服务端 INFO 徽标（版本、内存、客户端数）、命令输出或选中键的详情与编辑表单。清空库（FLUSHDB）与删除键均需确认，只读连接禁用所有写入入口。
 
-快捷键为 `F5` 或 `Ctrl/Cmd+Enter`；编辑器有选区时优先执行选中内容。执行计划每次只接受一条只读语句，通过添加 `EXPLAIN` 生成原始结果，不做图形化计划渲染。停止通过 `cancel_query` 发送客户端取消信号，语义见 3.4。
+快捷键为 `F5` 或 `Ctrl/Cmd+Enter`；编辑器有选区时优先执行选中内容。执行计划每次只接受一条只读语句，通过添加 `EXPLAIN` 生成原始结果，不做图形化计划渲染。停止通过 `cancel_query` 发送客户端取消信号，语义见 3.4。`sql-utils.ts` 的语句拆分按方言处理 MySQL `#` 行注释、`DELIMITER` 指令与 `CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT ... BEGIN ... END` 复合语句，注释剥离同时用于只读判断与确认分类；数据浏览的 WHERE 输入按引号/括号感知拆分 AND，拒绝 OR 与 LIKE/IN/BETWEEN 等不支持运算符并给出提示。表数据与表结构写操作会失效同表全部 `table-data`、元数据、概览、表列表与 SQL 模型缓存；同连接切换数据库时应用壳自动激活或创建目标数据库标签，并保留同连接其他数据库标签的挂载状态；概览页最近表与查询历史按当前连接和数据库过滤，点击历史项会把 SQL 带入新查询标签。
 
-每个工作区标签保存一条 SQL 草稿，按 `connectionId.database.schema` 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下；新建查询由应用外壳打开新标签。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据，编辑器字号、行号、当前行高亮、换行和补全开关读取工作区偏好；格式化由 `sql-utils.ts` 的 `formatSql` 完成，支持关键字大小写与缩进宽度（同时用于设置页预览），属于前端轻量规则，不保证覆盖所有数据库方言。
+每个工作区标签保存一条 SQL 草稿，按 `connectionId.database` 与标签 ID 隔离在 WebView `localStorage` 的 `ybox.sql-draft.*` 键下（不包含 schema，切换 schema 时保留当前 SQL 与结果；旧版包含 schema 的键作为回退读取并迁移到新键）；新建查询由应用外壳打开新标签。左侧数据库树切换 PostgreSQL schema 时，除更新全局 schema 外还会同步同一连接与数据库下各标签页的 `tab.schema`，确保界面与 SQL/DDL 执行上下文一致。执行历史保存在 Rust 本地库，右侧抽屉提供搜索、收藏筛选、恢复和删除。Monaco 补全使用当前表元数据，编辑器字号、行号、当前行高亮、换行和补全开关读取工作区偏好；格式化由 `sql-utils.ts` 的 `formatSql` 完成，支持关键字大小写与缩进宽度（同时用于设置页预览），属于前端轻量规则，不保证覆盖所有数据库方言。
 
 执行 SQL 前按语句类别应用确认偏好：`SELECT/SHOW/DESC/WITH/EXPLAIN` 只读语句归为 read，`INSERT/REPLACE`、`UPDATE`、`DELETE` 分别归为 insert/update/delete，DDL 与无法识别的语句归为 structural。手动执行受写入开关控制，结构变更、含写入的多语句始终确认；Agent 执行则读取查询/新增/修改/删除四个开关，structure 始终确认。
 
@@ -224,12 +226,12 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 接口测试工作台位于 `pages/TestingPage.tsx`，包含「API 请求 / 抓包调试 / 压测台 / 测试用例」视图，组件位于 `components/testing/`：
 
 - **目标压测**：`local_benchmark.rs` 的 `run_target_benchmark` 接收 `runId` 与 `TargetBenchmarkRequest`（URL、方法、请求头、文本或 Base64 请求体、单次超时、`allow_private`、次数、并发、`keep_alive`、可选的 `duration_ms`、`rate`、`failure_threshold_percent`）。后端复用 `http_tools` 的 `request_headers`、`request_body` 与 `checked_destination`：限制 URL 8 KiB、请求头 64 个/16 KiB、请求体 1 MiB，解析并校验目标地址（默认阻止本机、内网与保留地址）、固定解析地址并禁止重定向；次数限制 1–500、并发 1–20、超时 1000–120000 ms、持续时间 1–300 秒、速率 1–1000 次/秒、失败率阈值 1–100%。`duration_ms` 存在时进入持续时间模式，最多收集 1000 个样本；`rate` 存在时按 `index * 1000 / rate` 计算每个请求的预定开始时间并 `sleep_until`（可被取消打断）。每个 worker 在 `JoinSet` 中循环领取请求，`measure_target` 读取响应最多 1 MiB，状态码 ≥ 400 记为失败样本，`tokio::select!` 同时等待取消信号与超时。每完成一个样本通过 `benchmark-progress` 事件上报 `runId/completed/failed/total/elapsedMs/latencyMs/status/error`；失败率达到阈值（至少完成 `min(计划数, 5)` 个样本后判定）时设置 `threshold_hit` 并取消令牌自动停止。`BenchmarkState` 以互斥方式保存当前 `runId` 与 `CancellationToken`，同一时间只允许一个压测，`cancel_target_benchmark` 触发取消；结果包含 `stopReason`（`completed` / `cancelled` / `failure-threshold` / `duration` / `limit`）、`cancelled`、`rate`、`targetDurationMs` 与 `failureThresholdPercent`。`keep_alive=false` 时设置 `pool_max_idle_per_host(0)`。`run_local_benchmark` 保留原内置回环端点基准。前端 `BenchmarkWorkspace.tsx` 提供按次数 / 按持续时间切换、速率限制与失败率阈值输入、实时进度与失败率展示，以及报告的 JSON / CSV（`benchmark-csv.ts`）导出。
-- **多断言模型**：`assertions.ts` 定义 `Assertion` 联合类型（`status` / `header` / `json` / `regex` / `text` / `duration` / `size`），提供 `newAssertion`、`validateAssertions`（至少启用一条）与 `evaluateAssertions`。状态码按范围判定；响应头支持存在、等于、包含；JSON 路径支持 `$.a.b[0]` 简单路径；正则默认作用于响应体并可选择响应头；文本包含在响应被截断时标记为 `partial`；响应时间与响应大小按上限判定。`AssertionEditor.tsx` 提供增删、启用/禁用与类型切换。`test-cases.ts` 的 `SavedCase.assertions` 保存断言列表，旧用例缺少该字段时由 `legacyAssertions` 从预期状态码、文本与耗时回退；`evaluateCase` 全通过为通过、存在 `partial` 失败为不完整、否则失败，并记录首条失败信息与逐条 `assertions` 结果。`TestingPage.tsx` 与用例运行面板共用同一套评估逻辑，逐条展示实际值。
-- **用例管理与报告**：`CasesWorkspace.tsx` 支持编辑用例（名称、分组、断言）、复制、删除、按分组与关键字筛选；`exportCases` 导出 JSON 用例集（通过 `snapshotCaseDraft` 移除授权与凭据字段），`parseCases` 校验并规范化导入文件、跳过无效记录、限制 500 条，断言无效时回退旧版字段。`TestingPage.tsx` 的运行循环支持 `RunOptions`（失败重试 0–3 次、失败后停止后续用例），`CaseResult` 记录 `attempts` 与 `assertions`；报告保存到 `ybox.testing.case-reports.v1`，界面支持查看断言明细与实际值、导出 JSON / HTML（`reportHtml`）、删除单条报告与清空历史。
-- **抓包与 HAR**：`CaptureWorkspace.tsx` 维护抓包列表，按协议、响应类型、状态码分类与请求方法筛选，并以方法、URL、主机、状态码、请求/响应头与响应体内容构建搜索索引（`useMemo` 缓存）。`har.ts` 的 `buildHar` / `harJson` 将记录转换为 HAR 1.2（含 queryString、cookies、postData、响应 content、timings，失败请求 status 为 0 并附 `_error`），支持导出 `.har` 与原有 JSON；`parseHar` 读取 HAR 文件并回放为抓包记录（校验方法与 URL、最多 100 条、跳过无效条目，经 `capture-mask.ts` 的 `maskUrl` / `maskHeaders` 脱敏授权头与凭据参数）。`collection.ts` 提供我的集合的 JSON 导出/导入（`exportSavedRequests` / `parseSavedRequests`，校验并脱敏、最多 100 条），界面支持搜索、重命名与导入导出。
-- **测试数据持久化**：`testing_storage.rs` 暴露 `get_testing_data` 与 `save_testing_section`，允许 `cases` / `reports` / `benchmarks` / `saved_requests` / `request_history` / `environments` / `cookies` 七个分区，写入现有 `settings` 表的 `testing.<section>` 键并限制单分区 2 MiB。前端 `testing-storage.ts` 的 `writeTestingSection` 同时写入 localStorage 与后端；`main.tsx` 在挂载 React 前调用 `hydrateTestingStorage`，从后端恢复各分区覆盖本地缓存，并把仅存在于旧版 localStorage 的分区迁移到后端。`readCases()` 等同步读取仍从已恢复的 localStorage 获取，保持 Agent 等同步调用方兼容。
-- **多环境与 Cookie Jar**：`environments.ts` 定义 `EnvironmentState`（`activeId` 与最多 20 个环境，每个环境最多 50 个变量），`readEnvironments` / `normalizeEnvironmentState` 容错读取，`exportEnvironments` / `parseEnvironments` 严格校验导入导出文件；`TestingPage` 以 `environmentRef` 保存最新状态并在 `execute` 中按环境变量解析草稿。`cookies.ts` 维护 `StoredCookie`（域名、路径、过期时间、Secure、HttpOnly、hostOnly），`applySetCookies` 解析 `Set-Cookie` 的 `Domain` / `Path` / `Max-Age` / `Expires` / `Secure` / `HttpOnly` 并拒绝跨域 Domain；`cookieHeaderFor` 按 host-only/域匹配、路径前缀、过期与 Secure 策略生成 Cookie 头；`mergeCookies` 将 Jar Cookie 合并进请求且不覆盖显式同名 Cookie；`collectSetCookies` 在响应后更新 Jar 并持久化。
-- **变量提取与数据驱动**：`extractions.ts` 定义 `Extraction`（JSON 路径 / 正则 / 响应头）与 `applyExtractions`，`ExtractionEditor.tsx` 提供编辑；`runSavedCases` 在用例响应后应用提取，顺序运行写回当前环境（非数据驱动），提取结果写入 `CaseResult.extractions`。`data-driven.ts` 提供 RFC 风格 CSV 解析（支持引号、转义与换行、BOM）与 JSON 对象数组 / `{ rows }` 解析，限制 200 行、50 列并校验变量名，单次运行总数（用例数 × 数据行数）限制为 2000；数据驱动运行时 `runSavedCases` 对每行数据以 `{ ...当前环境变量, ...row }` 执行当前筛选用例，结果记录 `caseId`、`dataRow` 与 `data`，报告 `dataRows` 记录数据行数并在 HTML 与界面中对凭据类变量值脱敏。
+- **多断言模型**：`assertions.ts` 定义 `Assertion` 联合类型（`status` / `header` / `json` / `regex` / `text` / `duration` / `size`），提供 `newAssertion`、`validateAssertions`（至少启用一条）与 `evaluateAssertions`。`TestingPage` 默认只初始化状态码断言，避免启用空文本断言导致首次运行或保存失败。状态码按范围判定；响应头支持存在、等于、包含；JSON 路径支持 `$.a.b[0]` 简单路径并仅读取对象自有属性，`null` 与空字符串区分比较；正则默认作用于响应体并可选择响应头；文本包含在响应被截断时标记为 `partial`；响应时间与响应大小按上限判定；敏感响应头/JSON 路径的断言结果带 `sensitive` 标记。`AssertionEditor.tsx` 提供增删、启用/禁用与类型切换。`test-cases.ts` 的 `SavedCase.assertions` 保存断言列表，旧用例缺少该字段时由 `legacyAssertions` 从预期状态码、文本与耗时回退；`evaluateCase` 存在确定性失败时优先判为失败，仅当所有失败均为截断导致时才标记为不完整，并记录首条失败信息与逐条 `assertions` 结果。`TestingPage.tsx` 与用例运行面板共用同一套评估逻辑，逐条展示实际值。
+- **用例管理与报告**：`CasesWorkspace.tsx` 支持编辑用例（名称、分组、断言）、复制、删除、按分组与关键字筛选；`exportCases` 导出 JSON 用例集（通过 `sanitizeTemplateDraft` 移除授权与凭据字段，同时保留 `{{变量}}` 模板并过滤模板形式的凭据参数/头名），`parseCases` 校验并规范化导入文件、跳过无效记录、限制 500 条，断言无效时回退旧版字段；导入超过上限时保留已有数据、仅接收剩余容量并提示跳过数量。`TestingPage.tsx` 的运行循环支持 `RunOptions`（失败重试 0–3 次、失败后停止后续用例），`CaseResult` 记录 `attempts` 与 `assertions`；报告保存到 `ybox.testing.case-reports.v1`，界面支持查看断言明细与实际值、导出 JSON / HTML（`reportHtml`）、删除单条报告与清空历史。`sanitizeReport` 对数据行、敏感提取变量值、敏感断言实际值与消息、以及旧报告中的原始值统一脱敏，报告读取与导出均经过该函数；运行结束时基于最新报告引用追加报告，避免期间删除/清空被旧闭包复活。
+- **抓包与 HAR**：`CaptureWorkspace.tsx` 维护抓包列表，按协议、响应类型、状态码分类与请求方法筛选，并以方法、URL、主机、状态码、请求/响应头与响应体内容构建搜索索引（`useMemo` 缓存）。`capture-mask.ts` 的 `maskBody` 对 JSON、表单与常见键值文本中的敏感字段脱敏；`createCaptureEntry`、`buildHar` 与 `parseHar` 均对 URL、请求/响应头、Cookie 值及请求/响应体脱敏。`har.ts` 的 `buildHar` / `harJson` 将记录转换为 HAR 1.2（含 queryString、cookies、postData、响应 content、timings，失败请求 status 为 0 并附 `_error`），支持导出 `.har` 与原有 JSON；`parseHar` 读取 HAR 文件并回放为抓包记录（校验方法与 URL、最多 100 条、跳过无效条目）。导入 cURL、原始报文与回放抓包会通过 `stripClientManagedHeaders` 过滤 `Host/Connection/Content-Length/Transfer-Encoding` 等由客户端管理的请求头，`buildRequest` 同样过滤并提示用户。`collection.ts` 提供我的集合的 JSON 导出/导入（`exportSavedRequests` / `parseSavedRequests`，校验并脱敏、最多 100 条，导入超限时保留已有数据并提示跳过数量），界面支持搜索、重命名与导入导出。请求历史保存脱敏后的 URL。
+- **测试数据持久化**：`testing_storage.rs` 暴露 `get_testing_data` 与 `save_testing_section`，允许 `cases` / `reports` / `benchmarks` / `saved_requests` / `request_history` / `environments` / `cookies` 七个分区，写入现有 `settings` 表的 `testing.<section>` 键并限制单分区 16 MiB；读取时跳过损坏分区，避免单个分区异常阻塞全部恢复。前端 `testing-storage.ts` 在内存中维护各分区快照，`main.tsx` 在挂载 React 前调用 `hydrateTestingStorage`，从后端直接加载到内存（localStorage 仅作尽力写入的镜像缓存，配额不足不影响读取），并把仅存在于旧版 localStorage 的分区迁移到后端。`writeTestingSection` 更新内存、尽力写入 localStorage，并在 Tauri 下按分区串行写入后端且返回 `Promise<boolean>`；用例、报告、压测历史、集合与环境的保存操作会等待结果，后端超限或失败时提示错误而不是显示成功。`readTestingSection` 在启动恢复后优先返回内存中的后端数据，`readCases()` 等同步读取保持 Agent 等同步调用方兼容。
+- **多环境与 Cookie Jar**：`environments.ts` 定义 `EnvironmentState`（`activeId` 与最多 20 个环境，每个环境最多 50 个变量），`readEnvironments` / `normalizeEnvironmentState` 容错读取并保留已存储的超限变量不再静默截断，`exportEnvironments` / `parseEnvironments` 严格校验导入导出文件；`TestingPage` 与 `CasesWorkspace` 保存环境变量时校验不超过 50 项，`TestingPage` 以 `environmentRef` 保存最新状态并在 `execute` 中按环境变量解析草稿。`cookies.ts` 维护 `StoredCookie`（域名、路径、过期时间、Secure、HttpOnly、hostOnly），`applySetCookies` 解析 `Set-Cookie` 的 `Domain` / `Path` / `Max-Age` / `Expires` / `Secure` / `HttpOnly` 并拒绝跨域、单标签域名、非法 IP、常见多级公共后缀（如 `co.uk`）与共享托管后缀（如 `github.io`）Domain；`cookieHeaderFor` 按 host-only/域匹配、路径前缀、过期与 Secure 策略生成 Cookie 头；`mergeCookies` 将 Jar Cookie 合并进请求且不覆盖显式同名 Cookie；`collectSetCookies` 在响应后更新 Jar 并持久化。目标压测与 Agent 运行用例在构造请求时同样通过 `mergeCookies` 携带 Jar Cookie；目标压测不写回响应 Cookie，Agent 运行用例会收集 `Set-Cookie` 更新 Jar。
+- **变量提取与数据驱动**：`extractions.ts` 定义 `Extraction`（JSON 路径 / 正则 / 响应头）与 `applyExtractions`，`ExtractionEditor.tsx` 提供编辑；`runSavedCases` 在用例响应后应用提取，顺序运行写回当前环境（非数据驱动），提取结果写入 `CaseResult.extractions`。`data-driven.ts` 提供 RFC 风格 CSV 解析（支持引号、转义与换行、BOM）与 JSON 对象数组 / `{ rows }` 解析，限制 200 行、50 列并校验变量名，单次运行总数（用例数 × 数据行数）限制为 2000；数据驱动运行时 `runSavedCases` 对每行数据以 `{ ...当前环境变量, ...row }` 执行当前筛选用例，结果记录 `caseId`、`dataRow` 与脱敏后的 `data`（`maskDataRow` 对凭据类变量替换为 `••••••••`），报告 `dataRows` 记录数据行数；界面、HTML 与 JSON 导出（`sanitizeReport` 兼容旧报告）均对敏感变量值脱敏。
 
 ## 5. 数据与安全边界
 
@@ -280,7 +282,7 @@ npm run build
 ## 8. 已知架构限制
 
 - `AnyPool` 屏蔽了连接差异，但各数据库的元数据、类型解码和 SQL 方言仍存在分支，不能假设完全同质。
-- 多语句执行缺少整体事务；取消和超时只停止客户端等待，不能保证服务器端语句已经停止或没有产生副作用。
+- 普通多语句执行仍逐条发送、缺少整体事务；显式事务语句会整批提交并在同一连接执行。取消和超时只停止客户端等待，不能保证服务器端语句已经停止或没有产生副作用。
 - 活动数据库是连接级状态。同一连接的多个数据库标签页共享连接池，未限定库名的 SQL 可能使用当前活动库而非标签页历史数据库。
 - 计划中的数据库类型、SSH 隧道和 SQL 工作区自然语言入口没有可用实现，不应仅凭界面入口判断能力已交付；自然语言操作目前仅通过 AI 面板的 Agent 模式提供，可操控页面、连接、工作区、偏好与部分运维/工具箱能力，但仍受 12 步、20 行回传、单次 SQL 单目标、只读连接保护与确认机制约束。
 - 大型表导出和 SQL 结果均在内存中处理，需通过上限和筛选控制规模。

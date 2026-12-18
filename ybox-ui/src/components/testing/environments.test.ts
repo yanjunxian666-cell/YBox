@@ -28,6 +28,17 @@ describe("environments", () => {
     expect(activeVariables(parsed)).toEqual({ baseUrl: "https://api.example.com" });
   });
 
+  it("preserves stored variables beyond the save limit instead of silently truncating", () => {
+    const variables = Object.fromEntries(Array.from({ length: 55 }, (_, index) => [`var_${index}`, String(index)]));
+    const normalized = normalizeEnvironmentState({ environments: [{ id: "e1", name: "大环境", variables }] });
+    expect(Object.keys(normalized.environments[0].variables)).toHaveLength(55);
+  });
+
+  it("rejects environment imports with more than 50 variables", () => {
+    const variables = Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`var_${index}`, "x"]));
+    expect(() => parseEnvironments(JSON.stringify({ environments: [{ name: "a", variables }] }))).toThrow("50");
+  });
+
   it("rejects invalid environment files", () => {
     expect(() => parseEnvironments("{")).toThrow("JSON");
     expect(() => parseEnvironments(JSON.stringify({ environments: [] }))).toThrow();

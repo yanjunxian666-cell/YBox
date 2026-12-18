@@ -39,7 +39,7 @@ import { DatabaseSelector } from "./DatabaseSelector";
 import { SqlCodeEditor } from "./SqlCodeEditor";
 import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
 import { SqlHistoryDrawer } from "./SqlHistoryDrawer";
-import { formatSql, isUnsafeSql, requiresManualSqlConfirmation, splitSqlStatements } from "./sql-utils";
+import { formatSql, isUnsafeSql, requiresManualSqlConfirmation, splitSqlStatements, stripLeadingComments } from "./sql-utils";
 
 export interface SqlWorkspaceProps {
   connectionId: string;
@@ -75,12 +75,39 @@ function clampEditorRatio(ratio: number) {
   return Math.max(MIN_EDITOR_RATIO, Math.min(MAX_EDITOR_RATIO, ratio));
 }
 
-function readDraft(storageKey: string, legacyStorageKey: string, initialSql?: string): string {
+function readDraft(keys: string[], initialSql?: string): string {
   try {
-    return localStorage.getItem(storageKey) ?? initialSql ?? localStorage.getItem(legacyStorageKey) ?? "";
+    for (const key of keys) {
+      const value = localStorage.getItem(key);
+      if (value !== null) return value;
+    }
+    return initialSql ?? "";
   } catch {
     return initialSql ?? "";
   }
+}
+
+function legacyDraftKeys(connectionId: string, database: string, schema: string | undefined, workspaceTabId?: string): string[] {
+  const prefix = `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.`;
+  const keys: string[] = [];
+  const schemaName = schema ?? "default";
+  if (workspaceTabId) {
+    keys.push(`${prefix}${schemaName}.tab.${workspaceTabId}`);
+    try {
+      const suffix = `.tab.${workspaceTabId}`;
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key && key.startsWith(prefix) && key.endsWith(suffix)) {
+          const middle = key.slice(prefix.length, key.length - suffix.length);
+          if (middle && !middle.includes(".tab.")) keys.push(key);
+        }
+      }
+    } catch {
+      // localStorage 不可用时忽略旧草稿迁移。
+    }
+  }
+  keys.push(`${prefix}${schemaName}`);
+  return keys;
 }
 
 function selectedSql(editor: monaco.editor.IStandaloneCodeEditor | null): string {
@@ -92,15 +119,20 @@ function selectedSql(editor: monaco.editor.IStandaloneCodeEditor | null): string
 }
 
 function isReadOnlySql(sql: string): boolean {
-  const statement = sql
-    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:\/\*[\s\S]*?\*\/))+\s*/i, "")
-    .trimStart();
+  const statement = stripLeadingComments(sql);
   return /^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH|VALUES)\b/i.test(statement);
 }
 
 function explainSql(sql: string): string {
   const trimmed = sql.trim().replace(/;+\s*$/, "");
   return /^EXPLAIN\b/i.test(trimmed) ? trimmed : `EXPLAIN ${trimmed}`;
+}
+
+function isTransactionStatement(statement: string): boolean {
+  const stripped = statement
+    .replace(/^\s*(?:(?:--[^\n]*(?:\n|$))|(?:\/\*[\s\S]*?\*\/)|(?:#[^\n]*(?:\n|$)))+\s*/, "")
+    .trimStart();
+  return /^(?:BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT)\b/i.test(stripped);
 }
 
 export function SqlWorkspace({
@@ -124,10 +156,14 @@ export function SqlWorkspace({
   const formatKeywordCase = useWorkspace((state) => state.formatKeywordCase);
   const formatIndentSize = useWorkspace((state) => state.formatIndentSize);
   const editorId = useId();
-  const legacyStorageKey = `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.${schema ?? "default"}`;
-  const storageKey = workspaceTabId ? `${legacyStorageKey}.tab.${workspaceTabId}` : legacyStorageKey;
+  // 草稿按连接、数据库和标签隔离，不包含 schema：切换 schema 时保留当前 SQL 与结果。
+  const storageKey = workspaceTabId
+    ? `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.tab.${workspaceTabId}`
+    : `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}`;
   const [targetDatabase, setTargetDatabase] = useState(database);
-  const [sql, setSql] = useState(() => readDraft(storageKey, legacyStorageKey, initialSql));
+  const [sql, setSql] = useState(() =>
+    readDraft([storageKey, ...legacyDraftKeys(connectionId, database, schema, workspaceTabId)], initialSql),
+  );
   const [completed, setCompleted] = useState<CompletedStatement[]>([]);
   const [selectedStatement, setSelectedStatement] = useState<number | null>(null);
   const [resultView, setResultView] = useState<"data" | "messages">("data");
@@ -227,9 +263,11 @@ export function SqlWorkspace({
   }, [connectionId, database, resetResults]);
 
   useEffect(() => {
-    setSql(readDraft(storageKey, legacyStorageKey));
+    setSql(readDraft([storageKey, ...legacyDraftKeys(connectionId, database, schema, workspaceTabId)], initialSql));
     resetResults();
-  }, [legacyStorageKey, resetResults, storageKey]);
+    // 仅在连接、数据库或标签变化时重新加载草稿；schema 变化保留当前 SQL 与结果。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetResults, storageKey]);
 
   useEffect(() => {
     if (initialSql && initialSql !== lastInitialSql.current) {
@@ -395,7 +433,11 @@ export function SqlWorkspace({
         toast.error("执行计划每次只支持一条只读语句");
         return;
       }
-      const planStatements = mode === "plan" ? [explainSql(sourceSql)] : statements;
+      // 显式事务必须与同批语句在同一个连接上执行，避免 BEGIN/UPDATE/COMMIT 被拆到不同连接。
+      const batchStatements = statements.some(isTransactionStatement)
+        ? [sourceSql.trim().replace(/;+\s*$/, "")]
+        : statements;
+      const planStatements = mode === "plan" ? [explainSql(sourceSql)] : batchStatements;
       const needsConfirmation = mode === "plan"
         ? isUnsafeSql(sourceSql, connectionType)
         : requiresManualSqlConfirmation(sourceSql, connectionType, {

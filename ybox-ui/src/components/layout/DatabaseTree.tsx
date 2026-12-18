@@ -141,12 +141,25 @@ export function DatabaseTree({
     setExpanded((current) => current.get(name) === open ? current : new Map(current).set(name, open));
   };
 
-  const refreshDatabase = (name: string) => Promise.all([
-    ...["tables", "overview", "er", "sql-model", "schemas", "object-counts", "tableMetadata"].map((key) =>
-      queryClient.invalidateQueries({ queryKey: [key, connectionId, name] }),
-    ),
-    queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, name] }),
-  ]);
+  const refreshDatabase = (name: string) => {
+    window.dispatchEvent(new CustomEvent("ybox:schema-refreshed", { detail: { connectionId, database: name } }));
+    return Promise.all([
+      ...["tables", "overview", "er", "sql-model", "schemas", "object-counts", "tableMetadata"].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key, connectionId, name] }),
+      ),
+      queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, name] }),
+    ]);
+  };
+
+  const changeSchema = (next: string) => {
+    setSchema(next);
+    const workspace = useWorkspace.getState();
+    for (const tab of workspace.tabs) {
+      if (tab.connectionId === connectionId && tab.database === database && tab.schema !== next) {
+        workspace.updateTab(tab.id, { schema: next });
+      }
+    }
+  };
 
   const changeConnection = async (name: string, disconnect = false) => {
     const before = useWorkspace.getState();
@@ -290,7 +303,7 @@ export function DatabaseTree({
               onOpenInDatabase={async (openObject) => {
                 if (await changeConnection(item.name)) openObject();
               }}
-              onSchemaChange={setSchema}
+              onSchemaChange={changeSchema}
               onOpenTable={onOpenTable}
               onOpenData={onOpenData}
               onOpenSql={onOpenSql}

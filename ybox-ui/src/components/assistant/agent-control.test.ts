@@ -178,6 +178,39 @@ describe("createAgentControl", () => {
     localStorage.removeItem("ybox.testing.cases.v1");
   });
 
+  it("carries Cookie Jar cookies and stores Set-Cookie when running cases", async () => {
+    const { control } = setup();
+    const draft = {
+      id: "d1", name: "req", method: "GET" as const, url: "https://example.com/items", params: [], headers: [],
+      bodyType: "none" as const, body: "", authType: "none" as const, token: "", username: "", password: "", timeoutSeconds: 30,
+    };
+    localStorage.setItem("ybox.testing.cookies.v1", JSON.stringify([
+      { name: "sid", value: "jar", domain: "example.com", path: "/", hostOnly: true },
+    ]));
+    localStorage.setItem("ybox.testing.cases.v1", JSON.stringify([
+      { id: "case-cookie", name: "cookie", group: "positive", draft, expectedStatus: 200, expectedText: "ok" },
+    ]));
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "send_http_request") {
+        return { status: 200, status_text: "OK", headers: [{ name: "Set-Cookie", value: "fresh=1; Path=/" }], body: "ok", bytes_received: 2, truncated: false, duration_ms: 5 };
+      }
+      if (command === "save_testing_section") return undefined;
+      throw new Error(`unexpected ${command}`);
+    });
+    const result = await control.run("testing.cases.run", { name: "cookie" });
+    expect(invoke).toHaveBeenCalledWith("send_http_request", {
+      request: expect.objectContaining({ headers: expect.arrayContaining([{ name: "Cookie", value: "sid=jar" }]) }),
+    });
+    expect(result).toMatchObject({ result: { state: "passed" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invoke).toHaveBeenCalledWith("save_testing_section", {
+      section: "cookies",
+      data: expect.arrayContaining([expect.objectContaining({ name: "fresh", value: "1" })]),
+    });
+    localStorage.removeItem("ybox.testing.cookies.v1");
+    localStorage.removeItem("ybox.testing.cases.v1");
+  });
+
   it("manages SSH tunnels and sessions with confirmation", async () => {
     const { control } = setup();
     localStorage.setItem("ybox.ops.servers", JSON.stringify([{ id: "s1", name: "prod", host: "10.0.0.5", port: 22, username: "root" }]));

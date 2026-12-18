@@ -56,6 +56,34 @@ describe("assertions", () => {
     expect(outcomes[1].partial).toBe(true);
   });
 
+  it("does not treat inherited properties as existing and compares null explicitly", () => {
+    const outcomes = evaluateAssertions(
+      [
+        { id: "p", enabled: true, type: "json", path: "$.constructor", operator: "exists", value: "" },
+        { id: "n", enabled: true, type: "json", path: "$.token", operator: "equals", value: "" },
+        { id: "m", enabled: true, type: "json", path: "$.token", operator: "equals", value: "null" },
+        { id: "a", enabled: true, type: "json", path: "$.items.0", operator: "equals", value: "1" },
+      ],
+      response({ body: JSON.stringify({ code: 0, token: null, items: [1] }) }),
+    );
+    expect(outcomes[0].passed).toBe(false);
+    expect(outcomes[1].passed).toBe(false);
+    expect(outcomes[2].passed).toBe(true);
+    expect(outcomes[3].passed).toBe(true);
+  });
+
+  it("marks sensitive assertion outcomes", () => {
+    const outcomes = evaluateAssertions(
+      [
+        { id: "h", enabled: true, type: "header", name: "Authorization", operator: "contains", value: "Bearer" },
+        { id: "j", enabled: true, type: "json", path: "$.token", operator: "exists", value: "" },
+      ],
+      response({ headers: [{ name: "Authorization", value: "Bearer abc" }], body: JSON.stringify({ token: "secret" }) }),
+    );
+    expect(outcomes[0].sensitive).toBe(true);
+    expect(outcomes[1].sensitive).toBe(true);
+  });
+
   it("validates assertion configuration", () => {
     expect(validateAssertions([{ id: "s", enabled: false, type: "status", min: "200", max: "299" }])).toBe("至少需要启用一条断言。");
     expect(validateAssertions([{ id: "s", enabled: true, type: "status", min: "300", max: "200" }])).toContain("状态码断言");

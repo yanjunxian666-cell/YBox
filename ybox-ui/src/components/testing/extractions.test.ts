@@ -44,4 +44,18 @@ describe("extractions", () => {
     expect(validateExtractions([{ id: "a", enabled: true, type: "regex", pattern: "(", variable: "ok" }])).toBe("正则表达式无效。");
     expect(validateExtractions([{ ...newExtraction("json"), variable: "id" }])).toBeUndefined();
   });
+
+  it("marks extraction outcomes as sensitive from the variable or source", () => {
+    const applied = applyExtractions([
+      { id: "j", enabled: true, type: "json", path: "$.data.token", variable: "v" },
+      { id: "h", enabled: true, type: "header", name: "Authorization", variable: "auth" },
+      { id: "p", enabled: true, type: "json", path: "$.data.id", variable: "id" },
+    ], {
+      ...response(),
+      headers: [{ name: "Authorization", value: "Bearer raw" }],
+    }, {});
+    expect(applied.outcomes.find(({ id }) => id === "j")).toMatchObject({ value: "abc", sensitive: true });
+    expect(applied.outcomes.find(({ id }) => id === "h")).toMatchObject({ value: "Bearer raw", sensitive: true });
+    expect(applied.outcomes.find(({ id }) => id === "p")?.sensitive).toBeUndefined();
+  });
 });

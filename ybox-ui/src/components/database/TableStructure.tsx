@@ -60,11 +60,27 @@ export function TableStructure({
     queryFn: () => api.getTableMetadata(connectionId, database, table, schema || undefined),
   });
 
-  const refresh = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database, schema, table] }),
-    queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, database, schema, table] }),
-    queryClient.invalidateQueries({ queryKey: ["table-data", { connection_id: connectionId, database, schema, table }] }),
-  ]);
+  const refresh = () => {
+    window.dispatchEvent(new CustomEvent("ybox:schema-refreshed", { detail: { connectionId, database } }));
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database] }),
+      queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, database] }),
+      queryClient.invalidateQueries({
+        predicate: (query) => {
+          const key = query.queryKey;
+          if (key[0] !== "table-data") return false;
+          const request = key[1] as { connection_id?: string; database?: string; schema?: string; table?: string } | undefined;
+          return request?.connection_id === connectionId
+            && request.database === database
+            && (request.schema ?? "") === (schema ?? "")
+            && request.table === table;
+        },
+      }),
+      queryClient.invalidateQueries({ queryKey: ["tables", connectionId, database] }),
+      queryClient.invalidateQueries({ queryKey: ["overview", connectionId, database] }),
+      queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId, database] }),
+    ]);
+  };
   const copy = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);

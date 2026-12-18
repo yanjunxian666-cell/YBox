@@ -753,6 +753,8 @@ export function ErDiagram(props: ErDiagramProps) {
       setLayouts(nextLayouts);
     } catch (caught) {
       if (requestId !== requestRef.current) return;
+      setModel(null);
+      setLayouts([]);
       setError(caught instanceof Error ? caught.message : "读取数据库结构失败");
     } finally {
       if (requestId === requestRef.current) {
@@ -763,9 +765,23 @@ export function ErDiagram(props: ErDiagramProps) {
   }, [props.connectionId, props.database, props.schema]);
 
   useEffect(() => {
+    setModel(null);
+    setLayouts([]);
+    setError(null);
     void loadData();
     return () => { requestRef.current += 1; };
   }, [loadData]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ connectionId?: string; database?: string }>).detail;
+      if (detail?.connectionId === props.connectionId && detail?.database === props.database) {
+        void loadData(false);
+      }
+    };
+    window.addEventListener("ybox:schema-refreshed", handler);
+    return () => window.removeEventListener("ybox:schema-refreshed", handler);
+  }, [loadData, props.connectionId, props.database]);
 
   const saveLayout = useCallback(async (
     name: string,
@@ -799,7 +815,7 @@ export function ErDiagram(props: ErDiagramProps) {
     }
   }, []);
 
-  if (error && !model) {
+  if (error) {
     return (
       <section className="er-diagram er-diagram--error">
         <div className="er-empty-state">

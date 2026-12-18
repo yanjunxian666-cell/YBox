@@ -71,12 +71,77 @@ function cleanIdentifier(value: string) {
   return value.trim().replace(/^[`"\[\]]+|[`"\[\]]+$/g, "");
 }
 
+function splitWhereConditions(clause: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quote = "";
+  let depth = 0;
+  for (let index = 0; index < clause.length; index += 1) {
+    const character = clause[index];
+    if (quote) {
+      current += character;
+      if (character === quote) {
+        if (clause[index + 1] === quote) {
+          current += clause[index + 1];
+          index += 1;
+        } else {
+          quote = "";
+        }
+      }
+      continue;
+    }
+    if (character === "'" || character === '"' || character === "`") {
+      quote = character;
+      current += character;
+      continue;
+    }
+    if (character === "(") {
+      depth += 1;
+      current += character;
+      continue;
+    }
+    if (character === ")") {
+      depth = Math.max(0, depth - 1);
+      current += character;
+      continue;
+    }
+    if (depth === 0) {
+      const rest = clause.slice(index);
+      const separator = /^(\s+and\s+)/i.exec(rest);
+      if (separator) {
+        parts.push(current.trim());
+        current = "";
+        index += separator[1].length - 1;
+        continue;
+      }
+      if (/^\s+or\s+/i.test(rest)) {
+        throw new Error("不支持 OR 条件，请使用 AND 连接多个条件");
+      }
+    }
+    current += character;
+  }
+  if (quote) throw new Error("条件中的引号未闭合");
+  parts.push(current.trim());
+  return parts.filter(Boolean);
+}
+
+function parseWhereValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === "'" || first === '"') && last === first) {
+      return trimmed.slice(1, -1).replaceAll(first + first, first);
+    }
+  }
+  return trimmed;
+}
+
 function parseWhereClause(input: string, columns: ColumnInfo[]): DataFilter[] {
   const clause = input.trim().replace(/^where\s+/i, "");
   if (!clause) return [];
   const columnByName = new Map(columns.map((column) => [column.name.toLowerCase(), column.name]));
-  return clause.split(/\s+and\s+/i).map((rawCondition) => {
-    const condition = rawCondition.trim();
+  return splitWhereConditions(clause).map((condition) => {
     const nullMatch = /^([`"\w.]+)\s+is\s+(not\s+)?null$/i.exec(condition);
     if (nullMatch) {
       const column = cleanIdentifier(nullMatch[1]).toLowerCase();
@@ -95,7 +160,7 @@ function parseWhereClause(input: string, columns: ColumnInfo[]): DataFilter[] {
           : match[2] === ">" ? "gt"
             : match[2] === ">=" ? "gte"
               : match[2] === "<" ? "lt" : "lte";
-    return { column: actual, operator, value: match[3].trim().replace(/^['"]|['"]$/g, "") };
+    return { column: actual, operator, value: parseWhereValue(match[3]) };
   });
 }
 
@@ -227,7 +292,22 @@ export function DataBrowser(props: DataBrowserProps) {
 
   const refresh = useCallback(() => {
     setRefreshKey((value) => value + 1);
-    void queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database, schema, table] });
+    void queryClient.invalidateQueries({
+      predicate: (query) => {
+        const key = query.queryKey;
+        if (key[0] !== "table-data") return false;
+        const request = key[1] as { connection_id?: string; database?: string; schema?: string; table?: string } | undefined;
+        return request?.connection_id === connectionId
+          && request.database === database
+          && (request.schema ?? "") === (schema ?? "")
+          && request.table === table;
+      },
+    });
+    void queryClient.invalidateQueries({ queryKey: ["tableMetadata", connectionId, database] });
+    void queryClient.invalidateQueries({ queryKey: ["tableMetadata", "inspector", connectionId, database] });
+    void queryClient.invalidateQueries({ queryKey: ["overview", connectionId, database] });
+    void queryClient.invalidateQueries({ queryKey: ["tables", connectionId, database] });
+    void queryClient.invalidateQueries({ queryKey: ["sql-model", connectionId, database] });
   }, [connectionId, database, queryClient, schema, table]);
 
   const changeSort = (column: ColumnInfo) => {
@@ -245,6 +325,13 @@ export function DataBrowser(props: DataBrowserProps) {
   const applyWhere = () => {
     const input = whereInput.trim();
     if (input && !/[=<>]|\bis\s+(?:not\s+)?null\b/i.test(input)) {
+      if (/\b(?:like|ilike|in|between|or)\b/i.test(input) || input.includes("(")) {
+        setToolbarError({
+          field: "where",
+          message: "仅支持 =、!=、<>、>、>=、<、<=、IS [NOT] NULL，并使用 AND 连接条件",
+        });
+        return;
+      }
       setQuickSearch(input);
       setQuickFilters([]);
       setToolbarError((current) => current?.field === "where" ? null : current);
@@ -687,7 +774,11 @@ export function DataBrowser(props: DataBrowserProps) {
                               isJsonColumn(column) && !isNull && "text-sky-600 dark:text-sky-400",
                             )}
                             onClick={() => setCellDetail({ column, value })}
-                            onDoubleClick={() => canModifyRow && setEditing({ mode: "update", row })}
+                            onDoubleClick={() => {
+                              if (!canModifyRow) return;
+                              setCellDetail(null);
+                              setEditing({ mode: "update", row });
+                            }}
                             title={canModifyRow ? "单击查看完整内容，双击编辑" : "查看完整内容"}
                           >
                             <span className="truncate">{text}</span>

@@ -12,7 +12,7 @@ vi.mock("../../services/tauri", () => ({
   isTauri: () => state.tauri,
 }));
 
-import { hydrateTestingStorage, testingStorageKeys, writeTestingSection } from "./testing-storage";
+import { hydrateTestingStorage, readTestingSection, testingStorageKeys, writeTestingSection } from "./testing-storage";
 
 beforeEach(() => {
   invokeMock.mockReset();
@@ -21,17 +21,23 @@ beforeEach(() => {
 });
 
 describe("testing storage", () => {
-  it("writes to localStorage in browser preview", () => {
-    expect(writeTestingSection("cases", [{ id: "c1" }])).toBe(true);
+  it("writes to localStorage in browser preview", async () => {
+    await expect(writeTestingSection("cases", [{ id: "c1" }])).resolves.toBe(true);
     expect(JSON.parse(localStorage.getItem(testingStorageKeys.cases) ?? "[]")).toEqual([{ id: "c1" }]);
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it("writes to backend when running in Tauri", () => {
+  it("writes to backend when running in Tauri", async () => {
     state.tauri = true;
     invokeMock.mockResolvedValue(undefined);
-    expect(writeTestingSection("cookies", [{ name: "sid" }])).toBe(true);
+    await expect(writeTestingSection("cookies", [{ name: "sid" }])).resolves.toBe(true);
     expect(invokeMock).toHaveBeenCalledWith("save_testing_section", { section: "cookies", data: [{ name: "sid" }] });
+  });
+
+  it("reports backend persistence failures", async () => {
+    state.tauri = true;
+    invokeMock.mockRejectedValue(new Error("测试数据超过 16 MiB 存储上限"));
+    await expect(writeTestingSection("cases", [{ id: "c1" }])).resolves.toBe(false);
   });
 
   it("serializes backend writes per section", async () => {
@@ -51,7 +57,7 @@ describe("testing storage", () => {
     resolvers[1]();
   });
 
-  it("hydrates from backend and migrates local sections", async () => {
+  it("hydrates from backend even when localStorage quota is full and migrates local sections", async () => {
     state.tauri = true;
     invokeMock.mockImplementation((command: string) => {
       if (command === "get_testing_data") return Promise.resolve({ cases: [{ id: "remote" }] });
@@ -59,8 +65,13 @@ describe("testing storage", () => {
       return Promise.reject(new Error(`unexpected ${command}`));
     });
     localStorage.setItem(testingStorageKeys.reports, JSON.stringify([{ id: "local-report" }]));
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota exceeded");
+    });
     await hydrateTestingStorage();
-    expect(JSON.parse(localStorage.getItem(testingStorageKeys.cases) ?? "[]")).toEqual([{ id: "remote" }]);
+    setItem.mockRestore();
+    expect(readTestingSection("cases", [])).toEqual([{ id: "remote" }]);
+    expect(readTestingSection("reports", [])).toEqual([{ id: "local-report" }]);
     expect(invokeMock).toHaveBeenCalledWith("save_testing_section", { section: "reports", data: [{ id: "local-report" }] });
   });
 });
