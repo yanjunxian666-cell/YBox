@@ -7,6 +7,8 @@ mod http_tools;
 mod ip_info;
 mod local_benchmark;
 mod models;
+mod network_check;
+mod network_live;
 mod operations;
 mod port_tools;
 mod redis_store;
@@ -38,6 +40,7 @@ pub fn run() {
             app.manage(operations::terminal::Terminals::default());
             app.manage(assistant::ChatRequests::default());
             app.manage(speed_test::SpeedTests::default());
+            app.manage(network_live::Diagnostics::default());
             app.manage(local_benchmark::BenchmarkState::default());
             app.manage(redis_store::RedisState::default());
             if let Err(error) = desktop::restore_tray(app.handle()) {
@@ -102,8 +105,14 @@ pub fn run() {
             desktop::get_desktop_preferences,
             desktop::save_desktop_preferences,
             http_tools::send_http_request,
+            network_live::network_adapters,
+            network_live::run_diagnostic,
+            network_live::stop_diagnostic,
             speed_test::wifi_speed_cancel,
             speed_test::wifi_speed_latency,
+            speed_test::wifi_speed_choose,
+            network_check::compare_dns,
+            network_live::adapter_details,
             redis_store::redis_status,
             redis_store::redis_open,
             redis_store::redis_remove,
@@ -116,6 +125,9 @@ pub fn run() {
             redis_store::redis_agent_read,
             speed_test::wifi_speed_download,
             speed_test::wifi_speed_upload,
+            network_check::probe_network_target,
+            network_check::cancel_network_probe,
+            network_check::open_network_target,
             port_tools::list_listening_ports,
             port_tools::kill_port_process,
             ip_info::lookup_ip_info,

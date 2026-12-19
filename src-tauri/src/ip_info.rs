@@ -183,7 +183,7 @@ fn map_url(query: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn open_in_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

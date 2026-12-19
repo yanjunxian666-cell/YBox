@@ -118,7 +118,11 @@ fn is_probe_url(url: &Url) -> bool {
         && matches!(
             url.host_str(),
             Some(
-                "mirrors.cloud.tencent.com"
+                "mirrors.tuna.tsinghua.edu.cn"
+                    | "mirrors.nju.edu.cn"
+                    | "mirrors.hust.edu.cn"
+                    | "mirrors.sustech.edu.cn"
+                    | "mirrors.cloud.tencent.com"
                     | "la.speedtest.clouvider.net"
                     | "speed.cloudflare.com"
                     | "myip.ipip.net"
@@ -128,12 +132,20 @@ fn is_probe_url(url: &Url) -> bool {
 }
 
 fn fake_ip(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, _, _]))
+    match ip {
+        IpAddr::V4(v4) => matches!(v4.octets(), [198, 18 | 19, _, _]),
+        IpAddr::V6(v6) => matches!(v6.segments(), [0x2001, 2, 0, ..]),
+    }
 }
 
 // UDP connect selects a local interface without sending a packet.
 fn route_source(destination: SocketAddr) -> Option<IpAddr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let socket = UdpSocket::bind(if destination.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })
+    .ok()?;
     socket.connect(destination).ok()?;
     Some(socket.local_addr().ok()?.ip())
 }
@@ -150,7 +162,15 @@ fn probe_route(
                 public = Some(address);
             }
         } else if fake_ip(address.ip()) {
-            if let Some(local) = source(address).filter(|ip| fake_ip(*ip) && *ip != address.ip()) {
+            // Only use a synthetic destination with a matching tunnel source.
+            // A paired synthetic AAAA must not invalidate a usable IPv4 tunnel.
+            if tunnel.is_some() && address.is_ipv6() {
+                continue;
+            }
+            if let Some(local) = source(address).filter(|ip| {
+                ip.is_ipv4()==address.is_ipv4() && *ip != address.ip() &&
+                (fake_ip(*ip) || matches!(ip,IpAddr::V6(v6) if v6.segments()==[0xfdfe,0xdcba,0x9876,0,0,0,0,1]))
+            }) {
                 tunnel = Some((address, Some(local)));
             }
         } else {
@@ -168,17 +188,83 @@ fn probe_route(
 
 // Only the fixed speed-test and IP providers can use a synthetic TUN destination.
 pub(crate) async fn probe_client(url: &Url, timeout: Duration) -> Result<Client, String> {
-    if !is_probe_url(url) {
+    bound_probe_client(url, timeout, None).await
+}
+
+pub(crate) async fn bound_probe_client(
+    url: &Url,
+    timeout: Duration,
+    source: Option<IpAddr>,
+) -> Result<Client, String> {
+    speed_client(url, timeout, source, None, false).await
+}
+
+pub(crate) async fn speed_client(
+    url: &Url,
+    timeout: Duration,
+    source: Option<IpAddr>,
+    ipv6: Option<bool>,
+    custom: bool,
+) -> Result<Client, String> {
+    if custom {
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.as_str().len() > 2048
+        {
+            return Err("自定义测速地址必须为无凭据、无片段的公网 HTTPS 地址".into());
+        }
+    } else if !is_probe_url(url) {
         return Err("不支持的网络检测节点".into());
     }
-    let (destination, local) = probe_route(&resolve_addresses(url).await?, route_source)?;
+    let mut resolved = resolve_addresses(url).await?;
+    if custom && resolved.iter().any(|a| !allowed_address(a.ip(), false)) {
+        return Err("自定义节点不能使用内网、本机、Fake-IP 或保留地址".into());
+    }
+    if let Some(v6) = ipv6 {
+        if source.is_some_and(|s| s.is_ipv6() != v6) {
+            return Err("所选 IP 协议与绑定网卡地址冲突".into());
+        }
+        resolved.retain(|a| a.is_ipv6() == v6 && a.ip().to_canonical().is_ipv6() == v6);
+        if resolved.is_empty() {
+            return Err("该节点不支持所选 IP 协议".into());
+        }
+    }
+    let (destination, local) = probe_route(&resolved, route_source)?;
+    let mut candidates = vec![destination];
+    if local.is_none() {
+        for addr in resolved {
+            if allowed_address(addr.ip(), false) && !candidates.contains(&addr) {
+                candidates.push(addr)
+            }
+        }
+    }
+    let local = if let Some(source) = source {
+        if local.is_some_and(|v| v != source) {
+            return Err("所选网卡与代理隧道路由不匹配".into());
+        }
+        candidates.retain(|addr| addr.is_ipv4() == source.is_ipv4());
+        if candidates.is_empty() {
+            return Err("节点与所选网卡的 IP 协议不匹配".into());
+        }
+        if source.is_unspecified()
+            || source.is_loopback()
+            || UdpSocket::bind(SocketAddr::new(source, 0)).is_err()
+        {
+            return Err("网卡地址已失效，请重新选择".into());
+        }
+        Some(source)
+    } else {
+        local
+    };
     Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(timeout)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .local_address(local)
-        .resolve(url.host_str().ok_or("缺少节点地址")?, destination)
+        .resolve_to_addrs(url.host_str().ok_or("缺少节点地址")?, &candidates)
         .build()
         .map_err(|error| format!("无法初始化网络检测请求：{error}"))
 }
@@ -424,6 +510,19 @@ mod tests {
             probe_route(&[public, fake], |_| Some(local)),
             Ok((public, None))
         );
+        let fake6: SocketAddr = "[2001:2::42]:443".parse().unwrap();
+        let local6: IpAddr = "fdfe:dcba:9876::1".parse().unwrap();
+        for pair in [[fake, fake6], [fake6, fake]] {
+            assert_eq!(
+                probe_route(&pair, |ip| Some(if ip.is_ipv4() { local } else { local6 })),
+                Ok((fake, Some(local)))
+            );
+        }
+        assert_eq!(
+            probe_route(&[fake6], |_| Some(local6)),
+            Ok((fake6, Some(local6)))
+        );
+        assert!(probe_route(&[fake6], |_| Some("fd00::1".parse().unwrap())).is_err());
         assert!(probe_route(&[fake], |_| None).is_err());
         assert!(probe_route(&[fake], |_| Some(fake.ip())).is_err());
         assert!(probe_route(&[fake], |_| Some("192.168.1.2".parse().unwrap())).is_err());

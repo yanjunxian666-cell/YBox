@@ -1,14 +1,16 @@
-use crate::http_tools::probe_client;
+use crate::http_tools::speed_client;
 use futures_util::{stream, StreamExt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
-const DOMESTIC_LATENCY_URL: &str = "https://mirrors.cloud.tencent.com/";
+const DOMESTIC_LATENCY_URL: &str =
+    "https://mirrors.cloud.tencent.com/ubuntu/dists/noble/Release.gpg";
 const DOMESTIC_DOWNLOAD_URL: &str = "https://mirrors.cloud.tencent.com/ubuntu/ls-lR.gz";
 const DOMESTIC_UPLOAD_URL: &str = "https://la.speedtest.clouvider.net/backend/empty.php";
 const OVERSEAS_LATENCY_URL: &str = "https://speed.cloudflare.com/__down?bytes=0";
@@ -17,18 +19,19 @@ const OVERSEAS_UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
 const MIN_DOWNLOAD_BYTES: usize = 64 * 1024;
 
 const PROGRESS_EVENT: &str = "speed-test-progress";
-const LATENCY_SAMPLES: usize = 5;
-const LATENCY_TIMEOUT: Duration = Duration::from_secs(8);
+const LATENCY_SAMPLES: usize = 20;
+const LATENCY_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_DURATION: Duration = Duration::from_secs(12);
-const DOWNLOAD_LIMIT_BYTES: usize = 20 * 1024 * 1024;
-const UPLOAD_BATCH_BYTES: usize = 512 * 1024;
-const UPLOAD_BATCHES: usize = 8;
+const DOWNLOAD_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+const UPLOAD_BATCH_BYTES: usize = 256 * 1024;
+const UPLOAD_BATCHES: usize = 64;
 const UPLOAD_CONCURRENCY: usize = 2;
 
 #[derive(Clone, Copy)]
 struct SamplePlan {
+    streams: Option<usize>,
     download_limit: usize,
     batch_bytes: usize,
     batches: usize,
@@ -36,15 +39,17 @@ struct SamplePlan {
 }
 
 const STANDARD: SamplePlan = SamplePlan {
+    streams: None,
     download_limit: DOWNLOAD_LIMIT_BYTES,
     batch_bytes: UPLOAD_BATCH_BYTES,
     batches: UPLOAD_BATCHES,
     interval: Duration::from_millis(60),
 };
 const LITE: SamplePlan = SamplePlan {
+    streams: None,
     download_limit: 4 * 1024 * 1024,
-    batch_bytes: 128 * 1024,
-    batches: 4,
+    batch_bytes: 64 * 1024,
+    batches: 8,
     interval: Duration::from_millis(30),
 };
 
@@ -58,16 +63,96 @@ fn sample_plan(lite: Option<bool>) -> SamplePlan {
 
 type ProgressCallback = Arc<dyn Fn(f64, u64, Duration) + Send + Sync>;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum SpeedTestNode {
     Domestic,
     Overseas,
+    Beijing,
+    Nanjing,
+    Wuhan,
+    Shenzhen,
+    Custom,
 }
+
+#[derive(Clone, Copy, Default)]
+struct Route {
+    source: Option<IpAddr>,
+    ipv6: Option<bool>,
+    custom: bool,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SpeedOptions {
+    ipv6: Option<bool>,
+    streams: Option<usize>,
+    custom: Option<[String; 3]>,
+}
+
+impl SpeedOptions {
+    fn route(&self, node: SpeedTestNode, source: Option<IpAddr>) -> Route {
+        Route {
+            source,
+            ipv6: self.ipv6,
+            custom: node == SpeedTestNode::Custom,
+        }
+    }
+    fn urls(&self, node: SpeedTestNode) -> Result<(&str, &str, &str), String> {
+        if node != SpeedTestNode::Custom {
+            return Ok(node.profile());
+        }
+        let [ping, down, up] = self.custom.as_ref().ok_or("请填写自定义测速地址")?;
+        for raw in [ping, down, up] {
+            let url = Url::parse(raw).map_err(|_| "自定义节点地址无效")?;
+            if url.scheme() != "https"
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("请输入不含凭据或片段的 HTTPS 地址".into());
+            }
+        }
+        Ok((ping, down, up))
+    }
+    fn plan(&self, lite: Option<bool>) -> SamplePlan {
+        let mut plan = sample_plan(lite);
+        plan.streams = self.streams.filter(|n| matches!(n, 2 | 4));
+        plan
+    }
+}
+
+const REGIONS: [SpeedTestNode; 5] = [
+    SpeedTestNode::Domestic,
+    SpeedTestNode::Beijing,
+    SpeedTestNode::Nanjing,
+    SpeedTestNode::Wuhan,
+    SpeedTestNode::Shenzhen,
+];
 
 impl SpeedTestNode {
     fn profile(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::Custom => unreachable!("custom endpoints are resolved from options"),
+            Self::Beijing => (
+                "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/dists/noble/Release.gpg",
+                "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/ls-lR.gz",
+                DOMESTIC_UPLOAD_URL,
+            ),
+            Self::Nanjing => (
+                "https://mirrors.nju.edu.cn/ubuntu/dists/noble/Release.gpg",
+                "https://mirrors.nju.edu.cn/ubuntu/ls-lR.gz",
+                DOMESTIC_UPLOAD_URL,
+            ),
+            Self::Wuhan => (
+                "https://mirrors.hust.edu.cn/ubuntu/dists/noble/Release.gpg",
+                "https://mirrors.hust.edu.cn/ubuntu/ls-lR.gz",
+                DOMESTIC_UPLOAD_URL,
+            ),
+            Self::Shenzhen => (
+                "https://mirrors.sustech.edu.cn/ubuntu/dists/noble/Release.gpg",
+                "https://mirrors.sustech.edu.cn/ubuntu/ls-lR.gz",
+                DOMESTIC_UPLOAD_URL,
+            ),
             Self::Domestic => (
                 DOMESTIC_LATENCY_URL,
                 DOMESTIC_DOWNLOAD_URL,
@@ -98,12 +183,16 @@ pub struct LatencyResult {
     pub latency_ms: f64,
     pub jitter_ms: f64,
     pub samples: usize,
+    pub p95_ms: f64,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferResult {
+    pub loaded: Option<LatencyResult>,
     pub mbps: f64,
+    pub connections: usize,
+    pub warmup_bytes: u64,
     pub bytes: u64,
     pub elapsed_ms: f64,
 }
@@ -120,9 +209,9 @@ fn network_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn client_for(raw: &str, timeout: Duration) -> Result<(Client, Url), String> {
+async fn client_for(raw: &str, timeout: Duration, route: Route) -> Result<(Client, Url), String> {
     let url = Url::parse(raw).map_err(|_| "测速地址无效".to_owned())?;
-    let client = probe_client(&url, timeout).await?;
+    let client = speed_client(&url, timeout, route.source, route.ipv6, route.custom).await?;
     Ok((client, url))
 }
 
@@ -137,6 +226,7 @@ fn summarize_latency(mut samples: Vec<f64>) -> Result<LatencyResult, String> {
     let median = (samples[(count - 1) / 2] + samples[count / 2]) / 2.0;
     Ok(LatencyResult {
         latency_ms: rounded(median),
+        p95_ms: rounded(samples[(count * 95).div_ceil(100) - 1]),
         jitter_ms: rounded(jitter),
         samples: count,
     })
@@ -144,16 +234,20 @@ fn summarize_latency(mut samples: Vec<f64>) -> Result<LatencyResult, String> {
 
 async fn measure_latency(
     raw: &str,
+    route: Route,
     progress: impl Fn(f64, usize),
 ) -> Result<LatencyResult, String> {
-    let (client, url) = client_for(raw, LATENCY_TIMEOUT).await?;
+    let (client, url) = client_for(raw, LATENCY_TIMEOUT, route).await?;
     let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
     let deadline = tokio::time::Instant::now() + LATENCY_TIMEOUT;
     // The first successful request warms up DNS/TLS and the connection pool.
     let mut warm = false;
     for _ in 0..=LATENCY_SAMPLES {
         let started = Instant::now();
-        let request = client.get(url.clone()).send();
+        let request = client
+            .get(url.clone())
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send();
         let mut response = match tokio::time::timeout_at(deadline, request).await {
             Ok(Ok(response)) => response,
             Ok(Err(e)) if samples.is_empty() => return Err(network_error(e)),
@@ -191,7 +285,7 @@ async fn measure_latency(
         if samples.len() == LATENCY_SAMPLES {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     summarize_latency(samples)
 }
@@ -205,29 +299,40 @@ fn rate(bytes: u64, elapsed: Duration) -> f64 {
 
 async fn measure_download(
     raw: &str,
+    route: Route,
     plan: SamplePlan,
     progress: &ProgressCallback,
 ) -> Result<TransferResult, String> {
-    let (client, url) = client_for(raw, DOWNLOAD_TIMEOUT).await?;
-    // Cap at the server as well as at the reader, including on metered connections.
-    let request = if raw == OVERSEAS_DOWNLOAD_URL {
+    let (client, url) = client_for(raw, DOWNLOAD_TIMEOUT, route).await?;
+    tokio::time::timeout(
+        DOWNLOAD_TIMEOUT,
+        receive_download(client, url, plan, progress),
+    )
+    .await
+    .map_err(|_| "下载请求超时")?
+}
+
+async fn download_stream(
+    client: &Client,
+    url: Url,
+    limit: usize,
+) -> Result<reqwest::Response, String> {
+    let request = if url.as_str() == OVERSEAS_DOWNLOAD_URL {
         let mut url = url;
         url.query_pairs_mut()
-            .append_pair("bytes", &plan.download_limit.to_string());
+            .append_pair("bytes", &limit.to_string());
         client.get(url)
     } else {
-        client.get(url).header(
-            reqwest::header::RANGE,
-            format!("bytes=0-{}", plan.download_limit - 1),
-        )
+        client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", limit - 1))
     };
-    let mut response = request
+    let response = request
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
         .map_err(network_error)?;
-    // Download throughput excludes connection setup and time to response headers.
-    let started = Instant::now();
     if !response.status().is_success() {
         return Err(format!("下载节点返回 HTTP {}", response.status().as_u16()));
     }
@@ -239,13 +344,69 @@ async fn measure_download(
     {
         return Err("下载节点返回网页，请检查网络登录状态".into());
     }
-    let mut bytes = 0usize;
-    let deadline = tokio::time::sleep(DOWNLOAD_DURATION);
-    tokio::pin!(deadline);
+    Ok(response)
+}
+
+async fn receive_download(
+    client: Client,
+    url: Url,
+    plan: SamplePlan,
+    progress: &ProgressCallback,
+) -> Result<TransferResult, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let cloudflare = url.as_str() == OVERSEAS_DOWNLOAD_URL;
+    let connections = plan.streams.unwrap_or(
+        if plan.download_limit == LITE.download_limit || cloudflare {
+            2
+        } else {
+            4
+        },
+    );
+    let quota = (plan.download_limit / connections).min(20 * 1024 * 1024);
+    let total = AtomicUsize::new(0);
+    // Each worker has a hard quota, and dropping the group drops all response streams.
+    let workers = futures_util::future::try_join_all((0..connections).map(|_| async {
+        let mut response = download_stream(&client, url.clone(), quota).await?;
+        let mut received = 0;
+        while received < quota {
+            let Some(chunk) = response.chunk().await.map_err(network_error)? else {
+                break;
+            };
+            let n = chunk.len().min(quota - received);
+            received += n;
+            total.fetch_add(n, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+        }
+        if received < MIN_DOWNLOAD_BYTES {
+            return Err("下载分流样本不足".to_owned());
+        }
+        Ok(())
+    }));
+    tokio::pin!(workers);
     let mut tick = tokio::time::interval(plan.interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await;
+    let initial = Instant::now();
+    let mut done = false;
+    let baseline = loop {
+        tokio::select! {
+            result=&mut workers=>{result?;done=true;break 0}
+            _=tick.tick()=>{
+                let received=total.load(Ordering::Relaxed);
+                if received>=quota*connections/2{break 0}
+                if received>=MIN_DOWNLOAD_BYTES*connections{break received}
+                if initial.elapsed()>=Duration::from_secs(6){return Err("下载预热超时".into())}
+            }
+        }
+    };
+    let started = if baseline == 0 {
+        initial
+    } else {
+        Instant::now()
+    };
     let mut last_data = started;
+    let mut bytes = 0;
+    let deadline = tokio::time::sleep(DOWNLOAD_DURATION);
+    tokio::pin!(deadline);
     // Average the most recent three time windows, keeping zero-throughput windows.
     let mut windows = std::collections::VecDeque::from([(started, 0usize)]);
     let mut report = |bytes: usize, final_sample: bool| {
@@ -267,46 +428,42 @@ async fn measure_download(
             windows.push_back((now, bytes));
         }
     };
-    while bytes < plan.download_limit {
+    while !done {
         tokio::select! {
-            biased;
-            _ = &mut deadline => {
-                if last_data.elapsed() >= Duration::from_secs(4) {
-                    return Err("下载中断，等待数据超时".into());
-                }
-                break;
-            },
-            _ = tick.tick() => report(bytes, false),
-            next = response.chunk() => {
-                match next {
-                    Ok(Some(chunk)) => {
-                        last_data = Instant::now();
-                        bytes += chunk.len().min(plan.download_limit - bytes);
-                    }
-                    Ok(None) => break,
-                    Err(error) => return Err(network_error(error)),
-                }
+            result=&mut workers=>{result?;done=true;}
+            _=&mut deadline=>break,
+            _=tick.tick()=>{
+                let measured=total.load(Ordering::Relaxed)-baseline;
+                if measured>bytes{last_data=Instant::now();}
+                if last_data.elapsed()>=Duration::from_secs(4){return Err("下载中断，等待数据超时".into())}
+                bytes=measured;
+                report(bytes,false);
             }
         }
     }
+    bytes = total.load(Ordering::Relaxed) - baseline;
     let elapsed = started.elapsed();
     if bytes < MIN_DOWNLOAD_BYTES || elapsed.is_zero() {
         return Err("下载样本不足 64 KiB，请切换线路重试".into());
     }
     report(bytes, true);
     Ok(TransferResult {
+        loaded: None,
         mbps: rounded(rate(bytes as u64, elapsed)),
         bytes: bytes as u64,
+        connections,
+        warmup_bytes: baseline as u64,
         elapsed_ms: elapsed.as_secs_f64() * 1000.,
     })
 }
 
 async fn measure_upload(
     raw: &str,
+    route: Route,
     plan: SamplePlan,
     progress: &ProgressCallback,
 ) -> Result<TransferResult, String> {
-    let (client, url) = client_for(raw, UPLOAD_TIMEOUT).await?;
+    let (client, url) = client_for(raw, UPLOAD_TIMEOUT, route).await?;
     tokio::time::timeout(UPLOAD_TIMEOUT, send_upload(client, url, plan, progress))
         .await
         .map_err(|_| "上传请求超时".to_owned())?
@@ -318,35 +475,55 @@ async fn send_upload(
     plan: SamplePlan,
     progress: &ProgressCallback,
 ) -> Result<TransferResult, String> {
-    // Keep all requests owned by this future. Error, timeout and cancel drop both streams.
-    let mut batches = stream::iter(0..plan.batches)
+    let warm_start = Instant::now();
+    futures_util::future::try_join_all(
+        (0..UPLOAD_CONCURRENCY).map(|_| upload_batch(&client, &url, plan.batch_bytes)),
+    )
+    .await?;
+    let connections = plan.streams.unwrap_or(
+        if url.as_str() != OVERSEAS_UPLOAD_URL
+            && warm_start.elapsed() < Duration::from_millis(1200)
+            && plan.batches == STANDARD.batches
+        {
+            4
+        } else {
+            2
+        },
+    );
+    let mut batches = stream::iter(UPLOAD_CONCURRENCY..plan.batches)
         .map(|_| upload_batch(&client, &url, plan.batch_bytes))
-        .buffer_unordered(UPLOAD_CONCURRENCY);
+        .buffer_unordered(connections);
     let started = Instant::now();
     let mut total = 0;
-    let mut previous = [Duration::ZERO; UPLOAD_CONCURRENCY];
+    let mut previous = vec![Duration::ZERO; connections];
     let mut completed = 0usize;
     while let Some(receipt) = batches.next().await {
         receipt?;
         total += plan.batch_bytes as u64;
         let elapsed = started.elapsed();
         // Adjacent receipts can arrive together. Measure across both in-flight requests.
-        let index = completed % UPLOAD_CONCURRENCY;
+        let index = completed % connections;
         let window = elapsed - previous[index];
         previous[index] = elapsed;
         completed += 1;
-        let window_bytes = plan.batch_bytes * completed.min(UPLOAD_CONCURRENCY);
+        let window_bytes = plan.batch_bytes * completed.min(connections);
         let mbps = if window < plan.interval {
             rate(total, elapsed)
         } else {
             rate(window_bytes as u64, window)
         };
         progress(mbps, total, elapsed);
+        if completed >= connections && elapsed >= Duration::from_secs(5) {
+            break;
+        }
     }
     let elapsed = started.elapsed();
     Ok(TransferResult {
+        loaded: None,
         mbps: rounded(rate(total, elapsed)),
         bytes: total,
+        connections,
+        warmup_bytes: (UPLOAD_CONCURRENCY * plan.batch_bytes) as u64,
         elapsed_ms: elapsed.as_secs_f64() * 1000.,
     })
 }
@@ -405,7 +582,7 @@ struct RunState {
 }
 
 impl SpeedTests {
-    fn cancel(&self, id: &str) {
+    pub(crate) fn cancel(&self, id: &str) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((key, token)) = &state.current {
             if key == id {
@@ -418,7 +595,7 @@ impl SpeedTests {
         state.cancelled.push_back(id.to_owned());
     }
 
-    async fn run<T>(
+    pub(crate) async fn run<T>(
         &self,
         id: &str,
         future: impl std::future::Future<Output = Result<T, String>>,
@@ -456,17 +633,134 @@ pub fn wifi_speed_cancel(tests: State<'_, SpeedTests>, run_id: String) {
     tests.cancel(&run_id);
 }
 
+async fn latency_sample(client: &Client, url: &Url) -> Option<f64> {
+    let start = Instant::now();
+    let mut response = client
+        .get(url.clone())
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    let mut bytes = 0;
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes += chunk.len();
+        if bytes > 512 * 1024 {
+            return None;
+        }
+    }
+    Some(ms)
+}
+
+// Sampling shares the transfer's lifetime; cancellation drops both futures.
+// Count only complete requests after warmup while payload is moving.
+async fn loaded_transfer(
+    ping: &str,
+    route: Route,
+    progress: &ProgressCallback,
+    url: &str,
+    plan: SamplePlan,
+    upload: bool,
+) -> Result<TransferResult, String> {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    let progress = progress.clone();
+    let wrapped: ProgressCallback = Arc::new(move |rate, bytes, elapsed| {
+        signal.notify_one();
+        progress(rate, bytes, elapsed)
+    });
+    let mut samples = Vec::new();
+    let result = tokio::select! {
+        result=async {if upload{measure_upload(url,route,plan,&wrapped).await}else{measure_download(url,route,plan,&wrapped).await}}=>result,
+        _=async{
+            if let Ok((client,url))=client_for(ping,Duration::from_secs(3),route).await {
+                let _=latency_sample(&client,&url).await;
+                started.notified().await;
+                loop{
+                    if let Some(ms)=latency_sample(&client,&url).await{samples.push(ms)}
+                    tokio::time::sleep(Duration::from_millis(160)).await;
+                }
+            }
+            std::future::pending::<()>().await
+        }=>unreachable!()
+    };
+    let mut result = result?;
+    result.loaded = summarize_latency(samples).ok();
+    Ok(result)
+}
+
+async fn choose_region(route: Route) -> Result<SpeedTestNode, String> {
+    let candidates = futures_util::future::join_all(REGIONS.map(|node| async move {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let (latency, download, _) = node.profile();
+            let (client, url) = client_for(latency, Duration::from_secs(3), route)
+                .await
+                .ok()?;
+            let body = download_stream(&client, Url::parse(download).ok()?, 1024)
+                .await
+                .ok()?;
+            if body.status() != 206
+                || body.content_length() != Some(1024)
+                || body.bytes().await.ok()?.len() != 1024
+            {
+                return None;
+            }
+            let mut samples = Vec::new();
+            for _ in 0..3 {
+                samples.push(latency_sample(&client, &url).await?)
+            }
+            Some((node, summarize_latency(samples).ok()?.latency_ms))
+        })
+        .await
+        .ok()
+        .flatten()
+    }))
+    .await;
+    candidates
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|p| p.0)
+        .ok_or_else(|| "没有可用的国内节点，请检查 IP 协议或切换线路".into())
+}
+
+#[tauri::command]
+pub async fn wifi_speed_choose(
+    tests: State<'_, SpeedTests>,
+    run_id: String,
+    source: Option<IpAddr>,
+    ipv6: Option<bool>,
+) -> Result<SpeedTestNode, String> {
+    tests
+        .run(
+            &run_id,
+            choose_region(Route {
+                source,
+                ipv6,
+                custom: false,
+            }),
+        )
+        .await
+}
+
 #[tauri::command]
 pub async fn wifi_speed_latency(
     app: AppHandle,
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
+    options: Option<SpeedOptions>,
+    source: Option<IpAddr>,
 ) -> Result<LatencyResult, String> {
+    let config = options.unwrap_or_default();
+    let ping = config.urls(node)?.0;
     tests
         .run(
             &run_id,
-            measure_latency(node.profile().0, |ms, samples| {
+            measure_latency(ping, config.route(node, source), |ms, samples| {
                 let _ = app.emit(
                     PROGRESS_EVENT,
                     serde_json::json!({
@@ -484,13 +778,18 @@ pub async fn wifi_speed_download(
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
+    options: Option<SpeedOptions>,
+    source: Option<IpAddr>,
     lite: Option<bool>,
 ) -> Result<TransferResult, String> {
+    let config = options.unwrap_or_default();
+    let (ping, url, _) = config.urls(node)?;
+    let route = config.route(node, source);
     let progress = progress_callback(&app, &run_id, "download");
     tests
         .run(
             &run_id,
-            measure_download(node.profile().1, sample_plan(lite), &progress),
+            loaded_transfer(ping, route, &progress, url, config.plan(lite), false),
         )
         .await
 }
@@ -501,12 +800,19 @@ pub async fn wifi_speed_upload(
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
+    options: Option<SpeedOptions>,
+    source: Option<IpAddr>,
     lite: Option<bool>,
 ) -> Result<TransferResult, String> {
-    let url = node.profile().2;
+    let config = options.unwrap_or_default();
+    let (ping, _, url) = config.urls(node)?;
+    let route = config.route(node, source);
     let progress = progress_callback(&app, &run_id, "upload");
     tests
-        .run(&run_id, measure_upload(url, sample_plan(lite), &progress))
+        .run(
+            &run_id,
+            loaded_transfer(ping, route, &progress, url, config.plan(lite), true),
+        )
         .await
 }
 
@@ -528,6 +834,7 @@ mod tests {
     fn median_rejects_outliers_without_reordering_jitter() {
         let result = summarize_latency(vec![10., 40., 11., 12., 10.]).unwrap();
         assert_eq!(result.latency_ms, 11.);
+        assert_eq!(result.p95_ms, 40.);
         assert_eq!(result.jitter_ms, 15.5);
         assert_eq!(
             summarize_latency(vec![8., 11., 15., 13.])
@@ -562,6 +869,62 @@ mod tests {
             Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
         assert!(tests.run("next", async { Ok(()) }).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn download_uses_parallel_streams_and_cancels_them_together() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for cancel in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            let tests = SpeedTests::default();
+            let progress: ProgressCallback = Arc::new(|_, _, _| {});
+            let pending = tests.run("download", receive_download(client, url, LITE, &progress));
+            let server = async {
+                let mut requests = Vec::new();
+                for _ in 0..2 {
+                    let (mut s, _) = listener.accept().await.unwrap();
+                    let mut header = vec![];
+                    while !header.ends_with(b"\r\n\r\n") {
+                        header.push(s.read_u8().await.unwrap())
+                    }
+                    assert!(String::from_utf8_lossy(&header)
+                        .to_lowercase()
+                        .contains("range: bytes=0-2097151"));
+                    s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n").await.unwrap();
+                    requests.push(s);
+                }
+                if cancel {
+                    tests.cancel("download");
+                }
+                for mut s in requests {
+                    if cancel {
+                        let mut buf = [0u8; 1];
+                        assert!(matches!(s.read(&mut buf).await, Ok(0) | Err(_)));
+                    } else {
+                        s.write_all(&vec![1; LITE.download_limit / 2])
+                            .await
+                            .unwrap();
+                    }
+                }
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(pending, server)
+            })
+            .await
+            .unwrap();
+            if cancel {
+                assert_eq!(result.unwrap_err(), "已停止测速")
+            } else {
+                let measured = result.unwrap();
+                assert_eq!(measured.connections, 2);
+                assert_eq!(
+                    measured.bytes + measured.warmup_bytes,
+                    LITE.download_limit as u64
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -657,12 +1020,76 @@ mod tests {
                 assert_eq!(result.unwrap_err(), "已停止测速");
             } else {
                 let result = result.unwrap();
-                assert_eq!(result.bytes, (plan.batch_bytes * plan.batches) as u64);
+                assert_eq!(
+                    result.bytes + result.warmup_bytes,
+                    (plan.batch_bytes * plan.batches) as u64
+                );
                 assert!(result.elapsed_ms > 0.);
-                assert_eq!(events.len(), plan.batches);
+                assert_eq!(events.len(), plan.batches - UPLOAD_CONCURRENCY);
                 assert_eq!(events.last(), Some(&result.bytes));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn custom_endpoint_and_family_guards() {
+        let route = Route {
+            custom: true,
+            ..Default::default()
+        };
+        for raw in [
+            "http://example.org/",
+            "https://user:pass@example.org/",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+            "https://192.168.0.1/",
+        ] {
+            assert!(client_for(raw, LATENCY_TIMEOUT, route).await.is_err())
+        }
+        assert!(client_for(
+            "https://1.1.1.1/",
+            LATENCY_TIMEOUT,
+            Route {
+                ipv6: Some(true),
+                ..route
+            }
+        )
+        .await
+        .is_err());
+    }
+    #[tokio::test]
+    #[ignore = "requires internet"]
+    async fn live_region_and_load() {
+        let route = Route {
+            ipv6: Some(false),
+            ..Default::default()
+        };
+        let node = choose_region(route).await.unwrap();
+        eprintln!("selected {node:?}");
+        let (ping, down, up) = node.profile();
+        let p: ProgressCallback = Arc::new(|_, _, _| {});
+        let result = loaded_transfer(ping, route, &p, down, STANDARD, false)
+            .await
+            .unwrap();
+        eprintln!("download {result:?}");
+        let result = loaded_transfer(ping, route, &p, up, STANDARD, true)
+            .await
+            .unwrap();
+        eprintln!("upload {result:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires native IPv6 internet"]
+    async fn live_ipv6_only() {
+        let route = Route {
+            ipv6: Some(true),
+            ..Default::default()
+        };
+        let (ping, download, upload) = SpeedTestNode::Overseas.profile();
+        let p: ProgressCallback = Arc::new(|_, _, _| {});
+        measure_latency(ping, route, |_, _| {}).await.unwrap();
+        measure_download(download, route, LITE, &p).await.unwrap();
+        measure_upload(upload, route, LITE, &p).await.unwrap();
     }
 
     #[test]
@@ -690,18 +1117,48 @@ mod tests {
     }
 
     async fn live(node: SpeedTestNode, plan: SamplePlan) {
+        live_on(node, plan, None).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires internet access and a default IPv4 interface"]
+    async fn live_bound_adapter() {
+        let rows = crate::network_live::network_adapters().await.unwrap();
+        let value = serde_json::to_value(rows).unwrap();
+        let ip = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["preferred"] == true)
+            .and_then(|r| r["addresses"].as_array())
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str()?.parse::<IpAddr>().ok())
+            .find(IpAddr::is_ipv4)
+            .unwrap();
+        live_on(SpeedTestNode::Domestic, LITE, Some(ip)).await;
+    }
+
+    async fn live_on(node: SpeedTestNode, plan: SamplePlan, source: Option<IpAddr>) {
         let (latency, down, up) = node.profile();
-        let ping = measure_latency(latency, |_, _| {}).await.unwrap();
+        let source = Route {
+            source,
+            ..Default::default()
+        };
+        let ping = measure_latency(latency, source, |_, _| {}).await.unwrap();
         eprintln!("Ping {ping:?}");
         let progress: ProgressCallback = Arc::new(|mbps, bytes, elapsed| {
             eprintln!("{bytes} bytes at {elapsed:?}: {mbps:.2} Mbps")
         });
-        let download = measure_download(down, plan, &progress).await.unwrap();
+        let download = measure_download(down, source, plan, &progress)
+            .await
+            .unwrap();
         eprintln!("Download {download:?}");
-        let upload = measure_upload(up, plan, &progress).await.unwrap();
+        let upload = measure_upload(up, source, plan, &progress).await.unwrap();
         eprintln!("Upload {upload:?}");
         assert!(download.bytes <= plan.download_limit as u64);
-        assert_eq!(upload.bytes, (plan.batches * plan.batch_bytes) as u64);
+        assert!(upload.bytes + upload.warmup_bytes <= (plan.batch_bytes * plan.batches) as u64);
         assert!(ping.latency_ms > 0. && download.mbps > 0. && upload.mbps > 0.);
     }
 }
