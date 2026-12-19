@@ -1,8 +1,22 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" width="96" height="96" alt="YBox 图标" />
+  <img src="src-tauri/icons/icon.png" width="120" height="120" alt="YBox 图标" />
 </p>
 
-# YBox
+<h1 align="center">YBox</h1>
+
+<p align="center">一个本地优先、面向数据库与接口调试的桌面开发工作台</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.1.0-b45309?style=flat-square" alt="version 0.1.0" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-2563eb?style=flat-square" alt="platform Windows 10/11" />
+  <img src="https://img.shields.io/badge/Tauri-2-f97316?style=flat-square" alt="Tauri 2" />
+  <img src="https://img.shields.io/badge/UI-React%2019%20%2B%20TS-16a34a?style=flat-square" alt="UI React 19 + TypeScript" />
+  <img src="https://img.shields.io/badge/backend-Rust%201.94-7c3aed?style=flat-square" alt="backend Rust 1.94" />
+  <img src="https://img.shields.io/badge/data-local%20only-0d9488?style=flat-square" alt="data local only" />
+  <img src="https://img.shields.io/badge/license-Free-9a3412?style=flat-square" alt="license Free" />
+</p>
+
+## 简介
 
 YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：数据库工作台展示选中连接的卡片，SQL 和 Redis 以标签页工作区打开；另有服务器运维、API 测试、本机软件检测、实用工具和 AI 对话。当前版本为 **0.1.0**。
 
@@ -16,13 +30,13 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 | 数据库导航 | 连接后枚举数据库并自动选择可访问库，支持数据库树与模式切换、版本、对象数量、最近访问和 SQL 活动；MySQL/PostgreSQL 支持新建数据库（基本设置与 SQL 预览） |
 | 结构浏览 | 字段、主键、索引、外键、DDL，可视化建表、新增字段、创建索引、删除对象 |
 | 数据浏览 | 分页、全字段搜索、条件筛选、排序、隐藏列、列宽调整、单元格详情 |
-| 数据编辑 | 新增记录、按主键编辑记录、批量删除、危险操作确认 |
+| 数据编辑 | 单击行内编辑、批量提交/回滚、新增记录、整行编辑、按主键批量删除、危险操作确认 |
 | ER 关系图 | 自动布局、拖拽、缩放、搜索、字段显隐、关系高亮、布局保存、PNG/SVG 导出 |
 | SQL 工作区 | 上下分栏 Monaco、数据库选择器、F5/Ctrl+Enter、EXPLAIN、可拖动分隔条、历史抽屉、补全、格式化、结果导出 |
 | 数据导出 | 当前筛选结果的 CSV/JSON 导出，SQL 结果集 CSV/JSON 导出 |
-| 本地工作区 | 浅色/深色/跟随系统主题、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
-| 运维 | 系统 SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
-| API 测试 | 请求编辑、cURL 导入、响应查看、应用内请求记录、本地测试用例和断言 |
+| 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
+| 运维 | 内置终端与服务器编辑器、SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
+| API 测试 | 请求编辑、多种授权方式、cURL 导入、JSON 语法高亮响应、Set-Cookies 与性能视图、抓包调试、Cookie Jar、多环境变量、应用内请求记录、本地测试用例、断言、变量提取、数据驱动与压测 |
 | 软件服务与工具箱 | 检测本机命令行工具、二维码生成（PNG/SVG）、网络测速（腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线与 IP 信息识别，归属地可跳转地图） |
 | AI 与桌面设置 | OpenAI 兼容对话、Agent 应用操控（页面导航、连接管理、工作区标签、偏好设置、SQL/Redis、HTTP、运维与工具箱）与本机诊断、AI SQL 二次确认、SQL 编辑器与格式化偏好、可选配色、顶部或侧边导航、系统托盘和 Windows 登录启动 |
 
@@ -58,6 +72,7 @@ YBox/
 │       ├── local_benchmark.rs               # 本地基准测试与耗时统计
 │       ├── speed_test.rs                    # 网络测速（HTTP 延迟、抖动、下载、上传）
 │       ├── operations.rs                    # SSH、SFTP、Docker、站点状态与证书操作
+│       ├── operations/                      # 嵌入式终端、会话、代理与串口辅助模块
 │       └── db/
 │           ├── mod.rs                       # 按连接和数据库管理会话与连接池，分发读写操作
 │           ├── mysql.rs                     # MySQL 表、字段、索引、外键和对象统计
@@ -89,7 +104,7 @@ YBox/
 │       │   ├── OperationsPage.tsx           # 运维入口与操作区
 │       │   ├── TestingPage.tsx              # API 请求、记录、用例和本地基准入口
 │       │   ├── ServicesPage.tsx             # 本机软件服务检测
-│       │   ├── ToolboxPage.tsx              # 工具箱：二维码与 网络测速标签页
+│       │   ├── ToolboxPage.tsx              # 工具箱：二维码与网络测速标签页
 │       │   └── SettingsPage.tsx             # 外观、查询偏好、AI 和桌面设置
 │       ├── components/
 │       │   ├── layout/                      # 应用导航、侧栏、数据库树、标签页和属性面板
@@ -243,7 +258,7 @@ npm run icons              # 重新生成 Tauri 图标
 - Agent 最多执行 12 步，SQL 结果每次最多回传 20 行；忽略空白差异后重复的 SQL 会被拦截，模型需要改写语句才能继续。连接或切换目标后，后续步骤会自动使用当前活动目标。
 - 工具报错会作为一步结果回传给模型，由模型自行修正；数据库会话断开或重连、用户拒绝确认时会直接终止任务。
 - Agent 执行的 SQL 仍走正常执行链路：只读连接保持只读保护，写入和删除会真实执行，且没有自动回滚。「设置 → 数据库 → AI SQL 二次确认」可分别控制查询、新增、修改、删除在执行前是否弹出确认框（默认写操作开启、查询关闭）；结构变更、含写入的多语句和无法识别的操作始终需要确认。
-- 新建数据库、删除连接、非安全方法的 HTTP 请求/测试用例、Redis 写命令、打开 SSH 会话和启动 SSH 隧道会弹出独立的确认框；用户拒绝会停止任务。Agent 不能修改 AI SQL 确认开关、新连接默认只读或任何凭据配置，HTTP 请求与网页/证书检查禁止访问内网地址。
+- 新建数据库、删除连接、非安全方法的 HTTP 请求/测试用例、Redis 写命令、打开 SSH 会话和启动 SSH 隧道会弹出独立的确认框；用户拒绝会停止任务。Agent 不能修改 AI SQL 确认开关、新连接默认只读或任何凭据配置；API HTTP 请求默认允许访问本机和内网（可在请求设置中取消勾选），网页/证书检查默认禁止访问内网地址。
 - 「停止后续操作」会取消在途的模型请求和正在执行的 SQL，不再发送后续步骤或回传结果，已完成的修改不会回滚。
 - 每轮执行的记录保存在对应回复旁，继续追问或回看历史消息时仍可展开，不再作为对话末尾的临时块。
 
@@ -267,7 +282,7 @@ npm run icons              # 重新生成 Tauri 图标
 - Redis 支持单机连接、侧栏 DB/键浏览、六类数据浏览与编辑、过期时间管理和受限命令行（INFO 用于版本与键数统计，RENAME/FLUSHDB 仅可写连接可用且需确认）。暂不支持 Cluster、Sentinel 或二进制值。
 - SQL Server、Oracle、MariaDB、MongoDB 和连接向导中的服务器类型尚未实现。SSH 隧道表单只是预览，启用时不能保存或测试连接。
 - MySQL 仅完成只读冒烟测试，写操作和更广泛的版本/SSL 组合仍需回归；PostgreSQL 尚需连接真实服务器验证。
-- SQL 多语句按顺序逐条执行，**没有自动事务包裹**。中途失败时，前面的语句可能已经提交。“停止”和超时都会停止客户端等待、取消后续语句的发送，但不能保证服务器端当前语句已经停止或没有副作用。
+- SQL 普通多语句按顺序逐条执行，**没有自动事务包裹**；中途失败时前面的语句可能已经提交。显式事务需在同一次执行中包含完整的 `BEGIN`/`COMMIT`/`ROLLBACK`，未闭合、嵌套或未匹配的事务控制语句会被后端拒绝。“停止”和超时都会停止客户端等待、取消后续语句的发送，但不能保证服务器端当前语句已经停止或没有副作用。
 - SQL 工作区一次编辑一条 SQL 草稿；“新建查询”打开新的工作区标签。AI 面板不读取编辑器内容或选区，需要手动把 SQL 粘贴进对话。
 - Agent 可切换连接与数据库并操控应用模块，但每次 SQL 仍针对当前活动目标执行；不能读写凭据、执行任意系统命令或修改安全确认开关，本机诊断只提供固定只读项且仅 Windows 可用。AI 对话与执行记录只保留在当前会话内存中，关闭应用或新建对话后清空。
 - EXPLAIN 以原始结果表展示，不是图形化执行计划；只接受单条只读语句。
