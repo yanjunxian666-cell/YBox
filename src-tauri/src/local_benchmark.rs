@@ -66,7 +66,7 @@ pub struct TargetBenchmarkRequest {
     body: Option<String>,
     body_base64: Option<String>,
     timeout_ms: u64,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     allow_private: bool,
     count: usize,
     concurrency: usize,

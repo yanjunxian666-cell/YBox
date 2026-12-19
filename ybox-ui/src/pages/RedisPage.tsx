@@ -42,7 +42,7 @@ export function RedisPage({ profileId }: { profileId?: string } = {}) {
           </div>
           <div>
             <h3 className="text-sm font-semibold">Redis 尚未连接</h3>
-            <p className="mt-1 text-[11px] leading-5 text-muted-foreground">连接已断开或尚未建立，点击下方按钮重新连接。</p>
+            <p className="mt-1 text-caption leading-5 text-muted-foreground">连接已断开或尚未建立，点击下方按钮重新连接。</p>
           </div>
           <Button variant="default" disabled={reconnectBusy || !status.data?.profiles.length} onClick={() => void reconnect()}>
             {reconnectBusy ? "正在连接…" : "连接 Redis"}
@@ -169,18 +169,18 @@ function RedisWorkspace({ session }: { session: Session }) {
         </div>
         <Button variant="ghost" size="sm" className="h-8" onClick={() => setFlushing(true)} disabled={readonly || busy}>清空库</Button>
         <Button variant="ghost" size="sm" className="h-8" onClick={() => { setLine(""); setOutput(""); setLastCommand(""); setExecuted(false); }} disabled={busy}>清空命令</Button>
-        <span className="hidden text-[11px] text-muted-foreground @min-[760px]:inline">F5 执行</span>
+        <span className="hidden text-caption text-muted-foreground @min-[760px]:inline">F5 执行</span>
       </div>
 
       <div className="shrink-0 space-y-1.5 px-4 pt-3">
-        <div className="flex items-center gap-1.5 text-[11px]">
+        <div className="flex items-center gap-1.5 text-caption">
           <span className="text-muted-foreground">命令</span>
-          <span className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-600 dark:bg-sky-950 dark:text-sky-400">DB{profile.database}</span>
+          <span className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-micro font-semibold text-sky-600 dark:bg-sky-950 dark:text-sky-400">DB{profile.database}</span>
         </div>
         <Textarea
           aria-label="Redis 命令"
           spellCheck={false}
-          className="min-h-[96px] resize-y font-mono text-xs leading-5"
+          className="min-h-[96px] resize-y font-mono db-value"
           value={line}
           onChange={(event) => setLine(event.target.value)}
           placeholder="输入 Redis 命令，例如 GET user:1"
@@ -196,8 +196,8 @@ function RedisWorkspace({ session }: { session: Session }) {
 
       <div className="flex min-h-0 flex-1 flex-col px-4 pt-3 pb-4">
         <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">结果</span>
-          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span className="text-caption text-muted-foreground">结果</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-micro">
             {badges.map((badge, index) => (
               <span
                 key={badge}
@@ -215,7 +215,7 @@ function RedisWorkspace({ session }: { session: Session }) {
           {selectedKey !== null ? (
             <Detail key={`${token}:${selectedKey}`} name={selectedKey} session={session} execute={execute} disabled={busy} />
           ) : executed ? (
-            <pre className="whitespace-pre-wrap break-all font-mono text-xs leading-5"><span className="text-muted-foreground">&gt; {lastCommand}{"\n"}</span>{output}</pre>
+            <pre className="whitespace-pre-wrap break-all font-mono db-value"><span className="text-muted-foreground">&gt; {lastCommand}{"\n"}</span>{output}</pre>
           ) : (
             <div className="grid h-full min-h-48 place-items-center text-center text-xs text-muted-foreground">点击添加 Key，或双击左侧 Key 查看并编辑</div>
           )}
@@ -269,7 +269,7 @@ function RedisWorkspace({ session }: { session: Session }) {
             <div className="h-fit rounded-lg bg-danger-soft p-2 text-danger"><AlertTriangle className="h-5 w-5" /></div>
             <div className="min-w-0 flex-1 space-y-2.5">
               <p className="text-xs leading-6 text-muted-foreground">删除后此键将从 Redis 中移除，且无法撤销。</p>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px]">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-caption">
                 <dt className="text-muted-foreground">连接</dt>
                 <dd className="truncate text-foreground">{profile.name} · DB {profile.database}</dd>
                 <dt className="text-muted-foreground">键名</dt>
@@ -306,7 +306,7 @@ function RedisWorkspace({ session }: { session: Session }) {
             <div className="h-fit rounded-lg bg-danger-soft p-2 text-danger"><AlertTriangle className="h-5 w-5" /></div>
             <div className="min-w-0 flex-1 space-y-2.5">
               <p className="text-xs leading-6 text-muted-foreground">将删除当前数据库中所有键，且无法撤销。只影响 DB{profile.database}。</p>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px]">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-caption">
                 <dt className="text-muted-foreground">连接</dt>
                 <dd className="truncate text-foreground">{profile.name}</dd>
                 <dt className="text-muted-foreground">数据库</dt>
@@ -352,7 +352,7 @@ function RenameKey({ token, name, disabled, close, execute, renamed }: {
         <label className="block space-y-1.5">新键名
           <Input value={next} autoFocus className="font-mono" onChange={(event) => setNext(event.target.value)} />
         </label>
-        <p className="text-[11px] text-muted-foreground">如果新键名已存在，重命名会被服务端拒绝。</p>
+        <p className="text-caption text-muted-foreground">如果新键名已存在，重命名会被服务端拒绝。</p>
       </div>
     </Modal>
   );
@@ -481,16 +481,16 @@ function Detail({ name, session, execute, disabled }: {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
-          <p className="text-[11px] text-muted-foreground">键名</p>
+          <p className="text-caption text-muted-foreground">键名</p>
           <h3 className="mt-0.5 break-all font-mono text-sm font-semibold">{name || '""'}</h3>
         </div>
         <Button size="icon-sm" variant="ghost" aria-label="刷新键值" title="刷新键值" onClick={() => void detail.refetch()}>
           <RefreshCw size={14} />
         </Button>
       </div>
-      {detail.isLoading && <p role="status" className="rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px] text-muted-foreground">正在读取…</p>}
-      {detail.isError && <p role="alert" className="break-all rounded-lg border border-danger/20 bg-danger-soft px-3 py-2.5 text-[11px] text-danger">{String(detail.error)}</p>}
-      {data && data.ttl === -2 && <p className="rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px] text-muted-foreground">键已过期或不存在，请刷新键列表。</p>}
+      {detail.isLoading && <p role="status" className="rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-caption text-muted-foreground">正在读取…</p>}
+      {detail.isError && <p role="alert" className="break-all rounded-lg border border-danger/20 bg-danger-soft px-3 py-2.5 text-caption text-danger">{String(detail.error)}</p>}
+      {data && data.ttl === -2 && <p className="rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-caption text-muted-foreground">键已过期或不存在，请刷新键列表。</p>}
       {data && data.ttl !== -2 && <>
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-panel-subtle px-3 py-2.5">
           <strong className="rounded-md bg-primary-soft px-2 py-1 font-mono text-primary">{data.type}</strong>
@@ -504,7 +504,7 @@ function Detail({ name, session, execute, disabled }: {
         {typeof data.value === "string" ? (
           <div className="space-y-2">
             <Textarea
-              className="min-h-48 font-mono"
+              className="min-h-48 font-mono db-value"
               aria-label="字符串值"
               spellCheck={false}
               readOnly={!writable}
@@ -542,7 +542,7 @@ function Detail({ name, session, execute, disabled }: {
 
 function Pager({ pages, next, change }: { pages: string[]; next?: string; change: (value: string[]) => void }) {
   return (
-    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+    <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
       <Button size="icon-sm" aria-label="上一批" disabled={pages.length < 2} onClick={() => change(pages.slice(0, -1))}><ChevronLeft size={14} /></Button>
       <span>第 {pages.length} 批</span>
       <Button size="icon-sm" aria-label="下一批" disabled={!next || next === "0"} onClick={() => next && change([...pages, next])}><ChevronRight size={14} /></Button>
@@ -576,7 +576,7 @@ function Collection({ kind, name, entries, offset, readonly, disabled, run }: {
         const [field, raw] = typeof entry === "string" ? [kind === "list" ? String(offset + index) : entry, entry] : entry;
         const value = typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
         return <div key={index} className="flex items-start gap-2 p-2">
-          <div className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono">
+          <div className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono db-value">
             {kind !== "set" && <div className="mb-1 font-semibold text-muted-foreground">{field || '""'}</div>}
             {kind === "zset" && "分数 "}{value || '""'}
           </div>

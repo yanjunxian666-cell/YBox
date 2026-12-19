@@ -73,7 +73,7 @@ describe("createAgentControl", () => {
     expect(await control.confirmationFor?.("http.send", { method: "GET", url: "https://example.com" })).toBeNull();
     const result = await control.run("http.send", { method: "GET", url: "https://example.com", headers: { Accept: "text/plain" } });
     expect(invoke).toHaveBeenCalledWith("send_http_request", {
-      request: expect.objectContaining({ method: "GET", url: "https://example.com", allow_private: false }),
+      request: expect.objectContaining({ method: "GET", url: "https://example.com", allow_private: true }),
     });
     expect(result).toMatchObject({ status: 200, body: "ok" });
     expect(JSON.stringify(result)).not.toContain("secret");

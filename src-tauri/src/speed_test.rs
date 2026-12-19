@@ -1,8 +1,7 @@
 use crate::http_tools::checked_destination;
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -11,12 +10,10 @@ use tokio_util::sync::CancellationToken;
 
 const DOMESTIC_LATENCY_URL: &str = "https://mirrors.cloud.tencent.com/";
 const DOMESTIC_DOWNLOAD_URL: &str = "https://mirrors.cloud.tencent.com/ubuntu/ls-lR.gz";
-const OVERSEAS_LATENCY_URL: &str = "https://cdn.jsdelivr.net/npm/react@19.2.0/package.json";
-const OVERSEAS_DOWNLOAD_URL: &str =
-    "https://cdn.jsdelivr.net/npm/typescript@5.9.3/lib/typescript.js";
+const DOMESTIC_UPLOAD_URL: &str = "https://la.speedtest.clouvider.net/backend/empty.php";
+const OVERSEAS_LATENCY_URL: &str = "https://speed.cloudflare.com/__down?bytes=0";
+const OVERSEAS_DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down";
 const OVERSEAS_UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
-const ECHO_URL: &str = "https://httpbun.com/post";
-const ECHO_BYTES: usize = 8192;
 const MIN_DOWNLOAD_BYTES: usize = 64 * 1024;
 
 const PROGRESS_EVENT: &str = "speed-test-progress";
@@ -26,11 +23,40 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_DURATION: Duration = Duration::from_secs(12);
 const DOWNLOAD_LIMIT_BYTES: usize = 20 * 1024 * 1024;
-const UPLOAD_BYTES: usize = 2 * 1024 * 1024;
-const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+const UPLOAD_BATCH_BYTES: usize = 512 * 1024;
+const UPLOAD_BATCHES: usize = 8;
+const UPLOAD_CONCURRENCY: usize = 2;
 
-type ProgressCallback = Arc<dyn Fn(f64, u64) + Send + Sync>;
+#[derive(Clone, Copy)]
+struct SamplePlan {
+    download_limit: usize,
+    batch_bytes: usize,
+    batches: usize,
+    interval: Duration,
+}
+
+const STANDARD: SamplePlan = SamplePlan {
+    download_limit: DOWNLOAD_LIMIT_BYTES,
+    batch_bytes: UPLOAD_BATCH_BYTES,
+    batches: UPLOAD_BATCHES,
+    interval: Duration::from_millis(60),
+};
+const LITE: SamplePlan = SamplePlan {
+    download_limit: 4 * 1024 * 1024,
+    batch_bytes: 128 * 1024,
+    batches: 4,
+    interval: Duration::from_millis(30),
+};
+
+fn sample_plan(lite: Option<bool>) -> SamplePlan {
+    if lite == Some(true) {
+        LITE
+    } else {
+        STANDARD
+    }
+}
+
+type ProgressCallback = Arc<dyn Fn(f64, u64, Duration) + Send + Sync>;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,26 +66,17 @@ pub enum SpeedTestNode {
 }
 
 impl SpeedTestNode {
-    fn profile(
-        self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        Option<&'static str>,
-    ) {
+    fn profile(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Domestic => (
-                "domestic",
                 DOMESTIC_LATENCY_URL,
                 DOMESTIC_DOWNLOAD_URL,
-                None,
+                DOMESTIC_UPLOAD_URL,
             ),
             Self::Overseas => (
-                "overseas",
                 OVERSEAS_LATENCY_URL,
                 OVERSEAS_DOWNLOAD_URL,
-                Some(OVERSEAS_UPLOAD_URL),
+                OVERSEAS_UPLOAD_URL,
             ),
         }
     }
@@ -70,8 +87,9 @@ impl SpeedTestNode {
 pub struct SpeedProgress {
     pub run_id: String,
     pub stage: &'static str,
-    pub mbps: f64,
+    pub elapsed_ms: f64,
     pub bytes: u64,
+    pub mbps: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,7 +105,7 @@ pub struct LatencyResult {
 pub struct TransferResult {
     pub mbps: f64,
     pub bytes: u64,
-    pub small_sample: bool,
+    pub elapsed_ms: f64,
 }
 
 fn rounded(value: f64) -> f64 {
@@ -133,7 +151,10 @@ fn summarize_latency(mut samples: Vec<f64>) -> Result<LatencyResult, String> {
     })
 }
 
-async fn measure_latency(raw: &str) -> Result<LatencyResult, String> {
+async fn measure_latency(
+    raw: &str,
+    progress: impl Fn(f64, usize),
+) -> Result<LatencyResult, String> {
     let (client, url) = client_for(raw, LATENCY_TIMEOUT).await?;
     let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
     let deadline = tokio::time::Instant::now() + LATENCY_TIMEOUT;
@@ -146,6 +167,7 @@ async fn measure_latency(raw: &str) -> Result<LatencyResult, String> {
             Ok(Ok(response)) => response,
             Ok(Err(e)) if samples.is_empty() => return Err(network_error(e)),
             Ok(Err(_)) => continue,
+            Err(_) if samples.len() < 3 => return Err("延迟请求超时".into()),
             Err(_) => break,
         };
         if !response.status().is_success() {
@@ -165,11 +187,14 @@ async fn measure_latency(raw: &str) -> Result<LatencyResult, String> {
                     }
                 }
                 Ok(Ok(None)) => break,
-                _ => return summarize_latency(samples),
+                Ok(Err(error)) => return Err(network_error(error)),
+                Err(_) if samples.len() < 3 => return Err("延迟请求超时".into()),
+                Err(_) => return summarize_latency(samples),
             }
         }
         if warm {
             samples.push(ms);
+            progress(ms, samples.len());
         }
         warm = true;
         if samples.len() == LATENCY_SAMPLES {
@@ -189,11 +214,23 @@ fn rate(bytes: u64, elapsed: Duration) -> f64 {
 
 async fn measure_download(
     raw: &str,
+    plan: SamplePlan,
     progress: &ProgressCallback,
 ) -> Result<TransferResult, String> {
     let (client, url) = client_for(raw, DOWNLOAD_TIMEOUT).await?;
-    let mut response = client
-        .get(url)
+    // Cap at the server as well as at the reader, including on metered connections.
+    let request = if raw == OVERSEAS_DOWNLOAD_URL {
+        let mut url = url;
+        url.query_pairs_mut()
+            .append_pair("bytes", &plan.download_limit.to_string());
+        client.get(url)
+    } else {
+        client.get(url).header(
+            reqwest::header::RANGE,
+            format!("bytes=0-{}", plan.download_limit - 1),
+        )
+    };
+    let mut response = request
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
@@ -214,176 +251,152 @@ async fn measure_download(
     let mut bytes = 0usize;
     let deadline = tokio::time::sleep(DOWNLOAD_DURATION);
     tokio::pin!(deadline);
-    let mut tick = tokio::time::interval(PROGRESS_INTERVAL);
+    let mut tick = tokio::time::interval(plan.interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.tick().await;
-    let mut last_emit = started;
-    let mut last_emit_bytes = 0usize;
-    while bytes < DOWNLOAD_LIMIT_BYTES {
+    let mut last_data = started;
+    // Average the most recent three time windows, keeping zero-throughput windows.
+    let mut windows = std::collections::VecDeque::from([(started, 0usize)]);
+    let mut report = |bytes: usize, final_sample: bool| {
+        let now = Instant::now();
+        let &(previous, previous_bytes) = windows.back().unwrap();
+        if final_sample && bytes == previous_bytes {
+            return;
+        }
+        if bytes > 0 && (previous_bytes == 0 || now.duration_since(previous) >= plan.interval / 2) {
+            let (start, baseline) = windows[0];
+            progress(
+                rate((bytes - baseline) as u64, now.duration_since(start)),
+                bytes as u64,
+                now.duration_since(started),
+            );
+            if windows.len() == 3 {
+                windows.pop_front();
+            }
+            windows.push_back((now, bytes));
+        }
+    };
+    while bytes < plan.download_limit {
         tokio::select! {
             biased;
-            _ = &mut deadline => break,
-            _ = tick.tick() => {
-                if bytes > 0 {
-                    progress(rate((bytes - last_emit_bytes) as u64, last_emit.elapsed()), bytes as u64);
+            _ = &mut deadline => {
+                if last_data.elapsed() >= Duration::from_secs(4) {
+                    return Err("下载中断，等待数据超时".into());
                 }
-                last_emit = Instant::now();
-                last_emit_bytes = bytes;
-            }
+                break;
+            },
+            _ = tick.tick() => report(bytes, false),
             next = response.chunk() => {
                 match next {
-                    Ok(Some(chunk)) => bytes += chunk.len().min(DOWNLOAD_LIMIT_BYTES - bytes),
-                    Ok(None) => break,
-                    // A connection reset after enough data still yields a usable sample.
-                    Err(error) if bytes >= MIN_DOWNLOAD_BYTES => {
-                        let _ = error;
-                        break;
+                    Ok(Some(chunk)) => {
+                        last_data = Instant::now();
+                        bytes += chunk.len().min(plan.download_limit - bytes);
                     }
+                    Ok(None) => break,
                     Err(error) => return Err(network_error(error)),
                 }
             }
         }
     }
-    let elapsed = started.elapsed().as_secs_f64();
-    if bytes < MIN_DOWNLOAD_BYTES || elapsed <= 0.0 {
-        return Err("下载样本不足 64 KiB，请切换节点重试".into());
+    let elapsed = started.elapsed();
+    if bytes < MIN_DOWNLOAD_BYTES || elapsed.is_zero() {
+        return Err("下载样本不足 64 KiB，请切换线路重试".into());
     }
-    let mbps = bytes as f64 * 8.0 / 1_000_000.0 / elapsed;
+    report(bytes, true);
     Ok(TransferResult {
-        mbps: rounded(mbps),
+        mbps: rounded(rate(bytes as u64, elapsed)),
         bytes: bytes as u64,
-        small_sample: false,
+        elapsed_ms: elapsed.as_secs_f64() * 1000.,
     })
 }
 
-async fn measure_upload(raw: &str, progress: &ProgressCallback) -> Result<TransferResult, String> {
-    let sent = Arc::new(AtomicU64::new(0));
-    let outcome = upload_full(raw, progress, sent.clone()).await;
-    // Never repeat an upload once any part of its body was handed to the transport.
-    if outcome.is_err() && sent.load(Ordering::Relaxed) == 0 {
-        return echo_sample(progress).await;
-    }
-    outcome
-}
-
-async fn echo_sample(progress: &ProgressCallback) -> Result<TransferResult, String> {
-    let (client, url) = client_for(ECHO_URL, Duration::from_secs(4)).await?;
-    let mut total = 0;
-    let mut elapsed = Duration::ZERO;
-    for _ in 0..3 {
-        let payload = "Z".repeat(ECHO_BYTES);
-        let start = Instant::now();
-        let mut response = client
-            .post(url.clone())
-            .header(reqwest::header::CONTENT_TYPE, "text/plain")
-            .body(payload.clone())
-            .send()
-            .await
-            .map_err(network_error)?
-            .error_for_status()
-            .map_err(network_error)?;
-        let duration = start.elapsed();
-        // This echo service only returns a limited prefix for large payloads.
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-            if body.len() + chunk.len() > 32768 {
-                return Err("小包响应过大".into());
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let echo: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|_| "无法验证上传回执")?;
-        if echo["data"].as_str() != Some(payload.as_str()) {
-            return Err("小包上传回执不匹配".into());
-        }
-        total += ECHO_BYTES as u64;
-        elapsed += duration;
-        progress(rate(total, elapsed), total);
-    }
-    Ok(TransferResult {
-        mbps: rounded(rate(total, elapsed)),
-        bytes: total,
-        small_sample: true,
-    })
-}
-
-async fn upload_full(
+async fn measure_upload(
     raw: &str,
+    plan: SamplePlan,
     progress: &ProgressCallback,
-    sent: Arc<AtomicU64>,
 ) -> Result<TransferResult, String> {
     let (client, url) = client_for(raw, UPLOAD_TIMEOUT).await?;
-    send_upload(client, url, progress, sent).await
+    tokio::time::timeout(UPLOAD_TIMEOUT, send_upload(client, url, plan, progress))
+        .await
+        .map_err(|_| "上传请求超时".to_owned())?
 }
 
 async fn send_upload(
     client: Client,
     url: Url,
+    plan: SamplePlan,
     progress: &ProgressCallback,
-    sent: Arc<AtomicU64>,
 ) -> Result<TransferResult, String> {
-    let total_chunks = UPLOAD_BYTES.div_ceil(UPLOAD_CHUNK_BYTES);
-    let sent_for_stream = sent.clone();
-    let body_stream = stream::unfold(0usize, move |index| {
-        let sent_for_stream = sent_for_stream.clone();
-        async move {
-            if index >= total_chunks {
-                return None;
-            }
-            let size = UPLOAD_CHUNK_BYTES.min(UPLOAD_BYTES - index * UPLOAD_CHUNK_BYTES);
-            sent_for_stream.fetch_add(size as u64, Ordering::Relaxed);
-            Some((Ok::<Vec<u8>, std::io::Error>(vec![0x5Au8; size]), index + 1))
-        }
-    });
+    // Keep all requests owned by this future. Error, timeout and cancel drop both streams.
+    let mut batches = stream::iter(0..plan.batches)
+        .map(|_| upload_batch(&client, &url, plan.batch_bytes))
+        .buffer_unordered(UPLOAD_CONCURRENCY);
     let started = Instant::now();
-    let request = client
-        .post(url)
+    let mut total = 0;
+    let mut previous = [Duration::ZERO; UPLOAD_CONCURRENCY];
+    let mut completed = 0usize;
+    while let Some(receipt) = batches.next().await {
+        receipt?;
+        total += plan.batch_bytes as u64;
+        let elapsed = started.elapsed();
+        // Adjacent receipts can arrive together. Measure across both in-flight requests.
+        let index = completed % UPLOAD_CONCURRENCY;
+        let window = elapsed - previous[index];
+        previous[index] = elapsed;
+        completed += 1;
+        let window_bytes = plan.batch_bytes * completed.min(UPLOAD_CONCURRENCY);
+        let mbps = if window < plan.interval {
+            rate(total, elapsed)
+        } else {
+            rate(window_bytes as u64, window)
+        };
+        progress(mbps, total, elapsed);
+    }
+    let elapsed = started.elapsed();
+    Ok(TransferResult {
+        mbps: rounded(rate(total, elapsed)),
+        bytes: total,
+        elapsed_ms: elapsed.as_secs_f64() * 1000.,
+    })
+}
+
+async fn upload_batch(client: &Client, url: &Url, bytes: usize) -> Result<(), String> {
+    static PAYLOAD: [u8; UPLOAD_BATCH_BYTES] = [0x5a; UPLOAD_BATCH_BYTES];
+    let mut response = client
+        .post(url.clone())
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-        .header(reqwest::header::CONTENT_LENGTH, UPLOAD_BYTES)
-        .body(reqwest::Body::wrap_stream(body_stream))
-        .send();
-    tokio::pin!(request);
-    let mut tick = tokio::time::interval(PROGRESS_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await;
-    // Keep monitoring in the request future so cancellation drops both together.
-    let response = loop {
-        tokio::select! {
-            response = &mut request => break response.map_err(network_error)?,
-            _ = tick.tick() => {
-                let bytes = sent.load(Ordering::Relaxed);
-                if bytes > 0 { progress(rate(bytes, started.elapsed()), bytes); }
-            }
-        }
-    };
-    let elapsed = started.elapsed().as_secs_f64();
+        .body(&PAYLOAD[..bytes])
+        .send()
+        .await
+        .map_err(network_error)?;
     if !response.status().is_success() {
         return Err(format!("上传节点返回 HTTP {}", response.status().as_u16()));
     }
-    if sent.load(Ordering::Relaxed) != UPLOAD_BYTES as u64 {
-        return Err("上传数据未完整发送".into());
+    // LibreSpeed returns an empty body. Cloudflare may include a small receipt.
+    let mut size = 0;
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        size += chunk.len();
+        if size > 8192
+            || (url.as_str() == DOMESTIC_UPLOAD_URL && size != 0)
+            || chunk.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<')
+        {
+            return Err("上传节点响应异常，请检查网络登录状态".into());
+        }
     }
-    if elapsed <= 0.0 {
-        return Err("上传测速耗时异常".into());
-    }
-    let mbps = UPLOAD_BYTES as f64 * 8.0 / 1_000_000.0 / elapsed;
-    Ok(TransferResult {
-        mbps: rounded(mbps),
-        bytes: UPLOAD_BYTES as u64,
-        small_sample: false,
-    })
+    Ok(())
 }
 
 fn progress_callback(app: &AppHandle, run_id: &str, stage: &'static str) -> ProgressCallback {
     let app = app.clone();
     let run_id = run_id.to_owned();
-    Arc::new(move |mbps, bytes| {
+    Arc::new(move |mbps, bytes, elapsed| {
         let _ = app.emit(
             PROGRESS_EVENT,
             SpeedProgress {
                 run_id: run_id.clone(),
                 stage,
                 mbps: rounded(mbps),
+                elapsed_ms: elapsed.as_secs_f64() * 1000.,
                 bytes,
             },
         );
@@ -391,16 +404,27 @@ fn progress_callback(app: &AppHandle, run_id: &str, stage: &'static str) -> Prog
 }
 
 #[derive(Default)]
-pub struct SpeedTests(Mutex<Option<(String, CancellationToken)>>);
+pub struct SpeedTests(Mutex<RunState>);
+
+#[derive(Default)]
+struct RunState {
+    current: Option<(String, CancellationToken)>,
+    // Cancellation can reach Tauri before the next stage has registered.
+    cancelled: std::collections::VecDeque<String>,
+}
 
 impl SpeedTests {
     fn cancel(&self, id: &str) {
-        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if current.as_ref().is_some_and(|(key, _)| key == id) {
-            if let Some((_, token)) = current.take() {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((key, token)) = &state.current {
+            if key == id {
                 token.cancel();
             }
         }
+        if state.cancelled.len() >= 32 {
+            state.cancelled.pop_front();
+        }
+        state.cancelled.push_back(id.to_owned());
     }
 
     async fn run<T>(
@@ -410,18 +434,28 @@ impl SpeedTests {
     ) -> Result<T, String> {
         let token = CancellationToken::new();
         {
-            let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if current.is_some() {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if state.cancelled.iter().any(|key| key == id) {
+                return Err("已停止测速".into());
+            }
+            if state
+                .current
+                .as_ref()
+                .is_some_and(|(_, t)| !t.is_cancelled())
+            {
                 return Err("已有测速正在进行".into());
             }
-            *current = Some((id.to_owned(), token.clone()));
+            state.current = Some((id.to_owned(), token.clone()));
         }
         let outcome = tokio::select! {
             biased;
             _ = token.cancelled() => Err("已停止测速".into()),
             value = future => value,
         };
-        self.cancel(id);
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.current.as_ref().is_some_and(|(key, _)| key == id) {
+            state.current = None;
+        }
         outcome
     }
 }
@@ -433,11 +467,24 @@ pub fn wifi_speed_cancel(tests: State<'_, SpeedTests>, run_id: String) {
 
 #[tauri::command]
 pub async fn wifi_speed_latency(
+    app: AppHandle,
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
 ) -> Result<LatencyResult, String> {
-    tests.run(&run_id, measure_latency(node.profile().1)).await
+    tests
+        .run(
+            &run_id,
+            measure_latency(node.profile().0, |ms, samples| {
+                let _ = app.emit(
+                    PROGRESS_EVENT,
+                    serde_json::json!({
+                        "runId": run_id, "stage": "latency", "latencyMs": ms, "samples": samples
+                    }),
+                );
+            }),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -446,10 +493,14 @@ pub async fn wifi_speed_download(
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
+    lite: Option<bool>,
 ) -> Result<TransferResult, String> {
     let progress = progress_callback(&app, &run_id, "download");
     tests
-        .run(&run_id, measure_download(node.profile().2, &progress))
+        .run(
+            &run_id,
+            measure_download(node.profile().1, sample_plan(lite), &progress),
+        )
         .await
 }
 
@@ -459,37 +510,27 @@ pub async fn wifi_speed_upload(
     tests: State<'_, SpeedTests>,
     run_id: String,
     node: SpeedTestNode,
+    lite: Option<bool>,
 ) -> Result<TransferResult, String> {
-    let url = node
-        .profile()
-        .3
-        .ok_or_else(|| "国内节点暂未提供上传测试".to_owned())?;
+    let url = node.profile().2;
     let progress = progress_callback(&app, &run_id, "upload");
-    tests.run(&run_id, measure_upload(url, &progress)).await
+    tests
+        .run(&run_id, measure_upload(url, sample_plan(lite), &progress))
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn no_progress() -> ProgressCallback {
-        Arc::new(|_, _| {})
-    }
-
     #[test]
     fn node_profiles_point_to_https_endpoints() {
         for node in [SpeedTestNode::Domestic, SpeedTestNode::Overseas] {
-            let (label, latency, download, upload) = node.profile();
-            assert!(!label.is_empty());
-            for url in [Some(latency), Some(download), upload]
-                .into_iter()
-                .flatten()
-            {
+            let (latency, download, upload) = node.profile();
+            for url in [latency, download, upload] {
                 assert!(url.starts_with("https://"), "{url}");
             }
         }
-        assert!(SpeedTestNode::Domestic.profile().3.is_none());
-        assert!(SpeedTestNode::Overseas.profile().3.is_some());
     }
 
     #[test]
@@ -523,6 +564,7 @@ mod tests {
         tests.cancel("stale");
         assert!(tests.run("other", async { Ok(()) }).await.is_err());
         tests.cancel("first");
+        assert!(tests.run("first", async { Ok(()) }).await.is_err());
         assert_eq!(stage.await.unwrap_err(), "已停止测速");
         assert_eq!(
             receiver.try_recv(),
@@ -534,50 +576,100 @@ mod tests {
     #[tokio::test]
     async fn upload_waits_for_server_acceptance_and_can_be_cancelled() {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        for cancel in [false, true] {
+        for mode in ["success", "lite", "cancel", "unavailable"] {
+            let plan = sample_plan(Some(mode == "lite"));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
             let tests = SpeedTests::default();
-            let progress = no_progress();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let progress: ProgressCallback =
+                Arc::new(move |_, bytes, _| sink.lock().unwrap().push(bytes));
             let client = Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap();
-            let upload = tests.run(
-                "upload",
-                send_upload(client, url, &progress, Arc::new(AtomicU64::new(0))),
-            );
+            let upload = tests.run("upload", send_upload(client, url, plan, &progress));
             let server = async {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(socket);
-                loop {
-                    let mut line = String::new();
-                    assert!(reader.read_line(&mut line).await.unwrap() > 0);
-                    if line == "\r\n" {
+                if mode == "cancel" {
+                    let mut sockets = Vec::new();
+                    for _ in 0..UPLOAD_CONCURRENCY {
+                        let (mut socket, _) = listener.accept().await.unwrap();
+                        let mut first = [0; 1];
+                        socket.read_exact(&mut first).await.unwrap();
+                        sockets.push(socket);
+                    }
+                    tests.cancel("upload");
+                    for mut socket in sockets {
+                        let mut pending = Vec::new();
+                        let closed = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            socket.read_to_end(&mut pending),
+                        )
+                        .await
+                        .expect("cancelled POST still connected");
+                        if let Err(e) = closed {
+                            assert!(matches!(
+                                e.kind(),
+                                std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::ConnectionAborted
+                            ));
+                        }
+                    }
+                    return;
+                }
+                for _ in 0..plan.batches {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut reader = BufReader::new(socket);
+                    loop {
+                        let mut line = String::new();
+                        assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    if mode == "unavailable" {
+                        let mut payload = vec![0; plan.batch_bytes];
+                        reader.read_exact(&mut payload).await.unwrap();
+                        reader
+                            .get_mut()
+                            .write_all(
+                                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await
+                            .unwrap();
                         break;
+                    } else {
+                        let mut payload = vec![0; plan.batch_bytes];
+                        reader.read_exact(&mut payload).await.unwrap();
+                        assert!(payload.iter().all(|&b| b == 0x5a));
+                        reader
+                            .get_mut()
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .await
+                            .unwrap();
                     }
                 }
-                if cancel {
-                    tests.cancel("upload");
-                } else {
-                    let mut payload = vec![0; UPLOAD_BYTES];
-                    reader.read_exact(&mut payload).await.unwrap();
-                    assert!(payload.iter().all(|&b| b == 0x5a));
-                    reader
-                        .get_mut()
-                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                        .await
-                        .unwrap();
-                }
             };
-            let (result, _) = tokio::join!(upload, server);
-            if cancel {
+            let (result, _) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(upload, server)
+            })
+            .await
+            .unwrap();
+            let events = events.lock().unwrap();
+            if mode == "unavailable" {
+                assert!(result.unwrap_err().contains("503"));
+                assert!(events.is_empty());
+            } else if mode == "cancel" {
+                assert!(events.is_empty());
                 assert_eq!(result.unwrap_err(), "已停止测速");
             } else {
                 let result = result.unwrap();
-                assert_eq!(result.bytes, UPLOAD_BYTES as u64);
-                assert_eq!(serde_json::to_value(result).unwrap()["smallSample"], false);
+                assert_eq!(result.bytes, (plan.batch_bytes * plan.batches) as u64);
+                assert!(result.elapsed_ms > 0.);
+                assert_eq!(events.len(), plan.batches);
+                assert_eq!(events.last(), Some(&result.bytes));
             }
         }
     }
@@ -590,31 +682,35 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires internet access"]
-    async fn domestic_and_overseas_nodes_report_live_metrics() {
-        let progress = no_progress();
-        let domestic_latency = measure_latency(SpeedTestNode::Domestic.profile().1)
-            .await
-            .unwrap();
-        assert!(domestic_latency.latency_ms > 0.0);
-        let domestic_download = measure_download(SpeedTestNode::Domestic.profile().2, &progress)
-            .await
-            .unwrap();
-        assert!(domestic_download.mbps > 0.0 && domestic_download.bytes > 0);
-        assert!(SpeedTestNode::Domestic.profile().3.is_none());
+    async fn live_default() {
+        live(SpeedTestNode::Domestic, STANDARD).await;
+    }
 
-        let overseas_latency = measure_latency(SpeedTestNode::Overseas.profile().1)
-            .await
-            .unwrap();
-        assert!(overseas_latency.latency_ms > 0.0);
-        let overseas_download = measure_download(SpeedTestNode::Overseas.profile().2, &progress)
-            .await
-            .unwrap();
-        assert!(overseas_download.mbps > 0.0 && overseas_download.bytes > 0);
-        let overseas_upload =
-            measure_upload(SpeedTestNode::Overseas.profile().3.unwrap(), &progress)
-                .await
-                .unwrap();
-        eprintln!("Upload sample: {overseas_upload:?}");
-        assert!(overseas_upload.mbps > 0.0 && overseas_upload.bytes > 0);
+    #[tokio::test]
+    #[ignore = "requires internet access"]
+    async fn live_cloudflare() {
+        live(SpeedTestNode::Overseas, STANDARD).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires internet access"]
+    async fn live_default_lite() {
+        live(SpeedTestNode::Domestic, LITE).await;
+    }
+
+    async fn live(node: SpeedTestNode, plan: SamplePlan) {
+        let (latency, down, up) = node.profile();
+        let ping = measure_latency(latency, |_, _| {}).await.unwrap();
+        eprintln!("Ping {ping:?}");
+        let progress: ProgressCallback = Arc::new(|mbps, bytes, elapsed| {
+            eprintln!("{bytes} bytes at {elapsed:?}: {mbps:.2} Mbps")
+        });
+        let download = measure_download(down, plan, &progress).await.unwrap();
+        eprintln!("Download {download:?}");
+        let upload = measure_upload(up, plan, &progress).await.unwrap();
+        eprintln!("Upload {upload:?}");
+        assert!(download.bytes <= plan.download_limit as u64);
+        assert_eq!(upload.bytes, (plan.batches * plan.batch_bytes) as u64);
+        assert!(ping.latency_ms > 0. && download.mbps > 0. && upload.mbps > 0.);
     }
 }

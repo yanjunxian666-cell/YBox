@@ -86,7 +86,7 @@ export const SqlResultTable = memo(function SqlResultTable({ result }: SqlResult
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-separate border-spacing-0 text-left text-xs">
+        <table className="db-table w-full border-separate border-spacing-0 text-left">
           <thead className="sticky top-0 z-10 bg-panel-subtle">
             <tr>
               <th className="w-12 border-b border-r border-border/80 px-2 py-2 text-right font-normal text-muted-foreground">
@@ -121,7 +121,7 @@ export const SqlResultTable = memo(function SqlResultTable({ result }: SqlResult
           <tbody>
             {visibleRows.map((row, rowIndex) => (
               <tr key={currentPage * pageSize + rowIndex} className="group even:bg-panel-subtle/60 hover:bg-primary-soft/55">
-                <td className="border-b border-r border-border/80 px-2 py-1.5 text-right font-mono text-[10px] text-muted-foreground">
+                <td className="border-b border-r border-border/80 px-2 py-1.5 db-meta text-right text-muted-foreground">
                   {currentPage * pageSize + rowIndex + 1}
                 </td>
                 {result.columns.map((column) => {
@@ -138,8 +138,10 @@ export const SqlResultTable = memo(function SqlResultTable({ result }: SqlResult
                         type="button"
                         onClick={() => void copyCell(value, key)}
                         className={cn(
-                          "flex w-full items-center gap-2 truncate text-left font-mono",
-                          isNull && "italic text-muted-foreground",
+                          "db-cell flex w-full items-center gap-2 truncate",
+                          typeof value === "number" ? "justify-end text-right" : "text-left",
+                          isNull && "db-null",
+                          !isNull && typeof value === "object" && "db-code",
                         )}
                       >
                         <span className="truncate">{displayCell(value)}</span>

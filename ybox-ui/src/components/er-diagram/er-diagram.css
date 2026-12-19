@@ -548,7 +548,7 @@
   margin-top: 5px;
   overflow: hidden;
   color: var(--er-muted);
-  font-family: "Cascadia Code", Consolas, monospace;
+  font-family: var(--code-family);
   font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -830,7 +830,7 @@
 
 .er-table-node__title {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--ui-size);
   font-weight: 650;
   letter-spacing: -0.005em;
   text-overflow: ellipsis;
@@ -851,7 +851,7 @@
 .er-table-node__schema {
   overflow: hidden;
   color: var(--er-muted);
-  font-size: 8.5px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -881,7 +881,7 @@
   height: 30px;
   padding: 0 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--er-border) 55%, transparent);
-  font-size: 10px;
+  font-size: clamp(12px, var(--table-size) - 1px, 14px);
 }
 
 .er-table-node__field:last-child {
@@ -935,8 +935,8 @@
   max-width: 100px;
   overflow: hidden;
   color: var(--er-muted);
-  font-family: "Cascadia Code", Consolas, monospace;
-  font-size: 8.5px;
+  font-family: var(--code-family);
+  font-size: clamp(11px, var(--table-size) - 3px, 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1236,7 +1236,7 @@
   border-radius: 4px;
   color: var(--er-text);
   background: var(--er-panel-subtle);
-  font-family: "Cascadia Code", Consolas, monospace;
+  font-family: var(--code-family);
   font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;

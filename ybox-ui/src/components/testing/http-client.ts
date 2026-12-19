@@ -100,6 +100,7 @@ export function newDraft(): RequestDraft {
     id: crypto.randomUUID(), name: "", method: "GET", url: "", params: [], headers: [],
     bodyType: "none", body: "", bodyFields: [], bodyFile: undefined,
     authType: "none", token: "", username: "", password: "", timeoutSeconds: 30,
+    allowPrivate: true,
   };
 }
 
@@ -230,7 +231,7 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
     headers,
     body,
     body_base64,
-    allow_private: draft.allowPrivate === true,
+    allow_private: draft.allowPrivate !== false,
     timeout_ms: draft.timeoutSeconds * 1000,
   };
 }

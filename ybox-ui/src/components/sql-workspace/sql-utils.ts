@@ -242,12 +242,57 @@ export function stripLeadingComments(statement: string) {
     .trim();
 }
 
+function stripSqlLiterals(statement: string): string {
+  let result = "";
+  let quote = "";
+  for (let index = 0; index < statement.length; index += 1) {
+    const character = statement[index];
+    const next = statement[index + 1];
+    if (quote) {
+      if (character === quote) {
+        if (next === quote) {
+          index += 1;
+        } else {
+          quote = "";
+        }
+      } else if (character === "\\" && quote !== "`" && next) {
+        index += 1;
+      }
+      continue;
+    }
+    if (character === "'" || character === '"' || character === "`") {
+      quote = character;
+      result += " ";
+      continue;
+    }
+    if (character === "-" && next === "-") {
+      while (index < statement.length && statement[index] !== "\n") index += 1;
+      result += " ";
+      continue;
+    }
+    if (character === "#") {
+      while (index < statement.length && statement[index] !== "\n") index += 1;
+      result += " ";
+      continue;
+    }
+    if (character === "/" && next === "*") {
+      index += 2;
+      while (index < statement.length && !(statement[index] === "*" && statement[index + 1] === "/")) index += 1;
+      index += 1;
+      result += " ";
+      continue;
+    }
+    result += character;
+  }
+  return result;
+}
+
 export function sqlStatementCategory(statement: string): SqlStatementCategory {
   const normalized = stripLeadingComments(statement);
   if (/^(?:INSERT|REPLACE)\b/i.test(normalized)) return "insert";
   if (/^UPDATE\b/i.test(normalized)) return "update";
   if (/^DELETE\b/i.test(normalized)) return "delete";
-  if (/^(?:SELECT|WITH|EXPLAIN)\b/i.test(normalized) && DML_WORDS.test(normalized)) return "structural";
+  if (/^(?:SELECT|WITH|EXPLAIN)\b/i.test(normalized) && DML_WORDS.test(stripSqlLiterals(normalized))) return "structural";
   if (READ_HEADS.test(normalized)) return "read";
   return "structural";
 }

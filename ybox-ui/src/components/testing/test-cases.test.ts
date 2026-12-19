@@ -181,6 +181,17 @@ it("treats deterministic failures as failed even when another assertion was trun
   expect(result.state).toBe("failed");
 });
 
+it("marks truncated-only JSON assertion failures as incomplete", () => {
+  const entry: SavedCase = {
+    id: "case-8", name: "truncated-json", group: "positive", draft: newDraft(), expectedStatus: 200, expectedText: "",
+    assertions: [{ id: "j", enabled: true, type: "json", path: "$.data.id", operator: "exists", value: "" }],
+  };
+  const result = evaluateCase(entry, {
+    response: { status: 200, status_text: "OK", headers: [], body: "{\"data\":{\"id\":", bytes_received: 12, truncated: true, duration_ms: 10 },
+  });
+  expect(result.state).toBe("incomplete");
+});
+
 it("round-trips template URLs and header names while stripping credentials", () => {
   const draft = newDraft();
   draft.name = "模板";

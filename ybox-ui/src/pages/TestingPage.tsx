@@ -736,9 +736,8 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
 
   const replayCapture = (entry: CaptureEntry) => {
     const base = newDraft();
-    const withoutContentType = entry.request.headers.filter(({ name }) => name.toLowerCase() !== "content-type");
-    const filtered = stripClientManagedHeaders(withoutContentType);
-    const ignoredManaged = filtered.length !== withoutContentType.length;
+    const filtered = stripClientManagedHeaders(entry.request.headers);
+    const ignoredManaged = filtered.length !== entry.request.headers.length;
     const headers = filtered.map(({ name, value }) => ({ id: crypto.randomUUID(), enabled: true, name, value }));
     const contentType = entry.request.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
     let bodyType: RequestDraft["bodyType"] = "none";
@@ -751,7 +750,9 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     }
     addDraft({ ...base, method: entry.request.method, url: entry.request.url, headers, bodyType, body });
     setView("request");
-    const masked = entry.request.url.includes("••••••••") || entry.request.headers.some(({ value }) => value.includes("••••••••"));
+    const masked = entry.request.url.includes("••••••••")
+      || entry.request.headers.some(({ value }) => value.includes("••••••••"))
+      || entry.request.body?.includes("••••••••") === true;
     const notes = [masked ? "脱敏字段请重新填写" : "", ignoredManaged ? "已忽略由客户端管理的请求头" : ""].filter(Boolean);
     toast.success(notes.length ? `已在 API 请求中打开，${notes.join("；")}` : "已在 API 请求中打开");
   };

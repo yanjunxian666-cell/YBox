@@ -10,7 +10,7 @@ export function StatusBar() {
   const session = sessions.find((item) => item.connection_id === activeConnectionId);
 
   return (
-    <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-border bg-panel-subtle px-4 text-[11px] text-muted-foreground">
+    <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-border bg-panel-subtle px-4 text-caption text-muted-foreground">
       <span className="flex shrink-0 items-center gap-1.5">
         <span className={cn("h-1.5 w-1.5 rounded-full", session ? "bg-success" : "bg-muted-foreground/70")} aria-hidden="true" />
         {session ? "已连接" : "未连接"}

@@ -59,7 +59,7 @@ function ModelAvatar({ id, size = "md" }: { id: string; size?: "sm" | "md" }) {
     <span
       className={cn(
         "grid shrink-0 place-items-center rounded-lg font-semibold text-white",
-        size === "sm" ? "size-6 text-[10px]" : "size-8 text-xs",
+        size === "sm" ? "size-6 text-micro" : "size-8 text-xs",
         modelTone(id),
       )}
       aria-hidden="true"
@@ -73,7 +73,7 @@ function renderInline(text: string) {
   const parts = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
   return parts.map((part, index) => {
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">{part.slice(1, -1)}</code>;
+      return <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-caption">{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
@@ -85,7 +85,7 @@ function renderInline(text: string) {
 function CodeBlock({ code, language }: { code: string; language: string }) {
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-panel">
-      <div className="flex items-center justify-between border-b border-border bg-panel-subtle px-2.5 py-1 text-[10px] text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-border bg-panel-subtle px-2.5 py-1 text-micro text-muted-foreground">
         <span className="font-mono uppercase">{language || "code"}</span>
         <button
           type="button"
@@ -98,7 +98,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
           <Copy className="size-3" />复制
         </button>
       </div>
-      <pre className="max-h-64 overflow-auto p-2.5 font-mono text-[11px] leading-5"><code>{code}</code></pre>
+      <pre className="max-h-64 overflow-auto p-2.5 font-mono text-caption leading-5"><code>{code}</code></pre>
     </div>
   );
 }
@@ -124,7 +124,7 @@ function MessageContent({ content }: { content: string }) {
 
 function TraceLines({ lines }: { lines: string[] }) {
   return (
-    <div className="mt-2 space-y-1 font-mono text-[10px] leading-4">
+    <div className="mt-2 space-y-1 font-mono text-micro leading-4">
       {lines.map((line, index) => (
         <p
           key={index}
@@ -419,7 +419,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   return (
     <section aria-label="AI 对话" className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel">
       <header className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-border px-3">
-        <h2 className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-semibold">
+        <h2 className="flex min-w-0 items-center gap-1.5 truncate text-xs font-semibold">
           <Sparkles className="size-3.5 shrink-0 text-primary" />{messages.length ? "AI 对话" : "新对话"}
         </h2>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -458,7 +458,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                     <Sparkles className="size-5" />
                   </div>
                   <h3 className="mt-3 text-[14px] font-semibold">有什么可以帮你？</h3>
-                  <p className="mt-1.5 text-[11px] leading-5 text-muted-foreground">{providers[configured.provider].label} · {configured.model}</p>
+                  <p className="mt-1.5 text-caption leading-5 text-muted-foreground">{providers[configured.provider].label} · {configured.model}</p>
                   <div className="mt-4 flex flex-col gap-1.5">
                     {suggestions.map((suggestion) => (
                       <button
@@ -492,7 +492,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             {messages.map((message, index) => (
               message.role === "user" ? (
                 <div key={index} className="flex justify-end">
-                  <div className="max-w-[90%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-[13px] leading-6 break-words whitespace-pre-wrap">
+                  <div className="max-w-[90%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-xs leading-6 break-words whitespace-pre-wrap">
                     {message.content}
                   </div>
                 </div>
@@ -501,10 +501,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-border bg-panel-subtle text-primary">
                     <Bot className="size-3.5" />
                   </span>
-                  <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle px-3.5 py-2.5 text-xs">
                     <MessageContent content={message.content} />
                     {message.trace?.length ? (
-                      <details className="mt-2 border-t border-border pt-2 text-[11px]">
+                      <details className="mt-2 border-t border-border pt-2 text-caption">
                         <summary className="cursor-pointer select-none text-muted-foreground">Agent 执行记录 · {message.trace.length} 条</summary>
                         <TraceLines lines={message.trace} />
                       </details>
@@ -515,7 +515,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             ))}
             {trace.length > 0 && (
               <div key={runId} className="rounded-xl border border-border bg-panel p-2 text-xs">
-                <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-medium text-muted-foreground">
+                <div className="flex items-center gap-1.5 px-1 pb-1 text-caption font-medium text-muted-foreground">
                   <Sparkles className="size-3.5 text-primary" />Agent 执行记录
                 </div>
                 <div className="max-h-48 overflow-auto"><TraceLines lines={trace} /></div>
@@ -557,15 +557,15 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             <div className="flex flex-wrap items-center gap-1.5 px-1.5 pt-1">
               {target ? (
                 <>
-                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
                     <Database className="size-3 shrink-0" /><span className="truncate">{target.name}</span>
                   </span>
-                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
                     <Box className="size-3 shrink-0" /><span className="truncate">{target.database || "未选择库"}</span>
                   </span>
                 </>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
                   <Database className="size-3" />未连接数据库
                 </span>
               )}
@@ -575,7 +575,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               value={draft}
               rows={2}
               maxLength={6_000}
-              className="min-h-12 max-h-40 resize-none border-0 bg-transparent px-1.5 py-1.5 text-[13px] shadow-none focus:ring-0"
+              className="min-h-12 max-h-40 resize-none border-0 bg-transparent px-1.5 py-1.5 text-xs shadow-none focus:ring-0"
               placeholder={enabled ? "输入你的问题，或描述要让 Agent 完成的操作" : "输入你的问题，我来帮你分析…"}
               aria-label="给 AI 的消息"
               onChange={(event) => setDraft(event.target.value)}
@@ -594,7 +594,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 title={enabled ? "当前为 Agent 自动执行模式，点击切换为普通对话" : "当前为普通对话，点击启用 Agent 自动执行"}
                 onClick={() => setEnabled((value) => !value)}
                 className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium transition-colors disabled:opacity-50",
+                  "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-caption font-medium transition-colors disabled:opacity-50",
                   enabled ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
               >
@@ -612,7 +612,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   aria-haspopup="menu"
                   aria-expanded={modelMenuOpen}
                   aria-label="选择模型"
-                  className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-lg px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-lg px-2 text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
                   <Bot className="size-3.5 shrink-0 text-primary" />
                   <span className="truncate">{configured.model}</span>
@@ -631,7 +631,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             </div>
           </div>
           {enabled && (
-            <p className="mt-1.5 px-1 text-[10px] leading-4 text-muted-foreground">
+            <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
               Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。结果会发送给 {configured.model}。
             </p>
           )}
@@ -662,7 +662,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           <div className="flex min-h-0 flex-1 border-t border-border">
             <div className="flex min-h-0 w-[292px] shrink-0 flex-col border-r border-border">
               <div className="flex items-center justify-between px-3 py-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                <div className="flex items-center gap-1.5 text-caption font-semibold text-muted-foreground">
                   <Bot className="size-3.5 text-primary" />{providers[configured.provider].label}
                 </div>
                 <button
@@ -678,12 +678,12 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
                 {modelsQuery.isFetching && !modelsQuery.data && (
-                  <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-muted-foreground">
+                  <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-caption text-muted-foreground">
                     <LoaderCircle className="size-3 animate-spin" />正在获取模型列表…
                   </p>
                 )}
                 {modelsQuery.isError && (
-                  <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+                  <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-caption text-danger">
                     <p className="break-words">无法获取模型列表：{assistantError(modelsQuery.error)}</p>
                     <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
                   </div>
@@ -704,13 +704,13 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                     <ModelAvatar id={id} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-medium">{modelLabel(id)}</span>
-                      <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">{id}</span>
+                      <span className="mt-0.5 block truncate font-mono text-micro text-muted-foreground">{id}</span>
                     </span>
                     {id === configured.model && <Check className="size-3.5 shrink-0 text-primary" />}
                   </button>
                 ))}
                 {!modelsQuery.isFetching && !modelsQuery.isError && modelOptions.length === 0 && (
-                  <p className="px-2 py-2 text-[11px] text-muted-foreground">
+                  <p className="px-2 py-2 text-caption text-muted-foreground">
                     {modelSearch.trim() ? "没有匹配的模型" : "未获取到模型，可手动输入模型 ID"}
                   </p>
                 )}
@@ -736,7 +736,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   <button
                     type="button"
                     onClick={() => { setManualOpen(true); setManualModel(configured.model); }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <Pencil className="size-3.5" />手动输入模型 ID
                   </button>
@@ -748,11 +748,11 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 <ModelAvatar id={configured.model} />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold">{modelLabel(configured.model)}</div>
-                  <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{configured.model}</div>
+                  <div className="mt-0.5 truncate font-mono text-micro text-muted-foreground">{configured.model}</div>
                 </div>
               </div>
               <div>
-                <div className="flex items-center justify-between text-[11px] font-medium">
+                <div className="flex items-center justify-between text-caption font-medium">
                   <span>思考强度</span>
                   <span className="font-normal text-muted-foreground">
                     {configured.reasoningEffort ? reasoningEffortLabels[configured.reasoningEffort] : reasoningEffortLabels.default}
@@ -769,7 +769,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                         disabled={savingConfig}
                         onClick={() => void selectReasoning(option.value)}
                         className={cn(
-                          "h-7 rounded-md text-[11px] transition-colors disabled:opacity-50",
+                          "h-7 rounded-md text-caption transition-colors disabled:opacity-50",
                           active ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -778,9 +778,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                     );
                   })}
                 </div>
-                <p className="mt-2 text-[10px] leading-4 text-muted-foreground">仅在选择非默认强度时随请求发送 reasoning_effort，部分模型可能忽略该参数。</p>
+                <p className="mt-2 text-micro leading-4 text-muted-foreground">仅在选择非默认强度时随请求发送 reasoning_effort，部分模型可能忽略该参数。</p>
               </div>
-              <div className="rounded-lg border border-border bg-panel px-2.5 py-2 text-[10px] leading-4 text-muted-foreground">
+              <div className="rounded-lg border border-border bg-panel px-2.5 py-2 text-micro leading-4 text-muted-foreground">
                 <div className="flex items-center justify-between gap-2">
                   <span>服务商</span>
                   <span className="truncate text-foreground">{providers[configured.provider].label}</span>
@@ -815,7 +815,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 </p>
               </div>
             </div>
-            <pre className="max-h-72 overflow-auto bg-background p-4 font-mono text-[11px] leading-5 text-foreground">{pendingSql}</pre>
+            <pre className="max-h-72 overflow-auto bg-background p-4 font-mono text-caption leading-5 text-foreground">{pendingSql}</pre>
             <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
               <Button type="button" variant="secondary" size="sm" onClick={() => settleSqlConfirm(false)}>取消</Button>
               <Button type="button" variant="default" size="sm" onClick={() => settleSqlConfirm(true)}>确认执行</Button>
@@ -840,7 +840,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">{pendingAction.message}</p>
               </div>
             </div>
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all bg-background p-4 font-mono text-[11px] leading-5 text-foreground">{pendingAction.detail}</pre>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all bg-background p-4 font-mono text-caption leading-5 text-foreground">{pendingAction.detail}</pre>
             <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
               <Button type="button" variant="secondary" size="sm" onClick={() => settleActionConfirm(false)}>取消</Button>
               <Button type="button" variant="default" size="sm" onClick={() => settleActionConfirm(true)}>{pendingAction.confirmText ?? "确认执行"}</Button>

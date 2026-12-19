@@ -118,7 +118,7 @@ export function TabBar({ onActivate }: { onActivate?: () => void } = {}) {
                 return <Dropdown.Item key={tab.id} onSelect={() => { setActiveTab(tab.id); onActivate?.(); }} className={cn(
                   "flex cursor-pointer flex-col rounded-md px-2.5 py-1.5 text-xs outline-none focus:bg-muted",
                   tab.id === activeTabId && "bg-primary-soft font-semibold",
-                )}><span className="truncate">{tab.title}</span>{context && <span className="truncate text-[10px] text-muted-foreground">{context}</span>}</Dropdown.Item>;
+                )}><span className="truncate">{tab.title}</span>{context && <span className="truncate text-micro text-muted-foreground">{context}</span>}</Dropdown.Item>;
               })}
             </Dropdown.Content>
           </Dropdown.Portal>

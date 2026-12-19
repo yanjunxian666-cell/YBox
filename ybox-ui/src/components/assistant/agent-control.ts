@@ -324,7 +324,7 @@ async function sendHttp(args: Record<string, unknown>) {
     status: number; status_text: string; headers: { name: string; value: string }[];
     body: string; bytes_received: number; truncated: boolean; duration_ms: number;
   }>("send_http_request", {
-    request: { url, method, headers, body: body ?? null, body_base64: null, timeout_ms: timeoutMs, allow_private: false },
+    request: { url, method, headers, body: body ?? null, body_base64: null, timeout_ms: timeoutMs, allow_private: true },
   });
   return {
     status: response.status,

@@ -193,7 +193,7 @@ export function TableStructure({
               <Button size="sm" className="ml-auto" onClick={() => setColumnDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><Plus className="size-3.5" />新增字段</Button>
             </div>
             <div className="min-h-0 flex-1 overflow-auto">
-              <table className="w-full min-w-[560px] border-separate border-spacing-0 text-xs">
+              <table className="db-table w-full min-w-[560px] border-separate border-spacing-0">
                 <thead className="sticky top-0 z-10 bg-panel-subtle text-left text-muted-foreground [&_th]:border-b [&_th]:border-border">
                   <tr><th scope="col" className="w-10 px-3 py-2 font-medium">#</th><th scope="col" className="px-2 py-2 font-medium">字段名</th><th scope="col" className="px-2 py-2 font-medium">类型</th><th scope="col" className="w-12 px-2 py-2 font-medium">可空</th><th scope="col" className="w-11 px-2 py-2 font-medium">键</th><th scope="col" className="px-2 py-2 font-medium">默认值</th><th scope="col" className="px-2 py-2 font-medium">注释</th><th scope="col" className="w-9"><span className="sr-only">操作</span></th></tr>
                 </thead>
@@ -202,10 +202,10 @@ export function TableStructure({
                     <tr key={column.name} className="group even:bg-panel-subtle/60 hover:bg-primary-soft/55 [&_td]:border-b [&_td]:border-border">
                       <td className="px-3 py-2 tabular-nums text-muted-foreground">{index + 1}</td>
                       <td className="px-2 py-2"><button onClick={() => void copy(column.name, "字段名")} className="flex items-center gap-1.5 font-mono font-medium hover:text-primary" title="复制字段名">{column.primary_key && <KeyRound className="size-3 shrink-0 text-warning" />}<span className="max-w-40 truncate">{column.name}</span><Clipboard className="size-3 shrink-0 opacity-0 group-hover:opacity-50" /></button></td>
-                      <td className="px-2 py-2 font-mono text-[11px] text-muted-foreground">{type}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-[9px] text-primary">AUTO</span>}</td>
+                      <td className="px-2 py-2 font-mono">{type}{column.auto_increment && <span className="ml-1.5 rounded bg-primary-soft px-1 py-0.5 text-micro text-primary">AUTO</span>}</td>
                       <td className="px-2 py-2"><span className={column.nullable ? "text-muted-foreground" : "font-medium"}>{column.nullable ? "YES" : "NO"}</span></td>
                       <td className="px-2 py-2">{column.primary_key ? <Badge className="border-warning/20 bg-warning-soft text-warning">PK</Badge> : foreignKeys.some((key) => key.columns.includes(column.name)) ? <Badge className="border-primary/20 bg-primary-soft text-primary">FK</Badge> : <span className="text-muted-foreground">—</span>}</td>
-                      <td className="max-w-28 truncate px-2 py-2 font-mono text-[10px] text-muted-foreground" title={column.default_value}>{column.default_value ?? "NULL"}</td>
+                      <td className="max-w-28 truncate px-2 py-2 font-mono text-muted-foreground" title={column.default_value}>{column.default_value ?? "NULL"}</td>
                       <td className="max-w-44 truncate px-2 py-2 text-muted-foreground" title={column.comment}>{column.comment || "—"}</td>
                       <td className="px-2 py-2 text-right"><button onClick={() => setDropTarget({ type: "column", name: column.name })} disabled={!data.capabilities.alter || connection?.readonly} className="rounded p-1 text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:opacity-30" aria-label={`删除字段 ${column.name}`} title="删除字段"><Trash2 className="size-3.5" /></button></td>
                     </tr>
@@ -224,7 +224,7 @@ export function TableStructure({
               <Button size="sm" onClick={() => setIndexDialog(true)} disabled={!data.capabilities.alter || connection?.readonly}><ListPlus className="size-3.5" />创建索引</Button>
             </div>
             <div className="min-h-0 overflow-auto">
-              <table className="w-full min-w-[520px] text-xs">
+              <table className="db-table w-full min-w-[520px]">
                 <thead className="sticky top-0 z-10 bg-panel-subtle text-muted-foreground">
                   <tr>
                     <th className="px-4 py-2 text-left font-medium">名称</th>
@@ -261,8 +261,8 @@ export function TableStructure({
           <section className="min-h-0 space-y-3 overflow-auto">
             {data.foreign_keys.map((key) => (
               <div key={key.name} className="rounded-xl border border-border bg-panel p-4">
-                <div className="flex items-center gap-2"><Link2 className="h-4 w-4 text-primary" /><span className="font-mono text-xs font-semibold">{key.name}</span></div>
-                <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-xs"><span className="rounded bg-muted px-2 py-1">{table}({key.columns.join(", ")})</span><span className="text-muted-foreground">→</span><span className="rounded bg-primary-soft px-2 py-1 text-primary">{key.referenced_table}({key.referenced_columns.join(", ")})</span></div>
+                <div className="flex items-center gap-2"><Link2 className="h-4 w-4 text-primary" /><span className="db-value font-mono font-semibold">{key.name}</span></div>
+                <div className="mt-3 flex flex-wrap items-center gap-2 db-value font-mono"><span className="rounded bg-muted px-2 py-1">{table}({key.columns.join(", ")})</span><span className="text-muted-foreground">→</span><span className="rounded bg-primary-soft px-2 py-1 text-primary">{key.referenced_table}({key.referenced_columns.join(", ")})</span></div>
                 <div className="mt-3 flex gap-4 text-[11px] text-muted-foreground"><span>ON UPDATE: {key.on_update || "—"}</span><span>ON DELETE: {key.on_delete || "—"}</span></div>
               </div>
             ))}
@@ -273,7 +273,7 @@ export function TableStructure({
         {tab === "ddl" && (
           <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-panel">
             <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-panel-subtle px-4 py-1.5"><h2 className="flex items-center gap-2 text-sm font-semibold"><TerminalSquare className="size-4 text-muted-foreground" />SQL 定义</h2><div className="flex gap-2"><Button size="sm" onClick={() => data.ddl && void copy(data.ddl, "DDL")} disabled={!data.ddl}><Clipboard className="size-3.5" />复制</Button><Button size="sm" onClick={() => data.ddl && onOpenSql(data.ddl)} disabled={!data.ddl}><TerminalSquare className="size-3.5" />在 SQL 中打开</Button></div></div>
-            <pre className="min-h-0 overflow-auto p-4 font-mono text-xs leading-6 text-foreground">{data.ddl || "当前数据库驱动未提供 DDL。"}</pre>
+            <pre className="min-h-0 overflow-auto p-4 font-mono db-value text-foreground">{data.ddl || "当前数据库驱动未提供 DDL。"}</pre>
           </section>
         )}
       </div>

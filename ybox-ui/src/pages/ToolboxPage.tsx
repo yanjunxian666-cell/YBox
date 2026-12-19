@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Gauge, QrCode, Wrench } from "lucide-react";
 import { cn } from "../lib/utils";
 import { QrCodeTool, type QrConfig } from "../components/toolbox/QrCodeTool";
@@ -6,7 +6,7 @@ import { SpeedTestTool, type SpeedTestCommand } from "../components/toolbox/Spee
 
 const tools = [
   { id: "qrcode", label: "二维码", icon: QrCode },
-  { id: "speed", label: "Wi-Fi 测速", icon: Gauge },
+  { id: "speed", label: "网络测速", icon: Gauge },
 ] as const;
 
 export type ToolId = (typeof tools)[number]["id"];
@@ -20,6 +20,12 @@ export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, sp
 } = {}) {
   const [local, setLocal] = useState<ToolId>("qrcode");
   const active = tool ?? local;
+  // Switching tools remounts SpeedTestTool. Do not replay an old Agent command.
+  const handledSpeedCommand = useRef<number | undefined>(undefined);
+  const pending = speedCommand?.id === handledSpeedCommand.current ? undefined : speedCommand;
+  useEffect(() => {
+    if (active === "speed" && speedCommand) handledSpeedCommand.current = speedCommand.id;
+  }, [active, speedCommand]);
   const setActive = (next: ToolId) => {
     if (onToolChange) onToolChange(next);
     else setLocal(next);
@@ -48,7 +54,7 @@ export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, sp
           ))}
         </nav>
       </header>
-      {active === "qrcode" ? <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} /> : <SpeedTestTool command={speedCommand} />}
+      {active === "qrcode" ? <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} /> : <SpeedTestTool command={pending} />}
     </div>
   );
 }

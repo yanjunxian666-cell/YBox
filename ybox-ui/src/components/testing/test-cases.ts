@@ -198,7 +198,7 @@ export function sanitizeTemplateDraft(draft: RequestDraft): RequestDraft {
     url: safeQuery ? `${base}?${safeQuery}` : base,
     params: draft.params.filter(({ name }) => keepName(name)),
     headers: draft.headers.filter(({ name }) => keepName(name)),
-    body: usesFields || draft.bodyType === "none" ? "" : draft.body,
+    body: usesFields || draft.bodyType === "none" || draft.bodyType === "file" ? "" : draft.body,
     bodyFields: usesFields ? draft.bodyFields?.filter(({ name }) => keepName(name)) : undefined,
     bodyType: draft.bodyType === "file" ? "none" : draft.bodyType,
     bodyFile: undefined,
@@ -349,7 +349,7 @@ export function parseCases(text: string): { cases: SavedCase[]; skipped: number 
       timeoutSeconds: typeof source.timeoutSeconds === "number" && Number.isFinite(source.timeoutSeconds)
         ? Math.min(120, Math.max(1, source.timeoutSeconds))
         : 30,
-      allowPrivate: source.allowPrivate === true,
+      allowPrivate: source.allowPrivate !== false,
     };
     let draft: RequestDraft;
     try {

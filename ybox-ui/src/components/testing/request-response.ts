@@ -40,6 +40,38 @@ export function formatResponseJson(source: string): string | undefined {
   return parts.join("");
 }
 
+export type JsonTokenKind = "key" | "string" | "number" | "literal" | "punctuation" | "plain";
+
+export interface JsonToken {
+  text: string;
+  kind: JsonTokenKind;
+}
+
+export function tokenizeJson(source: string): JsonToken[] {
+  const tokens: JsonToken[] = [];
+  const pattern = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b|[{}[\],:]/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source))) {
+    if (match.index > lastIndex) tokens.push({ text: source.slice(lastIndex, match.index), kind: "plain" });
+    const text = match[0];
+    let kind: JsonTokenKind;
+    if (text.startsWith("\"")) {
+      kind = /^\s*:/.test(source.slice(pattern.lastIndex)) ? "key" : "string";
+    } else if (/^[{}[\],:]$/.test(text)) {
+      kind = "punctuation";
+    } else if (/^-?\d/.test(text)) {
+      kind = "number";
+    } else {
+      kind = "literal";
+    }
+    tokens.push({ text, kind });
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < source.length) tokens.push({ text: source.slice(lastIndex), kind: "plain" });
+  return tokens;
+}
+
 export function findResponseMatches(content: string, term: string): number[] {
   if (!term) return [];
 

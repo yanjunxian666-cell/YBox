@@ -637,7 +637,7 @@ export function SqlWorkspace({
           </span>
           <div className="min-w-0">
             <h1 className="text-sm font-semibold leading-tight tracking-tight">SQL 查询</h1>
-            {connectionName && <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={connectionName}>{connectionName}</p>}
+            {connectionName && <p className="mt-0.5 truncate text-caption text-muted-foreground" title={connectionName}>{connectionName}</p>}
           </div>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -665,7 +665,7 @@ export function SqlWorkspace({
         >
           {execution.status === "running" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Play className="size-3.5 fill-current" />}
           执行查询
-          <span className="hidden rounded bg-primary-foreground/15 px-1.5 py-0.5 font-mono text-[10px] leading-none @min-[650px]:inline">F5</span>
+          <span className="hidden rounded bg-primary-foreground/15 px-1.5 py-0.5 font-mono text-micro leading-none @min-[650px]:inline">F5</span>
         </button>
         <button
           type="button"
@@ -912,9 +912,9 @@ function SqlRunMessages({ completed, busy, error }: {
             {result.columns.length > 0 && <span>返回 {result.rows.length.toLocaleString()} 行</span>}
             {result.affected_rows != null && <span>影响 {result.affected_rows.toLocaleString()} 行</span>}
           </div>
-          <pre className="mt-1.5 truncate font-mono text-[11px] text-muted-foreground" title={sql}>{sql.replace(/\s+/g, " ").trim()}</pre>
+          <pre className="mt-1.5 truncate font-mono text-caption text-muted-foreground" title={sql}>{sql.replace(/\s+/g, " ").trim()}</pre>
           {result.messages.map((message, messageIndex) => (
-            <p key={messageIndex} className="mt-1 whitespace-pre-wrap break-words text-[11px] text-muted-foreground">{message}</p>
+            <p key={messageIndex} className="mt-1 whitespace-pre-wrap break-words text-caption text-muted-foreground">{message}</p>
           ))}
         </li>
       ))}
@@ -935,7 +935,7 @@ function ExportMenu({
         <button
           type="button"
           disabled={disabled}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent px-2 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-panel hover:text-foreground disabled:opacity-40"
+          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent px-2 text-caption text-muted-foreground transition-colors hover:border-border hover:bg-panel hover:text-foreground disabled:opacity-40"
         >
           <Download className="h-3 w-3" />导出
         </button>

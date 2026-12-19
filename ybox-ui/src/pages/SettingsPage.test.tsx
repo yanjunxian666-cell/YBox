@@ -32,6 +32,9 @@ beforeEach(() => {
     confirmSqlInsert: true,
     confirmSqlUpdate: true,
     confirmSqlDelete: true,
+    uiFontSize: 13,
+    tableFontSize: 14,
+    tableMonospace: false,
     editorFontSize: 13,
     editorLineNumbers: false,
     editorHighlightLine: false,
@@ -80,6 +83,19 @@ describe("SettingsPage", () => {
     await user.clear(screen.getByRole("textbox", { name: "搜索设置" }));
     await user.type(screen.getByRole("textbox", { name: "搜索设置" }), "不存在的内容");
     expect(screen.getByText(/没有匹配/)).toBeInTheDocument();
+  });
+
+  it("界面与表格字体独立保存，搜索可直达预览且不影响编辑器", async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    await user.type(screen.getByRole("textbox", { name: "搜索设置" }), "表格字号");
+    expect(screen.getByRole("table", { name: "表格字体预览" })).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "界面字号" }), "15");
+    await user.selectOptions(screen.getByRole("combobox", { name: "表格字号" }), "18");
+    await user.click(screen.getByRole("switch", { name: "单元格使用等宽字体" }));
+    const expected = { uiFontSize: 15, tableFontSize: 18, tableMonospace: true, editorFontSize: 13 };
+    expect(useWorkspace.getState()).toMatchObject(expected);
+    expect(JSON.parse(localStorage.getItem("ybox-workspace")!).state).toMatchObject(expected);
   });
 
   it("切换主题与布局会更新工作区偏好", async () => {

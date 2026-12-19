@@ -93,7 +93,7 @@ export function parseSavedRequests(text: string): { requests: SavedRequest[]; sk
       timeoutSeconds: typeof source.timeoutSeconds === "number" && Number.isFinite(source.timeoutSeconds)
         ? Math.min(120, Math.max(1, source.timeoutSeconds))
         : 30,
-      allowPrivate: source.allowPrivate === true,
+      allowPrivate: source.allowPrivate !== false,
     };
     let draft: RequestDraft;
     try {

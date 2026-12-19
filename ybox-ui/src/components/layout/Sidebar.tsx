@@ -274,28 +274,28 @@ export function Sidebar({
         </Button>
       </div>
 
-      <div className="flex shrink-0 items-center justify-between px-4 pb-2 text-[11px]">
+      <div className="flex shrink-0 items-center justify-between px-4 pb-2 text-caption">
         <span className="font-semibold text-foreground">数据库连接 · {total}</span>
         <span className="text-muted-foreground">已连接 {connectedCount}</span>
       </div>
 
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
         {isLoading && (
-          <p role="status" className="flex items-center gap-2 px-2 py-3 text-[11px] text-muted-foreground">
+          <p role="status" className="flex items-center gap-2 px-2 py-3 text-caption text-muted-foreground">
             <LoaderCircle className="size-3.5 animate-spin" />加载连接…
           </p>
         )}
         {redisStatus.isError && (
-          <div role="alert" className="mx-1 mb-1 rounded-md border border-danger/20 bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+          <div role="alert" className="mx-1 mb-1 rounded-md border border-danger/20 bg-danger-soft px-2.5 py-2 text-caption text-danger">
             <p className="break-words">无法读取 Redis 连接：{String(redisStatus.error)}</p>
             <button type="button" onClick={() => void redisStatus.refetch()} className="mt-1 font-medium underline">重试</button>
           </div>
         )}
         {!isLoading && !connections.length && !profiles.length && (
-          <p className="px-2 py-4 text-center text-[11px] leading-5 text-muted-foreground">暂无保存的连接，点击右上角“新建”。</p>
+          <p className="px-2 py-4 text-center text-caption leading-5 text-muted-foreground">暂无保存的连接，点击右上角“新建”。</p>
         )}
         {!isLoading && (connections.length > 0 || profiles.length > 0) && visibleConnections.length === 0 && visibleProfiles.length === 0 && (
-          <p className="px-2 py-4 text-center text-[11px] text-muted-foreground">没有匹配的连接</p>
+          <p className="px-2 py-4 text-center text-caption text-muted-foreground">没有匹配的连接</p>
         )}
 
         {visibleConnections.map((connection) => {
@@ -339,10 +339,10 @@ export function Sidebar({
                   <ConnectionIcon type={connection.database_type as ConnectionTone} connected={connected} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium leading-4">{connection.name}</span>
-                      {connection.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-[9px] text-warning">只读</span>}
+                      <span className="truncate text-xs font-medium leading-4">{connection.name}</span>
+                      {connection.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-micro text-warning">只读</span>}
                     </span>
-                    <span className="mt-0.5 block truncate font-mono text-[11px] leading-4 text-muted-foreground">{sqlAddress(connection)}</span>
+                    <span className="mt-0.5 block truncate font-mono text-caption leading-4 text-muted-foreground">{sqlAddress(connection)}</span>
                   </span>
                 </button>
                 <ConnectionContextMenu
@@ -419,10 +419,10 @@ export function Sidebar({
                   <ConnectionIcon type="redis" connected={connected} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium leading-4">{profile.name}</span>
-                      {profile.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-[9px] text-warning">只读</span>}
+                      <span className="truncate text-xs font-medium leading-4">{profile.name}</span>
+                      {profile.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-micro text-warning">只读</span>}
                     </span>
-                    <span className="mt-0.5 block truncate font-mono text-[11px] leading-4 text-muted-foreground">{redisAddress(profile)}</span>
+                    <span className="mt-0.5 block truncate font-mono text-caption leading-4 text-muted-foreground">{redisAddress(profile)}</span>
                   </span>
                 </button>
                 <Dropdown.Root>
@@ -481,7 +481,7 @@ export function Sidebar({
             <div className="h-fit rounded-lg bg-danger-soft p-2 text-danger"><AlertTriangle className="h-5 w-5" /></div>
             <div className="min-w-0 flex-1 space-y-2.5">
               <p className="text-xs leading-6 text-muted-foreground">删除“{removing.name}”的本地配置和凭据，不删除服务器数据。</p>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px]">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-caption">
                 <dt className="text-muted-foreground">地址</dt>
                 <dd className="break-all font-mono text-foreground">{removing.host}:{removing.port}</dd>
                 <dt className="text-muted-foreground">数据库</dt>

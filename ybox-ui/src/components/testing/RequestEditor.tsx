@@ -12,7 +12,7 @@ import {
   bodyTypes, loadBodyFile, newField, type AuthType, type BodyType, type Field, type Header, type HttpMethod,
   type HttpResponse, type RequestDraft,
 } from "./http-client";
-import { findResponseMatches, formatResponseJson } from "./request-response";
+import { findResponseMatches, formatResponseJson, tokenizeJson, type JsonTokenKind } from "./request-response";
 
 const sections = [
   { id: "params", label: "参数" },
@@ -110,7 +110,7 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
           </div>
         )}
         {section === "settings" && (<>
-          <label className="flex items-center gap-2 px-4 pt-4 text-xs"><input type="checkbox" checked={!!draft.allowPrivate} onChange={e => update({ allowPrivate: e.target.checked })} />允许此请求访问本机和内网（桌面端）</label>
+          <label className="flex items-center gap-2 px-4 pt-4 text-xs"><input type="checkbox" checked={draft.allowPrivate !== false} onChange={e => update({ allowPrivate: e.target.checked })} />允许此请求访问本机和内网（桌面端）</label>
           <label className="flex items-center gap-3 p-4 text-xs">
             请求超时
             <Select value={draft.timeoutSeconds} onChange={(event) => update({ timeoutSeconds: Number(event.target.value) })}>
@@ -279,6 +279,15 @@ function FieldInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
 
 const responseTabs = [{ id: "body", label: "响应体" }, { id: "headers", label: "响应头" }] as const;
 
+const jsonTokenClass: Record<JsonTokenKind, string> = {
+  key: "text-emerald-700 dark:text-emerald-400",
+  string: "text-orange-600 dark:text-orange-400",
+  number: "text-teal-700 dark:text-teal-300",
+  literal: "text-violet-700 dark:text-violet-300",
+  punctuation: "text-muted-foreground",
+  plain: "",
+};
+
 export function EmptyPanel({ children }: { children: ReactNode }) {
   return <div className="grid h-full min-h-30 place-items-center px-4 py-6 text-center text-xs text-muted-foreground">{children}</div>;
 }
@@ -311,6 +320,10 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
   const truncated = result?.truncated ?? false;
   const prettyBody = useMemo(() => truncated ? undefined : formatResponseJson(body), [body, truncated]);
   const displayBody = bodyMode === "pretty" ? prettyBody ?? body : body;
+  const jsonTokens = useMemo(
+    () => bodyMode === "pretty" && prettyBody !== undefined && displayBody.length <= 200_000 ? tokenizeJson(displayBody) : null,
+    [bodyMode, displayBody, prettyBody],
+  );
   const matches = useMemo(() => findResponseMatches(displayBody, bodyQuery), [displayBody, bodyQuery]);
   const matchIndex = matches.length ? selectedMatch % matches.length : 0;
   const matchStart = matches[matchIndex];
@@ -363,6 +376,45 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
     } catch {
       toast.error("无法复制到剪贴板");
     }
+  };
+  const renderBody = () => {
+    if (!jsonTokens) {
+      return matchStart === undefined ? displayBody : (
+        <>
+          {displayBody.slice(0, matchStart)}
+          <mark ref={activeMark} className="scroll-m-3 rounded-sm bg-primary px-px text-primary-foreground">{displayBody.slice(matchStart, matchStart + bodyQuery.length)}</mark>
+          {displayBody.slice(matchStart + bodyQuery.length)}
+        </>
+      );
+    }
+    if (matchStart === undefined || !bodyQuery) {
+      return jsonTokens.map((token, index) => (
+        <span key={index} className={jsonTokenClass[token.kind]}>{token.text}</span>
+      ));
+    }
+    const matchEnd = matchStart + bodyQuery.length;
+    let offset = 0;
+    let refAssigned = false;
+    return jsonTokens.map((token, index) => {
+      const start = offset;
+      const end = start + token.text.length;
+      offset = end;
+      const className = jsonTokenClass[token.kind];
+      if (end <= matchStart || start >= matchEnd) {
+        return <span key={index} className={className}>{token.text}</span>;
+      }
+      const from = Math.max(0, matchStart - start);
+      const to = Math.min(token.text.length, matchEnd - start);
+      const ref = refAssigned ? undefined : activeMark;
+      refAssigned = true;
+      return (
+        <span key={index} className={className}>
+          {from > 0 ? token.text.slice(0, from) : null}
+          <mark ref={ref} className="scroll-m-3 rounded-sm bg-primary px-px text-primary-foreground">{token.text.slice(from, to)}</mark>
+          {to < token.text.length ? token.text.slice(to) : null}
+        </span>
+      );
+    });
   };
 
   return (
@@ -436,13 +488,7 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
         {section === "body" && !body && <EmptyPanel>响应体为空</EmptyPanel>}
         {section === "body" && body && (
           <pre className={cn("min-w-0 p-3 font-mono text-xs leading-[1.65]", wrapBody ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "w-max min-w-full whitespace-pre")}>
-            {matchStart === undefined ? displayBody : (
-              <>
-                {displayBody.slice(0, matchStart)}
-                <mark ref={activeMark} className="scroll-m-3 rounded-sm bg-primary px-px text-primary-foreground">{displayBody.slice(matchStart, matchStart + bodyQuery.length)}</mark>
-                {displayBody.slice(matchStart + bodyQuery.length)}
-              </>
-            )}
+            {renderBody()}
           </pre>
         )}
       </div>

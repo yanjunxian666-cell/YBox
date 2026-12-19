@@ -65,6 +65,7 @@ const layoutOptions: { value: NavigationLayout; title: string; description: stri
 const searchableSettings: { category: SettingsCategory; key: string; title: string; keywords: string }[] = [
   { category: "appearance", key: "theme", title: "主题", keywords: "外观 主题 主题模式 亮色 暗色 深色 跟随系统 模式" },
   { category: "appearance", key: "accent", title: "配色主题", keywords: "外观 配色主题 主题配色 强调色 按钮 开关 选中高亮 颜色 墨黑 石板灰 靛蓝 蓝色 青色 绿色 琥珀 橙色 红色 玫红 紫色" },
+  { category: "appearance", key: "typography", title: "字体与字号", keywords: "界面字号 表格字号 数据库表格 查询结果 等宽字体 字体大小" },
   { category: "appearance", key: "layout", title: "界面布局", keywords: "外观 界面布局 导航布局 顶部导航 侧边导航 导航" },
   { category: "desktop", key: "tray_enabled", title: "启用系统托盘", keywords: "常规与托盘 系统托盘 任务栏 菜单栏 图标" },
   { category: "desktop", key: "minimize_to_tray", title: "关闭时最小化到托盘", keywords: "常规与托盘 最小化到托盘 关闭窗口 关闭 后台 托盘" },
@@ -117,8 +118,8 @@ function SettingsSection({ title, aside, children }: { title?: string; aside?: R
     <section className="px-5 py-4">
       {(title || aside) && (
         <div className="mb-3 flex items-center justify-between gap-3">
-          {title ? <h2 className="text-[13px] font-semibold">{title}</h2> : <span />}
-          {aside && <span className="text-[11px] text-muted-foreground">{aside}</span>}
+          {title ? <h2 className="text-xs font-semibold">{title}</h2> : <span />}
+          {aside && <span className="text-caption text-muted-foreground">{aside}</span>}
         </div>
       )}
       {children}
@@ -130,8 +131,8 @@ function SettingRow({ label, description, children }: { label: string; descripti
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3.5 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium leading-5">{label}</p>
-        {description && <p className="mt-0.5 text-[11px] leading-[18px] text-muted-foreground">{description}</p>}
+        <p className="text-xs font-medium leading-5">{label}</p>
+        {description && <p className="mt-0.5 text-caption leading-[18px] text-muted-foreground">{description}</p>}
       </div>
       {children}
     </div>
@@ -277,7 +278,7 @@ function AccentPicker({ value, onChange }: { value: Accent; onChange: (value: Ac
           />
         ))}
       </div>
-      <p className="text-[11px] text-muted-foreground">用于按钮、开关和选中高亮的强调色</p>
+      <p className="text-caption text-muted-foreground">用于按钮、开关和选中高亮的强调色</p>
     </div>
   );
 }
@@ -315,7 +316,7 @@ function LayoutPicker({ value, onChange }: { value: NavigationLayout; onChange: 
             <LayoutThumb kind={option.value} />
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-medium leading-5">{option.title}</span>
-              <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">{option.description}</span>
+              <span className="mt-0.5 block text-caption leading-4 text-muted-foreground">{option.description}</span>
             </span>
             {selected && (
               <span className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground text-background">
@@ -335,6 +336,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
 } = {}) {
   const {
     theme, setTheme, accent, setAccent, navigationPosition, setNavigationPosition,
+    uiFontSize, tableFontSize, tableMonospace,
     pageSize, queryTimeout, defaultReadonly,
     showTableComments, showFieldTypes,
     confirmSqlQuery, confirmSqlInsert, confirmSqlUpdate, confirmSqlDelete,
@@ -408,6 +410,46 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
   const accentBlock = (
     <SettingsSection title="配色主题" aside={accentLabel}>
       <AccentPicker value={accent} onChange={setAccent} />
+    </SettingsSection>
+  );
+  const typographyBlock = (
+    <SettingsSection title="字体与字号">
+      <div className="divide-y divide-border">
+        <SettingRow label="界面字号" description="调整导航、工具栏、表单和正文。">
+          <Select aria-label="界面字号" value={uiFontSize} onChange={e => setSettings({ uiFontSize: Number(e.target.value) })}>
+            {[12, 13, 14, 15].map(size => <option key={size} value={size}>{size} px{size === 13 ? "（默认）" : ""}</option>)}
+          </Select>
+        </SettingRow>
+        <SettingRow label="表格字号" description="调整数据浏览、SQL 查询结果、表结构和数据库概览。">
+          <Select aria-label="表格字号" value={tableFontSize} onChange={e => setSettings({ tableFontSize: Number(e.target.value) })}>
+            {[12, 13, 14, 15, 16, 17, 18].map(size => <option key={size} value={size}>{size} px{size === 14 ? "（默认）" : ""}</option>)}
+          </Select>
+        </SettingRow>
+        <SettingRow label="单元格使用等宽字体" description="方便核对编号、时间和长串字符。SQL 编辑器字号在数据库设置中单独调整。">
+          <Switch label="单元格使用等宽字体" enabled={tableMonospace} onChange={tableMonospace => setSettings({ tableMonospace })} />
+        </SettingRow>
+      </div>
+      <div className="mt-3 overflow-x-auto rounded-lg border border-border">
+        <table aria-label="表格字体预览" className="db-table w-full text-left">
+          <thead className="bg-panel-subtle"><tr>
+            <th className="px-3 py-2 font-semibold">订单编号</th>
+            <th className="px-3 py-2 font-semibold">商品名称</th>
+            <th className="px-3 py-2 text-right font-semibold">金额</th>
+          </tr></thead>
+          <tbody className="whitespace-nowrap">
+            <tr className="border-t border-border">
+              <td className="db-cell px-3 py-2">YX-00128</td>
+              <td className="db-cell px-3 py-2">无线键盘 Pro</td>
+              <td className="db-cell px-3 py-2 text-right">1,280.00</td>
+            </tr>
+            <tr className="border-t border-border">
+              <td className="db-cell px-3 py-2">YX-00129</td>
+              <td className="db-cell px-3 py-2">扩展坞 USB-C</td>
+              <td className="db-cell px-3 py-2 text-right">169.90</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </SettingsSection>
   );
   const layoutBlock = (
@@ -494,7 +536,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     </SettingRow>
   );
   const confirmNote = (
-    <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
+    <p className="mt-3 text-caption leading-5 text-muted-foreground">
       查询设置作用于 Agent 自动执行的只读查询；新增、修改、删除作用于手动执行 SQL 与 Agent 写入，关闭后将直接执行。结构变更、含写入的多语句和无法识别的操作仍需确认。Agent 查询结果摘要可能发送给 AI 服务。
     </p>
   );
@@ -592,8 +634,8 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
   );
   const formatPreviewBlock = (
     <div className="mt-3 border-t border-border pt-3">
-      <p className="mb-2 text-[11px] text-muted-foreground">格式化预览</p>
-      <pre className="overflow-auto rounded-lg bg-panel-subtle px-3 py-2.5 font-mono text-[11px] leading-5 text-foreground">
+      <p className="mb-2 text-caption text-muted-foreground">格式化预览</p>
+      <pre className="overflow-auto rounded-lg bg-panel-subtle px-3 py-2.5 font-mono text-caption leading-5 text-foreground">
         {formatSql("select id, title, price from products where stock > 0", { keywordCase: formatKeywordCase, indentSize: formatIndentSize })}
       </pre>
     </div>
@@ -615,13 +657,13 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
           <Switch label="新连接默认只读" enabled={defaultReadonly} onChange={(value) => setSettings({ defaultReadonly: value })} />
         </SettingRow>
       </div>
-      <p className="mt-3 text-[11px] leading-5 text-muted-foreground">只读是后端保护：只读连接会拒绝写入和结构变更，SQLite 还会以只读方式打开文件。</p>
+      <p className="mt-3 text-caption leading-5 text-muted-foreground">只读是后端保护：只读连接会拒绝写入和结构变更，SQLite 还会以只读方式打开文件。</p>
     </SettingsSection>
   );
   const saveDatabaseBlock = native ? (
     <SettingsSection>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[11px] leading-5 text-muted-foreground">将当前偏好同步保存到本机配置。</p>
+        <p className="text-caption leading-5 text-muted-foreground">将当前偏好同步保存到本机配置。</p>
         <Button size="sm" onClick={() => void saveDatabasePreferences()}>保存数据库偏好</Button>
       </div>
     </SettingsSection>
@@ -636,7 +678,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
             <p className="text-sm font-semibold leading-5">
               YBox{version && <span className="ml-2 text-xs font-normal text-muted-foreground">v{version}</span>}
             </p>
-            <p className="mt-0.5 text-[11px] leading-5 text-muted-foreground">本地开发工作台，连接凭据与 AI 密钥通过系统凭据管理器存储。</p>
+            <p className="mt-0.5 text-caption leading-5 text-muted-foreground">本地开发工作台，连接凭据与 AI 密钥通过系统凭据管理器存储。</p>
           </div>
         </div>
       </SettingsSection>
@@ -663,9 +705,9 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
           </div>
         </SettingsSection>
       </SettingsCard>
-      <p className="text-[11px] leading-5 text-muted-foreground">左键单击托盘图标恢复窗口，右键打开快捷菜单。最小化到托盘后应用仍在后台运行，可从托盘重新打开。</p>
-      {!native && <p className="text-[11px] leading-5 text-muted-foreground">系统托盘与开机启动选项在桌面应用中可用。</p>}
-      {desktop.error && <p role="alert" className="text-[11px] text-danger">{String(desktop.error)}</p>}
+      <p className="text-caption leading-5 text-muted-foreground">左键单击托盘图标恢复窗口，右键打开快捷菜单。最小化到托盘后应用仍在后台运行，可从托盘重新打开。</p>
+      {!native && <p className="text-caption leading-5 text-muted-foreground">系统托盘与开机启动选项在桌面应用中可用。</p>}
+      {desktop.error && <p role="alert" className="text-caption text-danger">{String(desktop.error)}</p>}
     </div>
   );
 
@@ -705,7 +747,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
   return (
     <div className="flex h-full min-h-0 bg-panel">
       <aside className="flex w-[200px] shrink-0 flex-col overflow-y-auto px-3 py-4">
-        <div className="mb-3 flex items-center gap-2 px-2.5 text-[13px] font-semibold">
+        <div className="mb-3 flex items-center gap-2 px-2.5 text-xs font-semibold">
           <Settings className="size-4 shrink-0" />设置
         </div>
         <nav aria-label="设置分类" className="space-y-0.5">
@@ -721,7 +763,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
                   setQuery("");
                 }}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors",
+                  "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
                   active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
               >
@@ -766,11 +808,12 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
                   const has = (key: string) => hitKeys.has(key);
                   return (
                     <section key={groupCategory.id} aria-label={groupCategory.label}>
-                      <h2 className="mb-2 text-[11px] font-medium text-muted-foreground">{groupCategory.label}</h2>
+                      <h2 className="mb-2 text-caption font-medium text-muted-foreground">{groupCategory.label}</h2>
                       {groupCategory.id === "appearance" && (
                         <SettingsCard>
                           {has("theme") && themeBlock}
                           {has("accent") && accentBlock}
+                          {has("typography") && typographyBlock}
                           {has("layout") && layoutBlock}
                         </SettingsCard>
                       )}
@@ -857,6 +900,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
             <SettingsCard>
               {themeBlock}
               {accentBlock}
+              {typographyBlock}
               {layoutBlock}
             </SettingsCard>
           ) : activeCategory.id === "desktop" ? (

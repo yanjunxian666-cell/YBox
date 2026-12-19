@@ -142,7 +142,7 @@ export function RowEditorDialog({
         </>
       }
     >
-      <div className="space-y-3">
+      <div className="db-fields space-y-3">
         {validationError && (
           <div className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
             {validationError}
@@ -159,7 +159,7 @@ export function RowEditorDialog({
                   {isKey && <KeyRound className="h-3 w-3 text-warning" />}
                   {column.name}
                 </span>
-                <span className="mt-1 block text-[10px] text-muted-foreground">
+                <span className="mt-1 block text-micro text-muted-foreground">
                   {column.data_type}
                   {column.nullable ? " · NULL" : " · NOT NULL"}
                   {column.auto_increment ? " · 自增" : ""}
@@ -168,7 +168,7 @@ export function RowEditorDialog({
                   <button
                     type="button"
                     className={cn(
-                      "mt-1 rounded border px-1.5 py-0.5 font-mono text-[9px]",
+                      "mt-1 rounded border px-1.5 py-0.5 font-mono text-micro",
                       nullFields.has(column.name)
                         ? "border-primary/30 bg-primary-soft text-primary"
                         : "border-border text-muted-foreground hover:bg-muted",
@@ -235,7 +235,7 @@ export function RowEditorDialog({
                   />
                 )}
                 {target.mode === "update" && isKey && (
-                  <span className="mt-1 block text-[10px] text-muted-foreground">主键用于定位记录，不可修改</span>
+                  <span className="mt-1 block text-micro text-muted-foreground">主键用于定位记录，不可修改</span>
                 )}
               </span>
             </label>

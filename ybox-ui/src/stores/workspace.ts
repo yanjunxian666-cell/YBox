@@ -43,6 +43,9 @@ interface WorkspaceState {
   confirmSqlInsert: boolean;
   confirmSqlUpdate: boolean;
   confirmSqlDelete: boolean;
+  uiFontSize: number;
+  tableFontSize: number;
+  tableMonospace: boolean;
   editorFontSize: number;
   editorLineNumbers: boolean;
   editorHighlightLine: boolean;
@@ -75,6 +78,9 @@ interface WorkspaceState {
     | "confirmSqlInsert"
     | "confirmSqlUpdate"
     | "confirmSqlDelete"
+    | "uiFontSize"
+    | "tableFontSize"
+    | "tableMonospace"
     | "editorFontSize"
     | "editorLineNumbers"
     | "editorHighlightLine"
@@ -117,7 +123,10 @@ export const useWorkspace = create<WorkspaceState>()(
       confirmSqlInsert: true,
       confirmSqlUpdate: true,
       confirmSqlDelete: true,
-      editorFontSize: 13,
+      uiFontSize: 13,
+      tableFontSize: 14,
+      tableMonospace: false,
+      editorFontSize: 14,
       editorLineNumbers: false,
       editorHighlightLine: false,
       editorWordWrap: true,
@@ -215,6 +224,9 @@ export const useWorkspace = create<WorkspaceState>()(
         confirmSqlInsert: state.confirmSqlInsert,
         confirmSqlUpdate: state.confirmSqlUpdate,
         confirmSqlDelete: state.confirmSqlDelete,
+        uiFontSize: state.uiFontSize,
+        tableFontSize: state.tableFontSize,
+        tableMonospace: state.tableMonospace,
         editorFontSize: state.editorFontSize,
         editorLineNumbers: state.editorLineNumbers,
         editorHighlightLine: state.editorHighlightLine,

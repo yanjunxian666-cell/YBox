@@ -30,6 +30,9 @@ describe("sql-utils", () => {
     expect(sqlStatementCategory("SELECT id INTO archive FROM items")).toBe("structural");
     expect(sqlStatementCategory("CREATE TABLE t (id INT)")).toBe("structural");
     expect(sqlStatementCategory("CALL proc()")).toBe("structural");
+    expect(sqlStatementCategory("SELECT 'DELETE' AS word, 1 /* UPDATE */")).toBe("read");
+    expect(sqlStatementCategory("WITH t AS (SELECT 'INSERT') SELECT * FROM t")).toBe("read");
+    expect(isUnsafeSql("SELECT 'UPDATE' AS label")).toBe(false);
   });
 
   it("applies manual confirmation preferences", () => {

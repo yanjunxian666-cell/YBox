@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "../services/tauri";
 import { useWorkspace } from "../stores/workspace";
@@ -25,6 +25,17 @@ export function useTheme() {
   const theme = useResolvedTheme();
   const mode = useWorkspace((state) => state.theme);
   const accent = useWorkspace((state) => state.accent);
+  const uiFontSize = useWorkspace(state => state.uiFontSize);
+  const tableFontSize = useWorkspace(state => state.tableFontSize);
+  const tableMonospace = useWorkspace(state => state.tableMonospace);
+
+  useLayoutEffect(() => {
+    const { style } = document.documentElement;
+    style.setProperty("--ui-size", uiFontSize + "px");
+    style.setProperty("--table-size", tableFontSize + "px");
+    style.setProperty("--table-family", tableMonospace ? "var(--code-family)" : "var(--ui-family)");
+  }, [uiFontSize, tableFontSize, tableMonospace]);
+
   useEffect(() => {
     if (!isTauri()) return;
     // Let the native title bar resume tracking the OS when system mode is selected.

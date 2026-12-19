@@ -1,94 +1,74 @@
-import { useId } from "react";
-import { LoaderCircle } from "lucide-react";
+import { memo, useId, useState } from "react";
 import { niceSpeedScale } from "./SpeedGauge";
+import type { TransferResult } from "./speed-test-api";
 
-export function SpeedChart({
-  samples,
-  placeholder,
-  active,
-}: {
-  samples: number[];
-  placeholder: string;
-  active?: boolean;
+export const SpeedChart = memo(function SpeedChart({ samples, label, color, durationMs }: {
+  samples: TransferResult[]; label: string; color: string; durationMs?: number;
 }) {
-  const fillId = useId().replace(/:/g, "");
-  const width = 440;
-  const height = 140;
-  const padX = 10;
-  const padTop = 16;
-  const padBottom = 12;
-  const peak = samples.length ? Math.max(...samples) : 0;
+  const id = useId().replace(/:/g, "");
+  const last = samples.at(-1);
+  const peak = Math.max(0, ...samples.map(s => s.mbps));
   const max = niceSpeedScale(peak);
-  const points = samples.map((value, index) => {
-    const x = samples.length <= 1
-      ? width - padX
-      : padX + (index / (samples.length - 1)) * (width - padX * 2);
-    const y = padTop + (1 - Math.min(Math.max(value, 0), max) / max) * (height - padTop - padBottom);
-    return { x, y };
-  });
-  const linePath = points
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
-    .join(" ");
-  const lastPoint = points[points.length - 1];
-  const areaPath = points.length > 1
-    ? `${linePath} L ${lastPoint.x.toFixed(1)} ${height - padBottom} L ${points[0].x.toFixed(1)} ${height - padBottom} Z`
-    : "";
-
-  return (
-    <div className="relative h-40 w-full">
-      {samples.length ? (
-        <>
-          <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="h-full w-full" role="img" aria-label="实时速度曲线">
-            <defs>
-              <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.28" />
-                <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            {[0, 0.5, 1].map((tick) => {
-              const y = padTop + tick * (height - padTop - padBottom);
-              return (
-                <line
-                  key={tick}
-                  x1={padX}
-                  x2={width - padX}
-                  y1={y}
-                  y2={y}
-                  stroke="var(--border)"
-                  strokeDasharray="3 4"
-                  strokeWidth="1"
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-            {areaPath && <path d={areaPath} fill={`url(#${fillId})`} />}
-            {points.length > 1 && (
-              <path
-                d={linePath}
-                fill="none"
-                stroke="var(--primary)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                vectorEffect="non-scaling-stroke"
-              />
-            )}
-            <circle cx={lastPoint.x} cy={lastPoint.y} r="3.5" fill="var(--primary)" />
-          </svg>
-          <span className="pointer-events-none absolute left-1 top-0 text-[10px] text-muted-foreground">
-            {Math.round(max)} Mbps
-          </span>
-          <span className="pointer-events-none absolute bottom-0 left-1 text-[10px] text-muted-foreground">0</span>
-        </>
-      ) : (
-        <div className="grid h-full place-items-center rounded-lg border border-dashed border-border bg-panel text-[11px] text-muted-foreground">
-          {active ? (
-            <span className="flex items-center gap-2">
-              <LoaderCircle className="size-3.5 animate-spin" />{placeholder}
-            </span>
-          ) : placeholder}
-        </div>
-      )}
+  const [cursor, setCursor] = useState<number>();
+  const duration = Math.max(durationMs ?? 0, last?.elapsedMs ?? 0);
+  const start = samples.length > 1 ? samples[0].elapsedMs : 0;
+  const points = samples.map(({ mbps, elapsedMs }) => ({
+    x: 3 + ((elapsedMs - start) / Math.max(1, duration - start)) * 294,
+    y: 71 - Math.min(1, mbps / max) * 65,
+  }));
+  const path = points.map(({ x, y }, i) => (i ? "L" : "M") + x.toFixed(2) + " " + y.toFixed(2)).join(" ");
+  const end = points.at(-1);
+  const focus = cursor === undefined ? undefined : points[cursor];
+  const point = cursor === undefined ? undefined : samples[cursor];
+  return <div className="mt-auto pt-2">
+    <svg viewBox="0 0 300 76" preserveAspectRatio="none" role="img" aria-label={label + "实时速度曲线"}
+      className="h-[76px] w-full focus-visible:outline-primary" style={{ color, cursor: last ? "crosshair" : undefined }}
+      tabIndex={last ? 0 : undefined}
+      onPointerMove={event => {
+        if (!last) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        const x = (event.clientX - box.left) / box.width * 300;
+        const nearest = points.reduce((best, p, i) => Math.abs(p.x - x) < Math.abs(points[best].x - x) ? i : best, 0);
+        setCursor(nearest);
+      }}
+      onPointerLeave={() => setCursor(undefined)}
+      onBlur={() => setCursor(undefined)}
+      onKeyDown={event => {
+        if (!last) return;
+        if (event.key === "Escape") setCursor(undefined);
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const step = event.key === "ArrowLeft" ? -1 : 1;
+        setCursor(index => Math.max(0, Math.min(points.length - 1, (index ?? (step > 0 ? -1 : points.length)) + step)));
+      }}>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".44" />
+          <stop offset="1" stopColor="currentColor" stopOpacity=".04" />
+        </linearGradient>
+      </defs>
+      {[6, 38.5, 71].map(y => <line key={y} x1="0" x2="300" y1={y} y2={y} stroke="var(--border)"
+        strokeDasharray={y === 71 ? undefined : "3 4"} vectorEffect="non-scaling-stroke" />)}
+      {end && <>
+        {points.length > 1 && <>
+          <path d={path + " L" + end.x + " 71 L" + points[0].x + " 71 Z"} fill={"url(#" + id + ")"} />
+          <path d={path} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+        </>}
+        <circle cx={end.x} cy={end.y} r="3" fill="currentColor" />
+      </>}
+      {focus && <g>
+        <line x1={focus.x} y1={2} x2={focus.x} y2={73} stroke="var(--muted-foreground)" strokeDasharray="3 2" />
+        <circle cx={focus.x} cy={focus.y} r={3.5} fill="var(--panel)" stroke="currentColor" strokeWidth="2" />
+      </g>}
+    </svg>
+    <div className="flex justify-between text-[10px] tabular-nums text-muted-foreground">
+      {point ? <>
+        <span className="font-medium text-foreground">{point.mbps.toFixed(2)} Mbps</span>
+        <span>{(point.elapsedMs / 1000).toFixed(2)} s</span>
+      </> : <>
+        <span>{last ? "峰值 " + peak.toFixed(2) + " Mbps" : "等待采样"}</span>
+        {last && <span>{(duration / 1000).toFixed(2)} s</span>}
+      </>}
     </div>
-  );
-}
+  </div>;
+});

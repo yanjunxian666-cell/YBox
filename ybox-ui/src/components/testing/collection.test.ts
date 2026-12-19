@@ -34,9 +34,11 @@ it("strips credentials when sanitizing file-body drafts", () => {
     { id: "h2", enabled: true, name: "X-Test", value: "1" },
   ];
   draft.bodyType = "file";
+  draft.body = "secret-file-body";
   const exported = exportSavedRequests([{ id: "r1", name: "上传", at: "2026-12-17T08:00:00.000Z", draft }]);
   expect(exported).not.toContain("secret");
   expect(exported).not.toContain("abc");
+  expect(exported).not.toContain("secret-file-body");
   expect(exported).toContain("page=1");
 });
 

@@ -366,11 +366,18 @@ pub async fn build_pool(
                     )));
                 }
             };
-            let pg = sqlx::postgres::PgPoolOptions::new()
+            let pg = match sqlx::postgres::PgPoolOptions::new()
                 .max_connections(5)
                 .acquire_timeout(Duration::from_secs(timeout))
                 .connect_with(pg_options)
-                .await?;
+                .await
+            {
+                Ok(pg) => pg,
+                Err(error) => {
+                    any.close().await;
+                    return Err(error.into());
+                }
+            };
             return Ok(DatabasePool::Postgres { any, pg });
         }
     };
@@ -1268,8 +1275,8 @@ fn is_binary_column(database_type: DatabaseType, column: &ColumnInfo) -> bool {
                 || data_type.starts_with("VARBINARY")
                 || data_type.starts_with("GEOMETRY")
         }
-        // PostgreSQL 网格列经 ::text 投影返回 \x 十六进制文本，继续沿用 CAST($n::text AS bytea)。
-        DatabaseType::Postgres => false,
+        // PostgreSQL 网格列经 encode(..., 'base64') 投影返回 Base64 文本，与 SQL 查询结果一致。
+        DatabaseType::Postgres => data_type == "BYTEA",
     }
 }
 
@@ -1784,6 +1791,21 @@ mod tests {
 
     #[test]
     fn encodes_binary_values_as_sql_literals() {
+        let postgres_bytea = ColumnInfo {
+            name: "payload".into(),
+            data_type: "bytea".into(),
+            postgres_bind_type: Some("bytea".into()),
+            postgres_generated_expression: None,
+            length: None,
+            precision: None,
+            scale: None,
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            default_value: None,
+            comment: None,
+        };
+        assert!(is_binary_column(DatabaseType::Postgres, &postgres_bytea));
         assert_eq!(
             binary_literal(DatabaseType::Mysql, Some("AAEC/w==")).unwrap(),
             "X'000102FF'"

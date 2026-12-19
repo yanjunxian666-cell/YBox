@@ -246,19 +246,19 @@ export function DatabaseTree({
           <button
             type="button"
             onClick={() => setCreateDatabaseOpen(true)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-caption font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <Plus className="size-3.5" />新建数据库
           </button>
         </div>
       )}
       {databasesQuery.isLoading && (
-        <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-2 px-3 py-3 text-caption text-muted-foreground">
           <LoaderCircle className="h-3.5 w-3.5 animate-spin" />读取数据库…
         </div>
       )}
       {databasesQuery.isError && (
-        <div className="mx-1 rounded-md border border-danger/20 bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+        <div className="mx-1 rounded-md border border-danger/20 bg-danger-soft px-2.5 py-2 text-caption text-danger">
           <p>无法读取数据库列表</p>
           <p className="mt-1 break-words opacity-80">{databasesQuery.error instanceof Error ? databasesQuery.error.message : "请检查连接状态"}</p>
           <button type="button" onClick={() => void databasesQuery.refetch()} className="mt-2 font-medium underline">重试</button>
@@ -266,14 +266,14 @@ export function DatabaseTree({
       )}
 
       {sessionsQuery.isError && !sessionsQuery.data && (
-        <div role="alert" className="mx-1 rounded-md bg-danger-soft px-2.5 py-2 text-[11px] text-danger">
+        <div role="alert" className="mx-1 rounded-md bg-danger-soft px-2.5 py-2 text-caption text-danger">
           无法读取连接状态
           <button type="button" onClick={() => void sessionsQuery.refetch()} className="ml-2 font-medium underline">重试</button>
         </div>
       )}
 
       {!databasesQuery.isLoading && !databasesQuery.isError && databases.length === 0 && (
-        <p className="px-3 py-3 text-[11px] text-muted-foreground">没有可访问的数据库</p>
+        <p className="px-3 py-3 text-caption text-muted-foreground">没有可访问的数据库</p>
       )}
 
       <div className="space-y-px">
@@ -319,7 +319,7 @@ export function DatabaseTree({
         })}
       </div>
       {normalizedFilter && visibleDatabases.length === 0 && databases.length > 0 && (
-        <p className="px-3 py-3 text-[11px] text-muted-foreground">没有匹配的数据库</p>
+        <p className="px-3 py-3 text-caption text-muted-foreground">没有匹配的数据库</p>
       )}
       {connection && connection.database_type !== "sqlite" && (
         <CreateDatabaseDialog
@@ -470,7 +470,7 @@ function DatabaseNode({
               <Database className="size-3.5" />
             </span>
             <span className="min-w-0 flex-1 truncate font-medium leading-4">{name}</span>
-            {system && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[8px] text-muted-foreground">系统</span>}
+            {system && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-micro text-muted-foreground">系统</span>}
           </button>
           <button
             type="button"
@@ -523,20 +523,20 @@ function DatabaseNode({
             <select
               value={schema || defaultSchema(schemas)}
               onChange={(event) => onSchemaChange(event.target.value)}
-              className="my-1 h-7 w-full rounded border border-border bg-panel px-1.5 text-[10px]"
+              className="my-1 h-7 w-full rounded border border-border bg-panel px-1.5 text-micro"
               aria-label={`${name} Schema`}
             >
               {schemas.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
             </select>
           )}
           {tablesQuery.isError && (
-            <div className="mx-1 my-1 rounded bg-danger-soft px-2 py-1.5 text-[10px] text-danger">
+            <div className="mx-1 my-1 rounded bg-danger-soft px-2 py-1.5 text-micro text-danger">
               <p className="break-words">读取失败：{tablesQuery.error instanceof Error ? tablesQuery.error.message : String(tablesQuery.error)}</p>
               <button type="button" onClick={() => void tablesQuery.refetch()} className="ml-1 underline">重试</button>
             </div>
           )}
           {tablesQuery.isLoading || (postgres && schemasQuery.isLoading) ? (
-            <p role="status" className="flex items-center gap-1.5 px-1.5 py-1.5 text-[10px] text-muted-foreground">
+            <p role="status" className="flex items-center gap-1.5 px-1.5 py-1.5 text-micro text-muted-foreground">
               <LoaderCircle className="size-3 animate-spin" />正在读取表…
             </p>
           ) : null}
@@ -644,7 +644,7 @@ function ObjectCategory({
           : <span className="h-3 w-3 shrink-0" />}
         <Icon className={cn("size-3.5 shrink-0", iconClass)} />
         <span>{label}</span>
-        <span className="text-[10px] font-normal tabular-nums text-muted-foreground">{formatCount(count)}</span>
+        <span className="text-micro font-normal tabular-nums text-muted-foreground">{formatCount(count)}</span>
       </button>
       {expandable && expanded && (
         <div className="ml-5 space-y-px pl-4">
@@ -663,7 +663,7 @@ function ObjectCategory({
                   <Icon className={cn("h-3 w-3 shrink-0", iconClass)} />
                   <span className={cn("truncate", showComments && table.comment && "max-w-[55%] shrink-0")}>{table.name}</span>
                   {showComments && table.comment && (
-                    <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">{table.comment}</span>
+                    <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground">{table.comment}</span>
                   )}
                 </button>
                 <button
@@ -678,7 +678,7 @@ function ObjectCategory({
               </div>
             );
           })}
-          {objects.length === 0 && <p className="px-7 py-1 text-[10px] text-muted-foreground">无{label}</p>}
+          {objects.length === 0 && <p className="px-7 py-1 text-micro text-muted-foreground">无{label}</p>}
         </div>
       )}
     </div>
@@ -699,7 +699,7 @@ function ObjectStat({
       <span className="h-3 w-3 shrink-0" />
       <span className="flex h-3 w-3 shrink-0 items-center justify-center">{icon}</span>
       <span>{label}</span>
-      <span className="text-[10px] tabular-nums">{formatCount(count)}</span>
+      <span className="text-micro tabular-nums">{formatCount(count)}</span>
     </div>
   );
 }

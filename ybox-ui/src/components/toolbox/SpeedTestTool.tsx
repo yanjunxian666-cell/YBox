@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useSpeedTest } from "./useSpeedTest";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Copy,
-  Globe,
+  Activity,
   Gauge,
   LoaderCircle,
   Map,
   MapPin,
-  MonitorSmartphone,
   Network,
   RefreshCw,
   Square,
@@ -23,72 +22,55 @@ import { cn, formatBytes } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { SpeedChart } from "./SpeedChart";
 import { niceSpeedScale, SpeedGauge } from "./SpeedGauge";
-import { speedTestApi, type IpInfo, type SpeedProgress, type SpeedTestNode } from "./speed-test-api";
+import { speedTestApi, type IpInfo, type SpeedTestNode } from "./speed-test-api";
 
-interface SpeedTestSnapshot {
-  node: SpeedTestNode;
-  latencyMs?: number;
-  jitterMs?: number;
-  downloadMbps?: number;
-  downloadBytes?: number;
-  uploadMbps?: number;
-  uploadBytes?: number;
-  smallSample?: boolean;
-  notes: string[];
-}
-
-type SpeedTestStage = "latency" | "download" | "upload";
-type GaugeMetric = "download" | "upload";
-
-const stageNotes: Record<SpeedTestStage, string> = {
-  latency: "正在测试 HTTP 延迟…",
-  download: "正在测试下载速度…",
-  upload: "正在测试上传速度…",
+const status = {
+  idle: "等待测速", latency: "正在测量延迟", download: "正在下载", upload: "正在上传",
+  completed: "测速完成", cancelled: "已取消测速", error: "测速失败",
 };
 
-const nodeOptions: { value: SpeedTestNode; label: string; description: string; icon: LucideIcon }[] = [
-  { value: "domestic", label: "国内节点", description: "腾讯云镜像 · 延迟 / 下载", icon: MonitorSmartphone },
-  { value: "overseas", label: "国外节点", description: "jsDelivr / Cloudflare · 延迟 / 下载 / 上传", icon: Globe },
-];
+const directions = [
+  { id: "download", label: "下载", icon: ArrowDownToLine, color: "#10b7cf" },
+  { id: "upload", label: "上传", icon: ArrowUpFromLine, color: "#8973e8" },
+] as const;
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function formatMetric(value: number | undefined, digits: number) {
-  if (value === undefined) return "—";
-  return value.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+function Comparison({ label, value, previous, unit }: {
+  label: string; value: number; previous: number; unit: "ms" | "Mbps";
+}) {
+  const change = Number((value - previous).toFixed(2));
+  const better = unit === "ms" ? change < 0 : change > 0;
+  return <span className="whitespace-nowrap tabular-nums" title={"上次 " + previous.toFixed(2) + " " + unit}>
+    {label} <strong className={cn("font-medium", change !== 0 && (better ? "text-success" : "text-danger"))}>
+      {change === 0 ? "持平" : (change > 0 ? "+" : "") + change.toFixed(2) + " " + unit}
+    </strong>
+  </span>;
 }
 
-function MetricCard({
-  label,
-  value,
-  unit,
-  detail,
-  pending,
-  icon: Icon,
-}: {
-  label: string;
-  value: number | undefined;
-  unit: string;
-  detail?: string;
-  pending?: boolean;
-  icon: LucideIcon;
+function StageTimer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="text-xs tabular-nums text-muted-foreground">{seconds} s</span>;
+}
+
+function LatencyCard({ label, value, icon: Icon, detail }: {
+  label: string; value?: number; icon: LucideIcon; detail: string;
 }) {
-  const display = pending ? "…" : formatMetric(value, unit === "ms" ? 1 : 2);
-  const detailText = pending ? "测试中…" : detail ?? "";
-  return (
-    <div className="rounded-xl border border-border bg-panel-subtle p-4">
-      <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-        <Icon className="size-3.5" />{label}
-      </div>
-      <p className="mt-2 flex items-baseline gap-1.5">
-        <span className="text-xl font-semibold tabular-nums">{display}</span>
-        <span className="text-[11px] text-muted-foreground">{unit}</span>
-      </p>
-      <p className="mt-1 min-h-4 truncate text-[11px] text-muted-foreground" title={detailText}>{detailText}</p>
+  return <div className="flex min-w-0 flex-col justify-center gap-3 rounded-xl border border-border bg-panel p-4">
+    <div className="flex items-center gap-2 text-xs font-medium"><Icon size={15} className="text-muted-foreground" />{label}</div>
+    <div className="flex flex-wrap items-baseline gap-x-1.5">
+      <span className="text-2xl font-semibold tabular-nums">{value?.toFixed(2) ?? "—"}</span>
+      <span className="text-xs text-muted-foreground">ms</span>
     </div>
-  );
+    <p className="text-[11px] text-muted-foreground">{detail}</p>
+  </div>;
 }
 
 export interface SpeedTestCommand {
@@ -99,38 +81,25 @@ export interface SpeedTestCommand {
 
 export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) {
   const native = isTauri();
-  const [node, setNode] = useState<SpeedTestNode>("domestic");
-  const [stage, setStage] = useState<SpeedTestStage | null>(null);
-  const [result, setResult] = useState<SpeedTestSnapshot | null>(null);
-  const [error, setError] = useState("");
-  const [gaugeView, setGaugeView] = useState<GaugeMetric>("download");
-  const [samples, setSamples] = useState<{ download: number[]; upload: number[] }>({ download: [], upload: [] });
-  const [liveMbps, setLiveMbps] = useState<number | undefined>(undefined);
+  const { node, lite, selectLite, previous, state, running, stopping, metrics, samples, view, setView, error, selectNode, start, stop } = useSpeedTest();
+  const direction = state === "upload" || state === "download" ? state : view;
+  const data = (id: "download" | "upload") => metrics[id] ?? samples[id].at(-1);
+  const current = data(direction);
+  const scale = niceSpeedScale(Math.max(0, current?.mbps ?? 0, ...samples[direction].map(s => s.mbps)));
+  const gauge = directions[direction === "download" ? 0 : 1];
   const [ipInfo, setIpInfo] = useState<IpInfo | null>(null);
   const [ipLoading, setIpLoading] = useState(native);
   const [ipError, setIpError] = useState("");
-  const activeRun = useRef<string | null>(null);
-  const phase = useRef<SpeedTestStage | null>(null);
-  const [liveBytes, setLiveBytes] = useState(0);
-
-  function cancelRun() {
-    const id = activeRun.current;
-    activeRun.current = null;
-    phase.current = null;
-    if (id) void speedTestApi.cancel(id).catch(() => undefined);
-  }
   const ipRequestId = useRef(0);
-  const running = stage !== null;
 
   useEffect(() => () => {
-    cancelRun();
     ipRequestId.current += 1;
   }, []);
 
   useEffect(() => {
     if (!command) return;
     if (command.action === "cancel") {
-      stop();
+      void stop();
       return;
     }
     if (command.action === "select") {
@@ -164,174 +133,24 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<SpeedProgress>("speed-test-progress", (event) => {
-      if (disposed || !activeRun.current || event.payload.runId !== activeRun.current || event.payload.stage !== phase.current) return;
-      const { stage: sampleStage, mbps } = event.payload;
-      if (sampleStage !== "download" && sampleStage !== "upload") return;
-      setLiveBytes(event.payload.bytes);
-      setLiveMbps(mbps);
-      setSamples((current) => ({
-        ...current,
-        [sampleStage]: [...current[sampleStage], mbps].slice(-80),
-      }));
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    }).catch(() => undefined);
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [native]);
-
-  const selectNode = (next: SpeedTestNode) => {
-    if (running) return;
-    setNode(next);
-    setLiveBytes(0);
-    setResult(null);
-    setError("");
-    setGaugeView("download");
-    setSamples({ download: [], upload: [] });
-    setLiveMbps(undefined);
-  };
-
-  function stop() {
-    cancelRun();
-    setStage(null);
-    setError("");
-    setLiveMbps(undefined);
-    setResult((current) => current ? { ...current, notes: [...current.notes, "已停止测速"] } : null);
-  }
-
-  async function start(override?: SpeedTestNode) {
-    if (running || activeRun.current || !native) return;
-    const selected = override ?? node;
-    if (override && override !== node) {
-      setNode(override);
-      setLiveBytes(0);
-      setResult(null);
-      setError("");
-      setGaugeView("download");
-      setSamples({ download: [], upload: [] });
-      setLiveMbps(undefined);
-    }
-    const currentRun = crypto.randomUUID();
-    const active = () => currentRun === activeRun.current;
-    function begin(next: SpeedTestStage) {
-      phase.current = next;
-      setStage(next);
-      setLiveBytes(0);
-      setLiveMbps(undefined);
-    }
-    const snapshot: SpeedTestSnapshot = { node: selected, notes: [] };
-    const notes: string[] = [];
-    const publish = () => {
-      if (active()) setResult({ ...snapshot, notes: [...notes] });
-    };
-
-    activeRun.current = currentRun;
-    setError("");
-    setGaugeView("download");
-    setSamples({ download: [], upload: [] });
-    setLiveMbps(undefined);
-    setResult({ ...snapshot });
-
-    begin("latency");
-    try {
-      const latency = await speedTestApi.latency(selected, currentRun);
-      if (!active()) return;
-      snapshot.latencyMs = latency.latencyMs;
-      snapshot.jitterMs = latency.jitterMs;
-      if (latency.samples && latency.samples < 5) notes.push("延迟有效样本 " + latency.samples + "/5");
-      publish();
-    } catch (reason) {
-      if (!active()) return;
-      notes.push(`延迟测试失败：${errorMessage(reason)}`);
-      publish();
-    }
-
-    begin("download");
-    try {
-      const download = await speedTestApi.download(selected, currentRun);
-      if (!active()) return;
-      snapshot.downloadMbps = download.mbps;
-      snapshot.downloadBytes = download.bytes;
-      publish();
-      setSamples((current) => current.download.length
-        ? current
-        : { ...current, download: [download.mbps] });
-    } catch (reason) {
-      if (!active()) return;
-      notes.push(`下载测试失败：${errorMessage(reason)}`);
-      publish();
-    }
-
-    if (selected === "domestic") {
-      notes.push("国内节点暂未提供上传测试，仅返回延迟与下载结果");
-      publish();
-    } else {
-      begin("upload");
-      try {
-        const upload = await speedTestApi.upload(selected, currentRun);
-        if (!active()) return;
-        snapshot.uploadMbps = upload.mbps;
-        snapshot.uploadBytes = upload.bytes;
-        snapshot.smallSample = upload.smallSample;
-        if (upload.smallSample) notes.push("上传主节点不可用，已通过 httpbun 验证 3 个 8 KiB 小包。小包速度受延迟影响较大，仅作为连通性参考。");
-        publish();
-        setSamples((current) => current.upload.length
-          ? current
-          : { ...current, upload: [upload.mbps] });
-      } catch (reason) {
-        if (!active()) return;
-        notes.push(`上传测试失败：${errorMessage(reason)}`);
-        publish();
-      }
-    }
-    if (!active()) return;
-    setStage(null);
-    activeRun.current = null;
-    phase.current = null;
-    setLiveMbps(undefined);
-    if (snapshot.downloadMbps === undefined && snapshot.uploadMbps !== undefined) setGaugeView("upload");
-
-    if (snapshot.latencyMs === undefined && snapshot.downloadMbps === undefined && snapshot.uploadMbps === undefined) {
-      setError(notes.join("；") || "测速失败，请检查网络连接");
-      setResult(null);
-    }
-  }
-
-  const gaugeMetric: GaugeMetric = stage === "upload" ? "upload" : stage === "download" ? "download" : gaugeView;
-  const gaugeValue = stage === "download" || stage === "upload"
-    ? liveMbps
-    : gaugeMetric === "download" ? result?.downloadMbps : result?.uploadMbps;
-  const gaugeLabel = stage === "latency"
-    ? "正在测试延迟"
-    : gaugeMetric === "download"
-      ? stage === "download" ? "实时下载速度" : "下载速度"
-      : stage === "upload" ? "实时上传速度" : result?.smallSample ? "小包上传参考" : "上传速度";
-  const activeSamples = stage === "upload"
-    ? samples.upload
-    : stage === "download"
-      ? samples.download
-      : gaugeView === "upload" ? samples.upload : samples.download;
-  const chartTitle = gaugeMetric === "download" ? "下载速度曲线" : "上传速度曲线";
-  const chartPlaceholder = stage === "latency"
-    ? "正在测试延迟…"
-    : running
-      ? gaugeMetric === "download" ? "等待下载数据…" : "等待上传数据…"
-      : "开始测速后显示实时速度曲线";
-  const peakValue = Math.max(gaugeValue ?? 0, ...activeSamples, 1);
-  const gaugeScale = niceSpeedScale(peakValue);
-  const chartPeak = activeSamples.length ? Math.max(...activeSamples) : 0;
-  const uploadAvailable = result?.uploadMbps !== undefined || samples.upload.length > 0;
   const ipLocation = ipInfo
     ? [ipInfo.country === "CN" ? "中国" : ipInfo.country, ipInfo.region, ipInfo.city].filter(Boolean).join(" ") || "未知"
     : "";
+
+  async function copyResult() {
+    if (!metrics.download || !metrics.upload || metrics.latencyMs == null || metrics.jitterMs == null) return;
+    const lines = [
+      "YBox 网络测速 · " + (lite ? "省流量" : "标准") + " · " + (node === "domestic" ? "腾讯云镜像 / LibreSpeed 洛杉矶" : "Cloudflare"),
+      "下载 " + metrics.download.mbps.toFixed(2) + " Mbps",
+      "上传 " + metrics.upload.mbps.toFixed(2) + " Mbps",
+      "Ping " + metrics.latencyMs.toFixed(2) + " ms",
+      "Jitter " + metrics.jitterMs.toFixed(2) + " ms",
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      toast.success("已复制测速结果");
+    } catch { toast.error("无法访问剪贴板"); }
+  }
 
   function copyIp() {
     if (!ipInfo) return;
@@ -352,6 +171,94 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-4 py-4 @min-[800px]:px-6">
+        <section aria-label="网络测速" className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-semibold">网络测速</h2>
+            <span role="status" className={cn("flex items-center gap-1.5 text-xs",
+              state === "error" ? "text-danger" : state === "completed" ? "text-success" : "text-muted-foreground")}>
+              {running && <LoaderCircle size={14} className="motion-safe:animate-spin" />}
+              {stopping ? "正在取消" : status[state]}
+            </span>
+            {running && <StageTimer key={state} />}
+            {state === "completed" && <Button size="sm" variant="ghost" onClick={() => void copyResult()}>
+              <Copy size={13} />复制结果
+            </Button>}
+            <label className="ml-auto flex items-center gap-1.5 text-xs" title="缩小采样量，适合移动热点和慢网络，短样本波动可能更大">
+              <input type="checkbox" checked={lite} disabled={running} onChange={e => selectLite(e.target.checked)}
+                className="size-3.5 accent-primary" />
+              省流量
+            </label>
+            <div role="radiogroup" aria-label="测速线路" className="flex rounded-lg bg-muted p-0.5">
+              {(["domestic", "overseas"] as const).map(id => (
+                <button key={id} role="radio" aria-checked={node === id} disabled={running}
+                  onClick={() => selectNode(id)} className={cn("rounded-md px-3 py-1.5 text-xs",
+                    node === id ? "bg-panel font-medium shadow-xs" : "text-muted-foreground hover:text-foreground")}>
+                  {id === "domestic" ? "默认线路" : "Cloudflare"}
+                </button>
+              ))}
+            </div>
+            {running ? <Button variant="danger" disabled={stopping} onClick={() => void stop()}>
+              <Square size={13} />取消测速
+            </Button> : <Button variant="default" disabled={!native} onClick={() => void start()}>
+              <Gauge size={15} />{state === "idle" ? "开始测速" : "重新测速"}
+            </Button>}
+          </div>
+          {!native && <p className="text-xs text-muted-foreground">网络测速需要在 YBox 桌面应用中运行。</p>}
+          {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft p-3 text-xs text-danger">
+            <span className="break-words">{error}</span>
+            {node === "overseas" && <Button size="sm" onClick={() => void start("domestic")}>改用默认线路重试</Button>}
+          </div>}
+          <div className="grid grid-cols-2 gap-3 @min-[780px]:grid-cols-[minmax(260px,0.95fr)_minmax(154px,0.53fr)_minmax(0,1fr)]">
+            <div className="col-span-2 flex min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-panel p-3 @min-[500px]:col-span-1 @min-[500px]:row-span-2">
+              <SpeedGauge value={current?.mbps} max={current ? scale : 100} label={gauge.label + "速度"} color={gauge.color} />
+              <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5">
+                {directions.map(({ id, label }) => (
+                  <button key={id} aria-pressed={direction === id} onClick={() => setView(id)}
+                    disabled={running || !data(id)} className={cn("rounded-md px-4 py-1 text-xs",
+                      direction === id ? "bg-panel shadow-xs" : "text-muted-foreground disabled:opacity-60")}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="contents">
+              <LatencyCard label="Ping 延迟" value={metrics.latencyMs} icon={Timer}
+                detail={metrics.samples ? "有效采样 " + metrics.samples + " / 5" : "HTTP 响应时间"} />
+              <LatencyCard label="Jitter 抖动" value={metrics.jitterMs} icon={Activity} detail="相邻延迟差的绝对值均值" />
+              {directions.map(({ id, label, color, icon: Icon }, index) => {
+                const result = data(id);
+                return <div key={id} className={cn("col-span-2 flex min-w-0 flex-col rounded-xl border border-border bg-panel px-4 pb-3 pt-4 @min-[500px]:col-span-1 @min-[780px]:col-start-3",
+                  index === 0 ? "@min-[780px]:row-start-1" : "@min-[780px]:row-start-2")}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+                    <Icon size={16} style={{ color }} />{label}速度
+                    <span className="ml-auto text-[11px] font-normal text-muted-foreground">
+                      {result ? (metrics[id] ? "平均 · " : !running ? "未完成 · " : id === "upload" ? "已确认 · " : "已接收 · ") + formatBytes(result.bytes) : state === id ? (id === "upload" ? "等待服务器确认" : "等待响应") : ""}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-semibold tabular-nums">{result?.mbps.toFixed(2) ?? "—"}</span>
+                    <span className="text-xs text-muted-foreground">Mbps</span>
+                  </div>
+                  <SpeedChart key={samples[id].length ? "measured" : "empty"} durationMs={metrics[id]?.elapsedMs} samples={samples[id]} label={label} color={color} />
+                </div>;
+              })}
+            </div>
+          </div>
+          <div className="flex flex-wrap justify-between gap-1 text-[11px] leading-5 text-muted-foreground">
+            <span>{node === "domestic" ? "延迟和下载 · 腾讯云镜像 / 上传 · LibreSpeed 洛杉矶" : "延迟、下载和上传 · Cloudflare"}</span>
+            <span>{lite ? "短样本 · 下载最多 4 MiB · 上传 512 KiB" : "下载最多 20 MiB · 上传 4 MiB 测试数据"}</span>
+          </div>
+          {state === "completed" && previous && metrics.download && metrics.upload && metrics.latencyMs != null && metrics.jitterMs != null && (
+            <div aria-label="与上次测速对比" role="group"
+              className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border bg-panel px-4 py-3 text-xs">
+              <span className="mr-auto text-muted-foreground">对比上次同线路、同模式 · {new Date(previous.finishedAt).toLocaleTimeString("zh-CN", { hour12: false })}</span>
+              <Comparison label="下载" value={metrics.download.mbps} previous={previous.download.mbps} unit="Mbps" />
+              <Comparison label="上传" value={metrics.upload.mbps} previous={previous.upload.mbps} unit="Mbps" />
+              <Comparison label="延迟" value={metrics.latencyMs} previous={previous.latencyMs} unit="ms" />
+              <Comparison label="抖动" value={metrics.jitterMs} previous={previous.jitterMs} unit="ms" />
+            </div>
+          )}
+        </section>
         <section className="rounded-2xl border border-border bg-panel p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -425,168 +332,6 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           ) : null}
         </section>
 
-        <section className="rounded-2xl border border-border bg-panel p-4">
-          <div className="mb-3">
-            <h2 className="text-[13px] font-semibold">测速节点</h2>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">测试当前网络到公共节点的表现，包含有线和 Wi-Fi 连接。</p>
-          </div>
-          <div role="radiogroup" aria-label="测速节点" className="grid gap-3 @min-[600px]:grid-cols-2">
-            {nodeOptions.map(({ value, label, description, icon: Icon }) => {
-              const selected = node === value;
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={running}
-                  onClick={() => selectNode(value)}
-                  className={cn(
-                    "flex items-center gap-3 rounded-xl border-2 px-3 py-3 text-left transition-colors disabled:opacity-60",
-                    selected ? "border-foreground bg-panel-subtle" : "border-border hover:border-border-strong",
-                  )}
-                >
-                  <span className={cn(
-                    "grid size-9 shrink-0 place-items-center rounded-lg",
-                    selected ? "bg-primary-soft text-primary" : "bg-muted text-muted-foreground",
-                  )}>
-                    <Icon className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-medium leading-5">{label}</span>
-                    <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">{description}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-4 rounded-2xl border border-border bg-panel p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-[13px] font-semibold">网络测速</h2>
-              <p className="mt-0.5 text-[11px] leading-5 text-muted-foreground">
-                {node === "domestic" ? "HTTP 延迟与下载 · 下载样本最多 20 MiB" : "HTTP 延迟、下载与上传 · 下载最多 20 MiB，上传最多 2 MiB"}
-              </p>
-            </div>
-            {running ? (
-              <Button variant="secondary" onClick={stop}>
-                <Square className="size-3.5" />停止测速
-              </Button>
-            ) : (
-              <Button variant="default" onClick={() => void start()} disabled={!native}>
-                <Gauge className="size-4" />开始测速
-              </Button>
-            )}
-          </div>
-
-          {!native && (
-            <p className="rounded-xl border border-border bg-panel-subtle px-4 py-3 text-[11px] leading-5 text-muted-foreground">
-              Wi-Fi 测速需要在 YBox 桌面应用中运行。
-            </p>
-          )}
-          {running && stage && (
-            <div className="space-y-2 rounded-xl border border-border bg-panel-subtle px-4 py-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span role="status" className="flex items-center gap-2">
-                  <LoaderCircle className="size-4 animate-spin" />
-                  {stage === "latency" ? 1 : stage === "download" ? 2 : 3}/{node === "domestic" ? 2 : 3} · {stageNotes[stage]}
-                </span>
-                {stage !== "latency" && <span className="tabular-nums text-muted-foreground">
-                  {stage === "download" ? "已下载" : "已提交"} {formatBytes(liveBytes)}
-                  {stage === "upload" && liveBytes >= 2097152 ? " · 等待节点响应" : ""}
-                </span>}
-              </div>
-              <div className="flex gap-1" aria-hidden>
-                {["latency", "download", ...(node === "overseas" ? ["upload"] : [])].map((step, index, steps) => (
-                  <span key={step} className={cn("h-1 flex-1 rounded-full", index <= steps.indexOf(stage) ? "bg-primary" : "bg-muted")} />
-                ))}
-              </div>
-            </div>
-          )}
-          {error && <p role="alert" className="rounded-xl border border-danger/20 bg-danger-soft px-4 py-3 text-xs leading-5 text-danger">{error}</p>}
-
-          <div className="grid gap-4 @min-[760px]:grid-cols-[280px_minmax(0,1fr)]">
-            <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-panel-subtle p-4">
-              <SpeedGauge value={gaugeValue} max={gaugeScale} label={gaugeLabel} pending={stage === "latency"} />
-              {!running && result && (
-                <div role="group" aria-label="仪表指标" className="mt-3 flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                  <button
-                    type="button"
-                    aria-pressed={gaugeView === "download"}
-                    onClick={() => setGaugeView("download")}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-[11px] transition-colors",
-                      gaugeView === "download" ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    下载
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={gaugeView === "upload"}
-                    disabled={!uploadAvailable}
-                    onClick={() => setGaugeView("upload")}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-[11px] transition-colors disabled:opacity-40",
-                      gaugeView === "upload" ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    上传
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="flex min-w-0 flex-col rounded-xl border border-border bg-panel-subtle p-4">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <h3 className="text-xs font-medium">{chartTitle}</h3>
-                {chartPeak > 0 && (
-                  <span className="text-[11px] text-muted-foreground">峰值 {formatMetric(chartPeak, 2)} Mbps</span>
-                )}
-              </div>
-              <SpeedChart samples={activeSamples} placeholder={chartPlaceholder} active={running} />
-            </div>
-          </div>
-
-          <div className="grid gap-3 @min-[620px]:grid-cols-3">
-            <MetricCard
-              label="延迟"
-              value={result?.latencyMs}
-              unit="ms"
-              detail={result?.jitterMs != null ? `抖动 ${result.jitterMs} ms` : undefined}
-              pending={stage === "latency"}
-              icon={Timer}
-            />
-            <MetricCard
-              label="下载"
-              value={result?.downloadMbps}
-              unit="Mbps"
-              detail={result?.downloadBytes != null ? `已下载 ${formatBytes(result.downloadBytes)}` : undefined}
-              pending={stage === "download"}
-              icon={ArrowDownToLine}
-            />
-            <MetricCard
-              label={result?.smallSample ? "上传（小包参考）" : "上传"}
-              value={result?.uploadMbps}
-              unit="Mbps"
-              detail={result?.uploadBytes != null ? `已上传 ${formatBytes(result.uploadBytes)}` : result && !running && result.uploadMbps === undefined ? "未获取到上传数据" : undefined}
-              pending={stage === "upload"}
-              icon={ArrowUpFromLine}
-            />
-          </div>
-
-          {result && (result.notes.length > 0 || !running) && (
-            <div className="space-y-1 rounded-xl border border-border bg-panel-subtle px-4 py-3 text-[11px] leading-5 text-muted-foreground">
-              <p className="font-medium text-foreground">当前节点：{result.node === "domestic" ? "国内节点" : "国外节点"}</p>
-              {result.notes.map((note, index) => <p key={index}>{note}</p>)}
-            </div>
-          )}
-
-          <p className="text-[11px] leading-5 text-muted-foreground">
-            延迟取连接预热后的 HTTP 响应时间中位数。上传主节点连接失败时自动切换到 httpbun 小包测试。上传曲线为客户端估算，最终速度包含节点响应时间。结果受线路和节点负载影响，不代表路由器的无线协商速率。
-          </p>
-        </section>
       </div>
     </div>
   );

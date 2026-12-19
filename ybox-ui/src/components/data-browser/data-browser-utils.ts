@@ -24,6 +24,7 @@ export function serializeCellValue(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "string") return value;
   if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "object") return JSON.stringify(value) ?? null;
   return String(value);
 }
 

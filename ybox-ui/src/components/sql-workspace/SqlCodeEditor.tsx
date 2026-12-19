@@ -100,8 +100,8 @@ export function SqlCodeEditor({
   const options = useMemo(() => ({
     fontSize: editorFontSize,
     lineHeight: Math.round(editorFontSize * 1.6),
-    fontFamily: "'IBM Plex Mono', 'Cascadia Code', Consolas, monospace",
-    fontLigatures: true,
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--code-family").trim() || "Consolas, monospace",
+    fontLigatures: false,
     minimap: { enabled: false },
     lineNumbers: editorLineNumbers ? "on" as const : "off" as const,
     lineNumbersMinChars: 3,

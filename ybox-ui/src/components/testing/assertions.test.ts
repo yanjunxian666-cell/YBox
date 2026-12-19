@@ -47,13 +47,27 @@ describe("assertions", () => {
       [
         { id: "j", enabled: true, type: "json", path: "$.code", operator: "exists", value: "" },
         { id: "t", enabled: true, type: "text", value: "needle" },
+        { id: "r", enabled: true, type: "regex", target: "body", pattern: "needle" },
+        { id: "h", enabled: true, type: "regex", target: "headers", pattern: "missing" },
       ],
       response({ body: "not json", truncated: true }),
     );
     expect(outcomes[0].passed).toBe(false);
     expect(outcomes[0].actual).toBe("响应体不是有效 JSON");
+    expect(outcomes[0].partial).toBe(true);
     expect(outcomes[1].passed).toBe(false);
     expect(outcomes[1].partial).toBe(true);
+    expect(outcomes[2].partial).toBe(true);
+    expect(outcomes[3].partial).toBeUndefined();
+  });
+
+  it("marks JSON path failures on truncated responses as partial", () => {
+    const outcomes = evaluateAssertions(
+      [{ id: "j", enabled: true, type: "json", path: "$.data.missing", operator: "exists", value: "" }],
+      response({ truncated: true }),
+    );
+    expect(outcomes[0].passed).toBe(false);
+    expect(outcomes[0].partial).toBe(true);
   });
 
   it("does not treat inherited properties as existing and compares null explicitly", () => {

@@ -134,11 +134,11 @@ export function OverviewPage({
           <section aria-labelledby="overview-objects" className="min-w-0 overflow-hidden rounded-xl border border-border bg-panel">
             <div className="flex items-center gap-2 px-5 py-4">
               <h2 id="overview-objects" className="text-sm font-semibold">表与视图</h2>
-              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">{formatNumber(data.tables.length)}</span>
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">{formatNumber(data.tables.length)}</span>
             </div>
             <div className="max-h-[480px] overflow-auto">
-              <table className="w-full min-w-[400px] table-fixed border-separate border-spacing-0 text-xs">
-                <thead className="sticky top-0 z-10 bg-panel-subtle text-[11px] text-muted-foreground">
+              <table className="db-table w-full min-w-[400px] table-fixed border-separate border-spacing-0">
+                <thead className="sticky top-0 z-10 bg-panel-subtle text-muted-foreground">
                   <tr>
                     <th scope="col" className="border-y border-border px-5 py-2.5 text-left font-medium">名称</th>
                     <th scope="col" className="w-16 border-y border-border px-2 py-2.5 text-left font-medium">类型</th>
@@ -158,7 +158,7 @@ export function OverviewPage({
                             <ObjectIcon className="size-3.5 shrink-0 text-muted-foreground" />
                             <span className="truncate">{table.name}</span>
                           </button>
-                          {table.comment && <p className="mt-1 truncate pl-[22px] text-[11px] text-muted-foreground" title={table.comment}>{table.comment}</p>}
+                          {table.comment && <p className="mt-1 truncate pl-[22px] text-caption text-muted-foreground" title={table.comment}>{table.comment}</p>}
                         </td>
                         <td className="px-2 py-2 text-muted-foreground">{isView ? "视图" : "表"}</td>
                         <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{formatNumber(table.estimated_rows)}</td>
@@ -186,7 +186,7 @@ export function OverviewPage({
                 {serverDetails.filter(({ value }) => value !== undefined && value !== null && value !== "").map(({ label, value, mono }) => (
                   <div key={label} className="flex items-center justify-between gap-3 py-2.5">
                     <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                    <dd className={cn("min-w-0 truncate text-right font-medium", mono && "font-mono text-[11px]")} title={String(value)}>{value}</dd>
+                    <dd className={cn("min-w-0 truncate text-right font-medium", mono && "font-mono text-caption")} title={String(value)}>{value}</dd>
                   </div>
                 ))}
                 <div className="flex items-center justify-between gap-3 py-2.5">
@@ -202,13 +202,13 @@ export function OverviewPage({
                 {scopedRecents.slice(0, 3).map((recent) => (
                   <button type="button" key={recent.visited_at + "-" + recent.table} onClick={() => onOpenData(recent.table, recent.schema)} className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-panel-subtle">
                     <Table2 className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
-                    <span className="min-w-0"><span className="block truncate text-xs font-medium">{recent.table}</span><span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{recent.connection_name} / {recent.database}</span></span>
+                    <span className="min-w-0"><span className="block truncate text-xs font-medium">{recent.table}</span><span className="mt-0.5 block truncate text-caption text-muted-foreground">{recent.connection_name} / {recent.database}</span></span>
                   </button>
                 ))}
                 {scopedHistory.slice(0, 3).map((item) => (
                   <button type="button" key={item.id} onClick={() => onOpenSql(item.sql)} className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-panel-subtle">
                     <Clock3 className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
-                    <span className="min-w-0"><span className="block truncate font-mono text-[11px]">{item.sql.replace(/\s+/g, " ")}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground"><span className={item.status === "success" ? "text-success" : "text-danger"}>{item.status === "success" ? "成功" : "失败"}</span><span aria-hidden>·</span>{formatDuration(item.duration_ms)}</span></span>
+                    <span className="min-w-0"><span className="block truncate font-mono text-caption">{item.sql.replace(/\s+/g, " ")}</span><span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground"><span className={item.status === "success" ? "text-success" : "text-danger"}>{item.status === "success" ? "成功" : "失败"}</span><span aria-hidden>·</span>{formatDuration(item.duration_ms)}</span></span>
                   </button>
                 ))}
                 {!scopedRecents.length && !scopedHistory.length && <p className="px-3 py-4 text-xs text-muted-foreground">暂无浏览或查询记录</p>}

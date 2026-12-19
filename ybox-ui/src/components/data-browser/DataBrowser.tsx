@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -22,6 +23,7 @@ import {
   SquarePen,
   Table2,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -32,6 +34,7 @@ import { useWorkspace } from "../../stores/workspace";
 import type {
   ColumnInfo,
   DataFilter,
+  DataRow,
   SortSpec,
   TableDataRequest,
 } from "../../types/domain";
@@ -46,11 +49,14 @@ import { FilterBuilder } from "./FilterBuilder";
 import { RowEditorDialog, type RowEditorTarget } from "./RowEditorDialog";
 import {
   displayCellValue,
+  isBooleanColumn,
   isJsonColumn,
+  isNumericColumn,
   primaryKeyColumns,
   rowIdentity,
   rowKeyValues,
   hasRowIdentity,
+  serializeCellValue,
 } from "./data-browser-utils";
 
 export interface DataBrowserProps {
@@ -216,7 +222,12 @@ export function DataBrowser(props: DataBrowserProps) {
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(new Set());
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const [editing, setEditing] = useState<RowEditorTarget | null>(null);
-  const [cellDetail, setCellDetail] = useState<{ column: ColumnInfo; value: unknown } | null>(null);
+  const [cellDetail, setCellDetail] = useState<{ column: ColumnInfo; value: unknown; row: DataRow } | null>(null);
+  const [pendingEdits, setPendingEdits] = useState<Record<string, { row: DataRow; values: Record<string, string | null> }>>({});
+  const [editingCell, setEditingCell] = useState<{ rowId: string; row: DataRow; column: ColumnInfo } | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [submittingEdits, setSubmittingEdits] = useState(false);
+  const cancelEditRef = useRef(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -239,6 +250,11 @@ export function DataBrowser(props: DataBrowserProps) {
     setColumnWidths({});
     setEditing(null);
     setCellDetail(null);
+    setPendingEdits({});
+    setEditingCell(null);
+    setEditDraft("");
+    setSubmittingEdits(false);
+    cancelEditRef.current = false;
     setConfirmDelete(false);
     setJumpPage("");
   }, [connectionId, database, schema, table]);
@@ -270,6 +286,31 @@ export function DataBrowser(props: DataBrowserProps) {
   const rows = data?.rows ?? [];
   const currentPageReady = Boolean(data) && !dataQuery.isPlaceholderData && !dataQuery.isError;
   const canModifyRows = canEdit && currentPageReady;
+  const pendingChangeCount = useMemo(
+    () => Object.values(pendingEdits).reduce((sum, entry) => sum + Object.keys(entry.values).length, 0),
+    [pendingEdits],
+  );
+  const cellDetailEditable = Boolean(
+    cellDetail
+    && canModifyRows
+    && hasRowIdentity(cellDetail.row, keyColumns)
+    && !keyColumns.some((key) => key.name === cellDetail.column.name),
+  );
+  const cellDetailReadOnlyNote = !cellDetail
+    ? undefined
+    : isReadonly
+      ? "只读连接不可修改数据。"
+      : keyColumns.length === 0
+        ? "该表缺少主键，无法安全修改记录。"
+        : !hasRowIdentity(cellDetail.row, keyColumns)
+          ? "该行缺少完整且非 NULL 的主键，无法修改。"
+          : keyColumns.some((key) => key.name === cellDetail.column.name)
+            ? "主键用于定位记录，不可修改。"
+            : metadata?.capabilities.update === false
+              ? "当前表不支持更新。"
+              : !currentPageReady
+                ? "正在读取记录，请稍后再试。"
+                : undefined;
   const total = data?.total;
   const filterCount = effectiveFilters.length + (quickSearch ? 1 : 0);
   const sqlTarget = [props.dialect === "postgres" ? schema : undefined, table].filter((v): v is string => !!v).map(v => quoteIdent(v, props.dialect)).join(".");
@@ -286,6 +327,9 @@ export function DataBrowser(props: DataBrowserProps) {
 
   useEffect(() => {
     setSelected(new Set());
+    setEditingCell(null);
+    setEditDraft("");
+    cancelEditRef.current = false;
     const scrollArea = tableScrollRef.current;
     if (scrollArea) scrollArea.scrollTop = 0;
   }, [filters, quickFilters, quickSearch, page, pageSize, sort]);
@@ -439,6 +483,113 @@ export function DataBrowser(props: DataBrowserProps) {
     window.addEventListener("pointercancel", handleUp);
   };
 
+  const applyPendingValue = (row: DataRow, column: ColumnInfo, nextValue: string | null) => {
+    const rowId = rowIdentity(row, keyColumns);
+    const original = row.values[column.name];
+    const originalIsNull = original === null || original === undefined;
+    const originalSerialized = serializeCellValue(original);
+    let unchanged: boolean;
+    if (isBooleanColumn(column)) {
+      const originalBool = originalIsNull
+        ? null
+        : originalSerialized === "1" || originalSerialized?.toLowerCase() === "true" ? "1" : "0";
+      unchanged = nextValue === originalBool;
+    } else if (originalIsNull) {
+      unchanged = nextValue === null || nextValue === "";
+    } else {
+      unchanged = nextValue === originalSerialized;
+    }
+    setPendingEdits((current) => {
+      const next = { ...current };
+      const entry = next[rowId] ? { ...next[rowId], row, values: { ...next[rowId].values } } : { row, values: {} };
+      if (unchanged) {
+        delete entry.values[column.name];
+        if (Object.keys(entry.values).length === 0) delete next[rowId];
+        else next[rowId] = entry;
+      } else {
+        entry.values[column.name] = nextValue;
+        next[rowId] = entry;
+      }
+      return next;
+    });
+  };
+
+  const startCellEdit = (row: DataRow, column: ColumnInfo) => {
+    const rowId = rowIdentity(row, keyColumns);
+    const pending = pendingEdits[rowId]?.values;
+    const hasPending = Boolean(pending && Object.prototype.hasOwnProperty.call(pending, column.name));
+    const current = hasPending ? pending?.[column.name] ?? null : row.values[column.name];
+    const currentNull = current === null || current === undefined;
+    let draft = "";
+    if (isBooleanColumn(column)) {
+      const serialized = serializeCellValue(current);
+      draft = currentNull ? "" : serialized === "1" || serialized?.toLowerCase() === "true" ? "1" : "0";
+    } else if (!currentNull) {
+      draft = serializeCellValue(current) ?? "";
+    }
+    cancelEditRef.current = false;
+    setEditingCell({ rowId, row, column });
+    setEditDraft(draft);
+  };
+
+  const commitCellEdit = () => {
+    if (!editingCell) return;
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
+    const { row, column } = editingCell;
+    if (isBooleanColumn(column)) {
+      applyPendingValue(row, column, editDraft === "" ? null : editDraft);
+    } else if (!column.nullable && editDraft.trim() === "") {
+      toast.error(`${column.name} 不能为空`);
+    } else {
+      applyPendingValue(row, column, editDraft);
+    }
+    setEditingCell(null);
+    setEditDraft("");
+  };
+
+  const submitPendingEdits = async () => {
+    if (!canModifyRows || submittingEdits || pendingChangeCount === 0) return;
+    setSubmittingEdits(true);
+    setEditingCell(null);
+    setEditDraft("");
+    const common = { connection_id: connectionId, database, schema, table };
+    const remaining = { ...pendingEdits };
+    let updatedCells = 0;
+    let updatedRows = 0;
+    try {
+      for (const [rowId, entry] of Object.entries(pendingEdits)) {
+        updatedRows += await api.updateRow({
+          ...common,
+          values: entry.values,
+          key_values: rowKeyValues(entry.row, keyColumns),
+        });
+        updatedCells += Object.keys(entry.values).length;
+        delete remaining[rowId];
+        setPendingEdits({ ...remaining });
+      }
+      setSelected(new Set());
+      toast.success(`已提交 ${updatedCells} 处修改`);
+      refresh();
+    } catch (error) {
+      toast.error("提交修改失败", { description: error instanceof Error ? error.message : String(error) });
+      if (updatedRows > 0) refresh();
+    } finally {
+      setSubmittingEdits(false);
+    }
+  };
+
+  const rollbackPendingEdits = () => {
+    if (pendingChangeCount === 0) return;
+    cancelEditRef.current = true;
+    setEditingCell(null);
+    setEditDraft("");
+    setPendingEdits({});
+    toast.info("已回滚未提交的修改");
+  };
+
   const handleMutation = async (
     values: Record<string, string | null>,
     mode: "insert" | "update",
@@ -464,6 +615,15 @@ export function DataBrowser(props: DataBrowserProps) {
       setPage(lastPage);
     } else {
       setSelected(new Set());
+      if (keys) {
+        const rowId = rowIdentity({ values: keys }, keyColumns);
+        setPendingEdits((current) => {
+          if (!current[rowId]) return current;
+          const next = { ...current };
+          delete next[rowId];
+          return next;
+        });
+      }
     }
     refresh();
   };
@@ -480,6 +640,8 @@ export function DataBrowser(props: DataBrowserProps) {
         key_values: selectedRows.map((row) => rowKeyValues(row, keyColumns)),
       });
       toast.success(`已删除 ${affected} 条记录`);
+      const deletedIds = new Set(selectedRows.map((row) => rowIdentity(row, keyColumns)));
+      setPendingEdits((current) => Object.fromEntries(Object.entries(current).filter(([rowId]) => !deletedIds.has(rowId))));
       setSelected(new Set());
       if (rows.length === selectedRows.length && page > 1) setPage((current) => current - 1);
       refresh();
@@ -617,6 +779,29 @@ export function DataBrowser(props: DataBrowserProps) {
           >
             <Trash2 className="size-3.5" /> 删除行{selectedRows.length > 0 ? ` (${selectedRows.length})` : ""}
           </Button>
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => void submitPendingEdits()}
+            disabled={pendingChangeCount === 0 || submittingEdits || !canModifyRows}
+            title="提交所有未保存的单元格修改"
+          >
+            {submittingEdits ? <LoaderCircle className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} 提交
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={rollbackPendingEdits}
+            disabled={pendingChangeCount === 0 || submittingEdits}
+            title="放弃所有未提交的单元格修改"
+          >
+            <Undo2 className="size-3.5" /> 回滚
+          </Button>
+          {pendingChangeCount > 0 && (
+            <span role="status" className="rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
+              {pendingChangeCount} 处修改
+            </span>
+          )}
           <span className="mx-1 h-4 w-px bg-border" />
           <Button variant="ghost" size="icon-sm" onClick={refresh} disabled={dataQuery.isFetching} title="刷新" aria-label="刷新">
             <RefreshCw className={cn("size-3.5", dataQuery.isFetching && "animate-spin")} />
@@ -641,7 +826,7 @@ export function DataBrowser(props: DataBrowserProps) {
               <>
                 <button className="fixed inset-0 z-20 cursor-default" aria-label="关闭导出菜单" onClick={() => setExportOpen(false)} />
                 <div className="absolute left-0 top-9 z-30 w-64 rounded-xl border border-border/80 bg-panel p-2 shadow-[0_16px_40px_-12px_rgba(15,23,42,0.4)]">
-                  <div className="px-2 py-1.5 text-[10px] leading-4 text-muted-foreground">
+                  <div className="px-2 py-1.5 text-micro leading-4 text-muted-foreground">
                     导出全部筛选结果（最多 100,000 行），不是仅当前页。
                   </div>
                   <button className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-muted" onClick={() => void exportRows("csv")}>
@@ -673,7 +858,7 @@ export function DataBrowser(props: DataBrowserProps) {
         </div>
 
         <div ref={tableScrollRef} className="relative min-h-0 flex-1 overflow-auto">
-          <table className="w-full border-separate border-spacing-0 text-left text-xs">
+          <table className="db-table w-full border-separate border-spacing-0 text-left">
             <thead className="sticky top-0 z-10 bg-panel-subtle">
               <tr>
                 <th className="min-w-9 border-b border-r border-border px-2 py-2 text-center">
@@ -717,7 +902,7 @@ export function DataBrowser(props: DataBrowserProps) {
                           </span>
                         </span>
                         {showFieldTypes && (
-                          <span className="truncate font-mono text-[10px] font-normal text-muted-foreground">
+                          <span className="db-meta max-w-full truncate font-mono font-normal text-muted-foreground">
                             {column.data_type}{column.length ? `(${column.length})` : ""}
                           </span>
                         )}
@@ -751,39 +936,118 @@ export function DataBrowser(props: DataBrowserProps) {
                         aria-label={`选择第 ${(page - 1) * pageSize + rowIndex + 1} 行`}
                       />
                     </td>
-                    <td className="border-b border-r border-border px-2 py-1.5 text-right font-mono text-[11px] text-muted-foreground">
+                    <td className="border-b border-r border-border px-2 py-1.5 db-meta text-right text-muted-foreground">
                       {(page - 1) * pageSize + rowIndex + 1}
                     </td>
                     {visibleColumns.map((column) => {
                       const value = row.values[column.name];
-                      const isNull = value === null || value === undefined;
-                      const text = displayCellValue(value);
+                      const pendingValues = pendingEdits[id]?.values;
+                      const hasPending = Boolean(pendingValues && Object.prototype.hasOwnProperty.call(pendingValues, column.name));
+                      const effectiveValue = hasPending ? pendingValues?.[column.name] ?? null : value;
+                      const isNull = effectiveValue === null || effectiveValue === undefined;
+                      const booleanValue = isBooleanColumn(column)
+                        ? (effectiveValue === true || effectiveValue === 1 || effectiveValue === "1" || effectiveValue === "true" ? "true" : "false")
+                        : "";
+                      const text = isNull ? "NULL" : booleanValue || displayCellValue(effectiveValue);
                       const isLong = text.length > 80;
+                      const numeric = typeof effectiveValue === "number" || (isNumericColumn(column) && !booleanValue);
+                      const code = isJsonColumn(column);
+                      const isKeyColumn = keyColumns.some((key) => key.name === column.name);
+                      const canEditCell = canModifyRow && !isKeyColumn && metadata?.capabilities.update !== false;
+                      const isEditing = editingCell?.rowId === id && editingCell.column.name === column.name;
                       return (
                         <td
                           key={column.name}
-                          className="max-w-md border-b border-r border-border px-3 py-1.5"
-                          title={isLong ? `${text.slice(0, 500)}${text.length > 500 ? "…" : ""}` : text}
+                          className={cn(
+                            "max-w-md border-b border-r border-border px-3 py-1.5",
+                            hasPending && "bg-warning-soft",
+                            isEditing && "px-1.5 py-1",
+                          )}
+                          title={isEditing ? undefined : isLong ? `${text.slice(0, 500)}${text.length > 500 ? "…" : ""}` : text}
                         >
-                          <button
-                            type="button"
-                            disabled={!currentPageReady}
-                            className={cn(
-                              "flex w-full items-center gap-1.5 truncate text-left font-mono text-xs leading-5",
-                              isNull && "italic text-muted-foreground",
-                              isJsonColumn(column) && !isNull && "text-sky-600 dark:text-sky-400",
-                            )}
-                            onClick={() => setCellDetail({ column, value })}
-                            onDoubleClick={() => {
-                              if (!canModifyRow) return;
-                              setCellDetail(null);
-                              setEditing({ mode: "update", row });
-                            }}
-                            title={canModifyRow ? "单击查看完整内容，双击编辑" : "查看完整内容"}
-                          >
-                            <span className="truncate">{text}</span>
-                            {isLong && <Maximize2 className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />}
-                          </button>
+                          {isEditing ? (
+                            isBooleanColumn(column) ? (
+                              <select
+                                autoFocus
+                                aria-label={`编辑 ${column.name}`}
+                                value={editDraft}
+                                disabled={submittingEdits}
+                                onChange={(event) => setEditDraft(event.target.value)}
+                                onBlur={commitCellEdit}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    event.currentTarget.blur();
+                                  } else if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    cancelEditRef.current = true;
+                                    setEditingCell(null);
+                                    setEditDraft("");
+                                  }
+                                }}
+                                className="h-7 w-full rounded-md border border-primary bg-panel px-1.5 db-cell outline-none ring-2 ring-primary/20"
+                              >
+                                {column.nullable && <option value="">NULL</option>}
+                                <option value="1">true</option>
+                                <option value="0">false</option>
+                              </select>
+                            ) : (
+                              <input
+                                autoFocus
+                                aria-label={`编辑 ${column.name}`}
+                                value={editDraft}
+                                disabled={submittingEdits}
+                                spellCheck={false}
+                                onChange={(event) => setEditDraft(event.target.value)}
+                                onBlur={commitCellEdit}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    event.currentTarget.blur();
+                                  } else if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    cancelEditRef.current = true;
+                                    setEditingCell(null);
+                                    setEditDraft("");
+                                  }
+                                }}
+                                className={cn("db-cell h-7 w-full rounded-md border border-primary bg-panel px-2 outline-none ring-2 ring-primary/20",
+                                  numeric && "text-right", code && "db-code")}
+                              />
+                            )
+                          ) : (
+                            <div className="flex min-w-0 items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!currentPageReady}
+                                className={cn(
+                                  "db-cell flex min-w-0 flex-1 items-center gap-1.5 truncate",
+                                  numeric ? "justify-end text-right" : "text-left",
+                                  isNull && "db-null",
+                                  code && !isNull && "db-code text-sky-700 dark:text-sky-300",
+                                )}
+                                onClick={() => {
+                                  if (canEditCell) startCellEdit(row, column);
+                                  else setCellDetail({ column, value: effectiveValue, row });
+                                }}
+                                title={canEditCell ? "单击编辑单元格" : "查看完整内容"}
+                              >
+                                <span className="truncate">{text}</span>
+                                {!canEditCell && isLong && <Maximize2 className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />}
+                              </button>
+                              {canEditCell && (isLong || isJsonColumn(column)) && (
+                                <button
+                                  type="button"
+                                  aria-label={`查看 ${column.name} 完整内容`}
+                                  title="查看或编辑完整内容"
+                                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  onClick={() => setCellDetail({ column, value: effectiveValue, row })}
+                                >
+                                  <Maximize2 className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                       );
                     })}
@@ -899,7 +1163,7 @@ export function DataBrowser(props: DataBrowserProps) {
       </div>
 
       <RowEditorDialog
-        key={editing ? `${editing.mode}-${editing.row ? rowIdentity(editing.row, keyColumns) : "new"}` : "closed"}
+        key={editing ? `${editing.mode}-${editing.row ? rowIdentity(editing.row, keyColumns) : "new"}` : "row-editor-closed"}
         open={editing !== null}
         target={editing}
         columns={columns}
@@ -908,9 +1172,15 @@ export function DataBrowser(props: DataBrowserProps) {
       />
 
       <CellDetailDialog
+        key={cellDetail ? `${rowIdentity(cellDetail.row, keyColumns)}-${cellDetail.column.name}` : "cell-detail-closed"}
         column={cellDetail?.column ?? null}
         value={cellDetail?.value}
+        editable={cellDetailEditable}
+        readOnlyNote={cellDetailReadOnlyNote}
         onClose={() => setCellDetail(null)}
+        onSave={cellDetailEditable && cellDetail ? async (nextValue) => {
+          applyPendingValue(cellDetail.row, cellDetail.column, nextValue);
+        } : undefined}
       />
 
       <ConfirmDialog
@@ -948,7 +1218,7 @@ function QuickQueryField({
       onSubmit={(event) => { event.preventDefault(); onApply(); }}
       className={cn("flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-panel px-2.5 focus-within:border-primary/55", className)}
     >
-      <span className="shrink-0 font-mono text-[11px] font-medium text-primary">{label}</span>
+      <span className="shrink-0 font-mono text-caption font-medium text-primary">{label}</span>
       <input
         value={value}
         onChange={(event) => onChange(event.target.value)}

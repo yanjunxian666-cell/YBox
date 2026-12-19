@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, curlFromRequest, exportCurl, generateCode, importCurl, parseRawRequest, type RequestDraft } from "./http-client";
+import { buildRequest, curlFromRequest, exportCurl, generateCode, importCurl, newDraft, parseRawRequest, type RequestDraft } from "./http-client";
 
 function sample(overrides: Partial<RequestDraft> = {}): RequestDraft {
   return {
@@ -56,6 +56,15 @@ describe("request tools", () => {
     expect(buildRequest(draft).headers).toEqual([{ name: "X-Test", value: "1" }]);
     expect(importCurl("curl https://example.com -H 'Host: example.com' -H 'X-Test: 1'").headers.map(({ name }) => name)).toEqual(["X-Test"]);
     expect(parseRawRequest("GET https://example.com HTTP/1.1\nHost: example.com\nConnection: keep-alive\nX-Test: 1").headers.map(({ name }) => name)).toEqual(["X-Test"]);
+  });
+
+  it("allows local and private addresses by default", () => {
+    const draft = newDraft();
+    draft.url = "http://localhost:8081/api/auth/admin/login";
+    expect(draft.allowPrivate).toBe(true);
+    expect(buildRequest(draft).allow_private).toBe(true);
+    expect(buildRequest({ ...draft, allowPrivate: undefined }).allow_private).toBe(true);
+    expect(buildRequest({ ...draft, allowPrivate: false }).allow_private).toBe(false);
   });
 
   it("rejects invalid raw requests", () => {

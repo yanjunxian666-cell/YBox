@@ -39,7 +39,7 @@ export function SuiteNavigation({
   const horizontal = position === "top";
   const narrow = !horizontal && collapsed;
   const itemClass = cn(
-    "flex h-10 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors hover:bg-muted focus-visible:outline-primary",
+    "flex h-10 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-xs transition-colors hover:bg-muted focus-visible:outline-primary",
     horizontal ? "justify-center whitespace-nowrap" : narrow ? "w-10 justify-center" : "w-full text-left",
   );
   const activeClass = "bg-muted font-semibold text-foreground";

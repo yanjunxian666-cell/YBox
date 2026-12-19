@@ -11,6 +11,7 @@ pub(super) fn table_projection(columns: &[ColumnInfo]) -> String {
             let name = super::quote_ident(&column.name, DatabaseType::Postgres);
             // SQLx Any supports only a subset of PostgreSQL's result types.
             match column.postgres_bind_type.as_deref() {
+                Some("bytea") => format!("encode(ybox_row.{name}, 'base64') AS {name}"),
                 Some(
                     "boolean" | "smallint" | "integer" | "bigint" | "real" | "double precision"
                     | "text" | "character varying",
@@ -338,5 +339,28 @@ mod tests {
             "{ddl}"
         );
         assert!(!ddl.contains("IDENTITY"), "{ddl}");
+    }
+
+    #[test]
+    fn projects_bytea_columns_as_base64_text() {
+        let columns = vec![ColumnInfo {
+            name: "payload".into(),
+            data_type: "bytea".into(),
+            postgres_bind_type: Some("bytea".into()),
+            postgres_generated_expression: None,
+            length: None,
+            precision: None,
+            scale: None,
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            default_value: None,
+            comment: None,
+        }];
+        let projection = table_projection(&columns);
+        assert_eq!(
+            projection,
+            "encode(ybox_row.\"payload\", 'base64') AS \"payload\""
+        );
     }
 }

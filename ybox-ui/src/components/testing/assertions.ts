@@ -198,6 +198,7 @@ export function evaluateAssertions(assertions: Assertion[], response: HttpRespon
           return {
             id: assertion.id,
             passed: false,
+            ...(response.truncated ? { partial: true } : {}),
             description: `JSON ${assertion.path} ${operatorLabels[assertion.operator]}${assertion.operator === "exists" ? "" : `「${assertion.value}」`}`,
             actual: "响应体不是有效 JSON",
           };
@@ -208,6 +209,7 @@ export function evaluateAssertions(assertions: Assertion[], response: HttpRespon
         return {
           id: assertion.id,
           passed,
+          ...(!passed && response.truncated ? { partial: true } : {}),
           description: `JSON ${assertion.path} ${operatorLabels[assertion.operator]}${assertion.operator === "exists" ? "" : `「${assertion.value}」`}`,
           actual,
           sensitive: sensitive(assertion.path),
@@ -226,6 +228,7 @@ export function evaluateAssertions(assertions: Assertion[], response: HttpRespon
         return {
           id: assertion.id,
           passed,
+          ...(!passed && response.truncated && assertion.target === "body" ? { partial: true } : {}),
           description: `${assertion.target === "headers" ? "响应头" : "响应体"}匹配正则 /${assertion.pattern}/`,
         };
       }
