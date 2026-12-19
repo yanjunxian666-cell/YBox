@@ -15,7 +15,7 @@ import { evaluateCase, readCases, resolveDraft, type Environment, type Outcome }
 import { writeTestingSection } from "../testing/testing-storage";
 import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./agent";
 
-const sections = ["home", "database", "operations", "testing", "toolbox", "settings"] as const;
+const sections = ["home", "database", "operations", "testing", "docker", "toolbox", "settings"] as const;
 const sectionViews: Record<string, readonly string[]> = {
   toolbox: ["qrcode", "speed", "ports", "address"],
   testing: ["request", "inspect", "test", "cases"],

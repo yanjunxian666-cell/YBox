@@ -30,6 +30,7 @@ import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
 import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
 import { TestingPage, type TestingView } from "../../pages/TestingPage";
 import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
+import { DockerPage } from "../../pages/DockerPage";
 import { AssistantPanel } from "../assistant";
 import { createAgentControl } from "../assistant/agent-control";
 import type { QrConfig } from "../toolbox/QrCodeTool";
@@ -873,6 +874,9 @@ export function AppShell() {
             </SuitePane>}
             {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试">
               <TestingPage visible={section === "testing"} view={testingView} onViewChange={setTestingView} />
+            </SuitePane>}
+            {visited.has("docker") && <SuitePane visible={section === "docker"} framed={!frameVisible} label="Docker容器管理">
+              <DockerPage visible={section === "docker"} />
             </SuitePane>}
             {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱">
               <ToolboxPage

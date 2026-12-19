@@ -525,27 +525,18 @@ describe("ToolboxPage", () => {
     expect(screen.queryByText("最近测速")).not.toBeInTheDocument();
   });
 
-  it("选择网卡后绑定三个测速阶段，历史不记录 SSID 和本机地址", async () => {
+  it("不再展示或轮询网卡面板，保留出口测速及历史筛选", async () => {
     const user = userEvent.setup();
-    vi.mocked(liveApi.adapters).mockResolvedValueOnce([{
-      index: 7, name: "WLAN", preferred: true, kind: "Wi-Fi", rx: 100, tx: 50, linkMbps: 300,
-      addresses: ["192.168.1.37"], wifi: { ssid: "HomeTest", signal: 80, channel: 6 },
-    }]);
     vi.mocked(speedTestApi.latency).mockResolvedValue({ latencyMs: 22, jitterMs: 2, samples: 20 });
     vi.mocked(speedTestApi.download).mockResolvedValue({ mbps: 30, bytes: 2000000, elapsedMs: 550 });
     vi.mocked(speedTestApi.upload).mockResolvedValue({ mbps: 8, bytes: 1000000, elapsedMs: 1000 });
     render(<ToolboxPage tool="speed" />);
-    expect(await screen.findByText(/HomeTest/)).toHaveTextContent("信号 80%");
-    await user.selectOptions(screen.getByLabelText("测速网卡"), "7/192.168.1.37");
+    expect(screen.queryByRole("region", { name: "网卡与实时流量" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "跳到网卡与实时流量" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("测速网络路径")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "开始测速" }));
     await screen.findByText("测速完成");
-    expect(speedTestApi.latency).toHaveBeenCalledWith("domestic", expect.any(String), "192.168.1.37");
-    for (const api of [speedTestApi.download, speedTestApi.upload]) {
-      expect(api).toHaveBeenCalledWith("domestic", expect.any(String), false, "192.168.1.37");
-    }
-    const saved = localStorage.getItem("ybox.speed-test-reports")!;
-    expect(JSON.parse(saved)[0].interfaceIndex).toBe(7);
-    expect(saved).not.toMatch(/HomeTest|192\.168\.1\.37/);
+    expect(liveApi.adapters).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "抖动趋势" }));
     expect(screen.getByRole("img", { name: "抖动趋势图" })).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("筛选测速历史"), "overseas");

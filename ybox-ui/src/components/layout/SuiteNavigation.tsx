@@ -1,4 +1,5 @@
 import {
+  Boxes,
   Database,
   FlaskConical,
   House,
@@ -17,6 +18,7 @@ const destinations = [
   { id: "database", label: "数据库", icon: Database },
   { id: "operations", label: "运维", icon: Monitor },
   { id: "testing", label: "测试", icon: FlaskConical },
+  { id: "docker", label: "Docker容器管理", icon: Boxes },
   { id: "toolbox", label: "工具箱", icon: Wrench },
 ] as const;
 

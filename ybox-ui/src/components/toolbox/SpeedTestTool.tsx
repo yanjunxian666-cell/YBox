@@ -37,7 +37,7 @@ import { cn, formatBytes } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { Input, Select } from "../ui/Input";
 import { NetworkCheckHistoryPanel } from "./NetworkCheckHistoryPanel";
-import { AdapterPanel, DiagnosticsPanel } from "./NetworkLive";
+import { DiagnosticsPanel } from "./NetworkLive";
 import { SpeedChart } from "./SpeedChart";
 import { SpeedHistoryPanel } from "./SpeedHistoryPanel";
 import { niceSpeedScale, SpeedGauge } from "./SpeedGauge";
@@ -548,7 +548,7 @@ export interface SpeedTestCommand {
 export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) {
   const native = isTauri();
   const test = useSpeedTest();
-  const { settings, rounds, resolved, binding, selectBinding, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage } = test;
+  const { settings, rounds, resolved, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage } = test;
   const direction = state === "upload" || state === "download" ? state : view;
   const data = (id: "download" | "upload") => metrics[id] ?? samples[id].at(-1);
   const current = data(direction);
@@ -618,7 +618,6 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
       rounds: rounds.length, family: settings.family, streams: settings.streams,
       downloadLoaded: metrics.download.loaded?.latencyMs, uploadLoaded: metrics.upload.loaded?.latencyMs,
       lite,
-      interfaceIndex: binding?.index,
       downloadPeak: samples.download.length ? Math.max(...samples.download.map(p => p.mbps), ...rounds.map(r=>r.downloadPeak ?? 0)) : undefined,
       uploadPeak: samples.upload.length ? Math.max(...samples.upload.map(p => p.mbps), ...rounds.map(r=>r.uploadPeak ?? 0)) : undefined,
       retried, measuredAt, p95Ms:metrics.p95Ms,downloadBytes:rounds.reduce((s,r)=>s+r.download.bytes,0),uploadBytes:rounds.reduce((s,r)=>s+r.upload.bytes,0),
@@ -632,7 +631,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
       saveSpeedReports(next);
       return next;
     });
-  }, [state, finishedAt, metrics, node, lite, retried, measuredAt, binding, samples, rounds, resolved, settings]);
+  }, [state, finishedAt, metrics, node, lite, retried, measuredAt, samples, rounds, resolved, settings]);
 
   useEffect(() => {
     if (!command) return;
@@ -666,7 +665,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     setIpLoading(true);
     setIpError("");
     try {
-      const info = await speedTestApi.ipInfo(settings.mode, binding?.address, settings.family === "auto" ? undefined : settings.family === "v6");
+      const info = await speedTestApi.ipInfo(settings.mode, undefined, settings.family === "auto" ? undefined : settings.family === "v6");
       if (request === ipRequestId.current) acceptExit(info);
     } catch (reason) {
       if (request === ipRequestId.current) {
@@ -683,7 +682,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     void loadIpInfo();
     return () => { ipRequestId.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.mode, settings.family, binding?.address]);
+  }, [settings.mode, settings.family]);
 
   useEffect(() => {
     if (!native || running) return;
@@ -694,7 +693,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, native, ipLoading, settings.mode, settings.family, binding?.address]);
+  }, [running, native, ipLoading, settings.mode, settings.family]);
 
   useEffect(() => {
     if (state !== "completed" || !metrics.download?.exit) return;
@@ -1205,7 +1204,6 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
         <nav aria-label="页面分区" className="sticky top-0 z-10 -mx-1 flex rounded-xl bg-panel/95 p-1 shadow-xs backdrop-blur-sm flex-wrap items-center gap-1.5 text-[11px]">
           {[
             { id: "current-exit", section: "exit", label: "出口", full: "跳到当前出口" },
-            { id: "network-adapter", label: "网卡", full: "跳到网卡与实时流量" },
             { id: "speed-test-panel", section: "speed", label: "测速", full: "跳到网页测速" },
             { id: "speed-test-history", section: "history", label: "历史", full: "跳到测速历史" },
             { id: "network-quality", label: "诊断", full: "跳到网络质量" },
@@ -1329,7 +1327,6 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           ) : null)}
         </section>
 
-        <AdapterPanel binding={binding} onSelect={selectBinding} locked={running || stopping} />
         <section id="speed-test-panel" aria-label="网络测速" className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-base font-semibold">网络测速</h2>
@@ -1419,7 +1416,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[13px] font-semibold">网页测速</h3>
-            <span className="text-[11px] text-muted-foreground">{binding ? "网卡 #" + binding.index : settings.mode === "proxy" ? "仅系统代理" : settings.mode === "system" ? "系统路由" : "自动跟随系统"} · 下行青色 · 上行紫色</span>
+            <span className="text-[11px] text-muted-foreground">{settings.mode === "proxy" ? "仅系统代理" : settings.mode === "system" ? "系统路由" : "自动跟随系统"} · 下行青色 · 上行紫色</span>
           </div>
           <div className="grid grid-cols-2 gap-3 @min-[780px]:grid-cols-[minmax(260px,0.95fr)_minmax(154px,0.53fr)_minmax(0,1fr)]">
             <div className="col-span-2 flex min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-panel p-3 @min-[500px]:col-span-1 @min-[500px]:row-span-2">

@@ -14,8 +14,8 @@ mod port_tools;
 mod redis_store;
 pub(crate) use error::AppResult;
 mod security;
-mod speed_test;
 mod speed_route;
+mod speed_test;
 mod storage;
 mod testing_storage;
 
@@ -155,6 +155,8 @@ pub fn run() {
             operations::upload_site_file,
             operations::list_docker_containers,
             operations::read_docker_logs,
+            operations::docker_container_action,
+            operations::inspect_docker_container,
             operations::check_website,
             operations::inspect_certificate,
             operations::start_ssh_tunnel,

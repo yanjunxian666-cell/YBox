@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { DiagnosticsPanel, quality, throughput, grade, wifiBand } from "./NetworkLive";
+import { DiagnosticsPanel, quality, grade } from "./NetworkLive";
 import { liveApi, type EchoReply } from "./speed-test-api";
 
 vi.mock("../../services/tauri", () => ({ isTauri: () => true }));
@@ -11,18 +11,7 @@ const success = (ms: number, seq = 1): EchoReply => ({ seq, status: "Success", a
 const lost: EchoReply = { seq: 2, status: "TimedOut", address: null, ms: null };
 
 describe("网络质量", () => {
-  it("按实际时间差计算 Mbps，换卡、计数器重置与休眠后不产生尖峰", () => {
-    const row = { index: 1, name: "WLAN", kind: "Wi-Fi", wifi: null, addresses: [], preferred: true, rx: 4, tx: 8, linkMbps: null };
-    const first = { row, at: 500 };
-    const next = { row: { ...row, rx: 2000004, tx: 500008 }, at: 2500 };
-    expect(throughput(first, next)).toEqual({ rx: 8, tx: 2 });
-    expect(throughput(first, { ...next, at: 7000 })).toBeUndefined();
-    expect(throughput(first, { ...next, row: { ...row, index: 2 } })).toBeUndefined();
-    expect(throughput(first, { ...next, row: { ...row, tx: 0 } })).toBeUndefined();
-  });
-
-  it("按实际频率识别频段，区分全丢包与稳定连接", () => {
-    expect([2437,5180,5955,undefined].map(wifiBand)).toEqual(["2.4 GHz","5 GHz","6 GHz","频段未知"]);
+  it("区分全丢包与稳定连接", () => {
     expect(grade(Array(8).fill(lost))).toBe("无法评级");
     expect(grade(Array(8).fill(success(12)))).toContain("优秀");
     expect(grade([...Array(7).fill(success(12)),lost])).toContain("较差");

@@ -13,7 +13,6 @@ interface Run { id: string; stage: Stage; dispose?: () => void }
 
 export function useSpeedTest() {
   const [node, setNode] = useState<SpeedTestNode>("domestic");
-  const [binding, setBinding] = useState<{ index: number; address: string }>();
   const [settings, setSettings] = useState({
     mode:"auto" as RouteMode, family: "auto", streams: 0, triple: false, custom: ["","",""] as [string,string,string],
   });
@@ -31,18 +30,17 @@ export function useSpeedTest() {
   function args(selected:SpeedTestNode, requireProxy = false): [string?,SpeedOptions?] {
     const mode = requireProxy && settings.mode === "auto" ? "proxy" : settings.mode;
     if (mode !== "auto" || settings.streams || ipv6 !== undefined || selected === "custom") {
-      return [binding?.address, { mode, ipv6, streams: settings.streams || undefined, custom: selected === "custom" ? settings.custom : undefined }];
+      return [undefined, { mode, ipv6, streams: settings.streams || undefined, custom: selected === "custom" ? settings.custom : undefined }];
     }
-    return binding ? [binding.address] : [];
+    return [];
   }
   const profileKey = (selected: SpeedTestNode, result: Round) => JSON.stringify([
-    selected, lite, binding, settings, result.path?.label, result.download.path?.label,
+    selected, lite, settings, result.path?.label, result.download.path?.label,
     result.upload.path?.label, result.download.exit?.ip ?? result.exit?.ip,
   ]);
   function configure(next:Partial<typeof settings>) {
     if (active.current || stopping) return;
     if (next.mode === "proxy") {
-      setBinding(undefined);
       next = {...next, family:"auto"};
     }
     setSettings(old => ({...old,...next}));
@@ -100,12 +98,6 @@ export function useSpeedTest() {
     reset(node);
   }
 
-  function selectBinding(next?: typeof binding) {
-    if (active.current || stopping) return;
-    setBinding(next);
-    reset(node);
-  }
-
   async function stop() {
     const run = active.current;
     if (!run) return;
@@ -159,7 +151,7 @@ export function useSpeedTest() {
       });
       if (!current()) { dispose(); return; }
       run.dispose = dispose;
-      const actual = selected === "auto" ? await speedTestApi.choose(run.id, binding?.address, ipv6, settings.mode) : selected;
+      const actual = selected === "auto" ? await speedTestApi.choose(run.id, undefined, ipv6, settings.mode) : selected;
       if (!current()) return;
       setResolved(actual);
       let source = args(actual, actual === "overseas" && settings.mode === "auto" && proxyDetected.current);
@@ -294,6 +286,6 @@ export function useSpeedTest() {
     }
   }
 
-  return { observeExit, settings, configure, round, rounds, resolved, contract, setContract, binding, selectBinding, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage };
+  return { observeExit, settings, configure, round, rounds, resolved, contract, setContract, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage };
 }
 

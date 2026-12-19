@@ -274,7 +274,50 @@ pub struct DockerContainer {
     names: String,
     image: String,
     status: String,
+    #[serde(default)]
     ports: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    running_for: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    size: String,
+    #[serde(default)]
+    networks: String,
+    #[serde(default)]
+    mounts: String,
+    #[serde(default)]
+    labels: String,
+}
+
+fn validate_docker_id(container_id: &str) -> Result<(), String> {
+    if !(12..=64).contains(&container_id.len())
+        || !container_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Docker 容器 ID 无效".into());
+    }
+    Ok(())
+}
+
+fn normalize_log_tail(tail: Option<u32>) -> u32 {
+    tail.unwrap_or(200).clamp(10, 2000)
+}
+
+fn docker_action_args(container_id: &str, action: &str) -> Result<Vec<String>, String> {
+    validate_docker_id(container_id)?;
+    let action = action.trim().to_ascii_lowercase();
+    let args: Vec<&str> = match action.as_str() {
+        "start" => vec!["start", "--", container_id],
+        "stop" => vec!["stop", "--time", "10", "--", container_id],
+        "restart" => vec!["restart", "--time", "10", "--", container_id],
+        "remove" => vec!["rm", "--", container_id],
+        _ => return Err("不支持的容器操作".into()),
+    };
+    Ok(args.into_iter().map(String::from).collect())
 }
 
 #[tauri::command]
@@ -290,15 +333,158 @@ pub async fn list_docker_containers() -> Result<Vec<DockerContainer>, String> {
 }
 
 #[tauri::command]
-pub async fn read_docker_logs(container_id: String) -> Result<String, String> {
-    if !(12..=64).contains(&container_id.len())
-        || !container_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err("Docker 容器 ID 无效".into());
-    }
-    let args = ["logs", "--tail", "200", "--timestamps", "--", &container_id].map(String::from);
+pub async fn read_docker_logs(container_id: String, tail: Option<u32>) -> Result<String, String> {
+    validate_docker_id(&container_id)?;
+    let tail = normalize_log_tail(tail).to_string();
+    let args = ["logs", "--tail", &tail, "--timestamps", "--", &container_id].map(String::from);
     let (stdout, stderr) = capture("docker", &args, Duration::from_secs(12), None).await?;
     Ok([stdout, stderr].concat())
+}
+
+#[tauri::command]
+pub async fn docker_container_action(container_id: String, action: String) -> Result<(), String> {
+    let args = docker_action_args(&container_id, &action)?;
+    capture("docker", &args, Duration::from_secs(30), None).await?;
+    Ok(())
+}
+
+fn summarize_docker_inspect(value: &serde_json::Value) -> serde_json::Value {
+    let item = value
+        .as_array()
+        .and_then(|list| list.first())
+        .unwrap_or(value);
+    let text = |path: &[&str]| -> Option<String> {
+        let mut current = item;
+        for key in path {
+            current = current.get(*key)?;
+        }
+        match current {
+            serde_json::Value::String(value) => Some(value.clone()),
+            serde_json::Value::Number(value) => Some(value.to_string()),
+            serde_json::Value::Bool(value) => Some(value.to_string()),
+            _ => None,
+        }
+    };
+    let command = item
+        .get("Config")
+        .and_then(|config| config.get("Cmd"))
+        .and_then(|cmd| cmd.as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|cmd| !cmd.is_empty())
+        .or_else(|| {
+            item.get("Config")
+                .and_then(|config| config.get("Entrypoint"))
+                .and_then(|entry| entry.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+        })
+        .unwrap_or_default();
+    let ports: Vec<serde_json::Value> = item
+        .get("NetworkSettings")
+        .and_then(|settings| settings.get("Ports"))
+        .and_then(|ports| ports.as_object())
+        .map(|map| {
+            let mut rows = Vec::new();
+            for (container_port, bindings) in map {
+                match bindings.as_array() {
+                    Some(list) if !list.is_empty() => {
+                        for binding in list {
+                            rows.push(serde_json::json!({
+                                "containerPort": container_port,
+                                "hostIp": binding.get("HostIp").and_then(|v| v.as_str()).unwrap_or(""),
+                                "hostPort": binding.get("HostPort").and_then(|v| v.as_str()).unwrap_or(""),
+                            }));
+                        }
+                    }
+                    _ => rows.push(serde_json::json!({
+                        "containerPort": container_port,
+                        "hostIp": null,
+                        "hostPort": null,
+                    })),
+                }
+            }
+            rows.sort_by(|a, b| {
+                a["containerPort"]
+                    .as_str()
+                    .cmp(&b["containerPort"].as_str())
+            });
+            rows
+        })
+        .unwrap_or_default();
+    let mounts: Vec<serde_json::Value> = item
+        .get("Mounts")
+        .and_then(|mounts| mounts.as_array())
+        .map(|list| {
+            list.iter()
+                .map(|mount| {
+                    serde_json::json!({
+                        "type": mount.get("Type").and_then(|v| v.as_str()).unwrap_or(""),
+                        "source": mount.get("Source").and_then(|v| v.as_str()).unwrap_or(""),
+                        "destination": mount.get("Destination").and_then(|v| v.as_str()).unwrap_or(""),
+                        "readOnly": mount.get("RW").and_then(|v| v.as_bool()).map(|rw| !rw).unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let networks: Vec<serde_json::Value> = item
+        .get("NetworkSettings")
+        .and_then(|settings| settings.get("Networks"))
+        .and_then(|networks| networks.as_object())
+        .map(|map| {
+            let mut rows: Vec<serde_json::Value> = map
+                .iter()
+                .map(|(name, network)| {
+                    serde_json::json!({
+                        "name": name,
+                        "ipAddress": network.get("IPAddress").and_then(|v| v.as_str()).unwrap_or(""),
+                        "gateway": network.get("Gateway").and_then(|v| v.as_str()).unwrap_or(""),
+                    })
+                })
+                .collect();
+            rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            rows
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "id": text(&["Id"]).unwrap_or_default(),
+        "name": text(&["Name"]).unwrap_or_default().trim_start_matches('/').to_owned(),
+        "image": text(&["Config", "Image"]).unwrap_or_default(),
+        "created": text(&["Created"]).unwrap_or_default(),
+        "platform": text(&["Platform"]).unwrap_or_default(),
+        "command": command,
+        "status": text(&["State", "Status"]).unwrap_or_default(),
+        "running": item.get("State").and_then(|state| state.get("Running")).and_then(|v| v.as_bool()).unwrap_or(false),
+        "startedAt": text(&["State", "StartedAt"]).unwrap_or_default(),
+        "finishedAt": text(&["State", "FinishedAt"]).unwrap_or_default(),
+        "exitCode": item.get("State").and_then(|state| state.get("ExitCode")).and_then(|v| v.as_i64()).unwrap_or(0),
+        "restartCount": item.get("RestartCount").and_then(|v| v.as_i64()).unwrap_or(0),
+        "restartPolicy": text(&["HostConfig", "RestartPolicy", "Name"]).unwrap_or_default(),
+        "ports": ports,
+        "mounts": mounts,
+        "networks": networks,
+    })
+}
+
+#[tauri::command]
+pub async fn inspect_docker_container(container_id: String) -> Result<serde_json::Value, String> {
+    validate_docker_id(&container_id)?;
+    let args = ["inspect", "--", &container_id].map(String::from);
+    let (out, _) = capture("docker", &args, Duration::from_secs(12), None).await?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out).map_err(|error| format!("解析 Docker 容器详情失败：{error}"))?;
+    Ok(summarize_docker_inspect(&parsed))
 }
 
 #[derive(Serialize)]
@@ -621,6 +807,89 @@ mod tests {
         assert!(sftp_path("/site/*.txt").is_err());
         assert!(sftp_path("/site/file\nget /other").is_err());
         assert_eq!(sftp_path("/site/my file").unwrap(), "\"/site/my file\"");
+    }
+
+    #[test]
+    fn validates_docker_container_actions() {
+        let id = "a1b2c3d4e5f6";
+        assert!(validate_docker_id(id).is_ok());
+        assert!(validate_docker_id("short").is_err());
+        assert!(validate_docker_id("a1b2c3d4e5f6; rm -rf /").is_err());
+        assert_eq!(
+            docker_action_args(id, "START").unwrap(),
+            vec!["start", "--", id]
+        );
+        assert_eq!(
+            docker_action_args(id, "stop").unwrap(),
+            vec!["stop", "--time", "10", "--", id]
+        );
+        assert_eq!(
+            docker_action_args(id, "restart").unwrap(),
+            vec!["restart", "--time", "10", "--", id]
+        );
+        assert_eq!(
+            docker_action_args(id, "remove").unwrap(),
+            vec!["rm", "--", id]
+        );
+        assert!(docker_action_args(id, "exec").is_err());
+        assert_eq!(normalize_log_tail(None), 200);
+        assert_eq!(normalize_log_tail(Some(5)), 10);
+        assert_eq!(normalize_log_tail(Some(9999)), 2000);
+    }
+
+    #[test]
+    fn summarizes_docker_inspect_without_environment() {
+        let sample = serde_json::json!([{
+            "Id": "a1b2c3d4e5f6a1b2c3d4e5f6",
+            "Name": "/web",
+            "Created": "2026-12-19T10:00:00Z",
+            "Platform": "linux",
+            "RestartCount": 2,
+            "State": {
+                "Status": "running",
+                "Running": true,
+                "StartedAt": "2026-12-19T10:00:01Z",
+                "FinishedAt": "0001-01-01T00:00:00Z",
+                "ExitCode": 0
+            },
+            "Config": {
+                "Image": "nginx:latest",
+                "Cmd": ["nginx", "-g", "daemon off;"],
+                "Env": ["SECRET_TOKEN=should-not-leak"]
+            },
+            "HostConfig": { "RestartPolicy": { "Name": "always" } },
+            "NetworkSettings": {
+                "Ports": {
+                    "80/tcp": [{ "HostIp": "0.0.0.0", "HostPort": "8080" }],
+                    "443/tcp": null
+                },
+                "Networks": {
+                    "bridge": { "IPAddress": "172.17.0.2", "Gateway": "172.17.0.1" }
+                }
+            },
+            "Mounts": [{
+                "Type": "bind",
+                "Source": "/data",
+                "Destination": "/usr/share/nginx/html",
+                "RW": false
+            }]
+        }]);
+        let summary = summarize_docker_inspect(&sample);
+        assert_eq!(summary["id"], "a1b2c3d4e5f6a1b2c3d4e5f6");
+        assert_eq!(summary["name"], "web");
+        assert_eq!(summary["image"], "nginx:latest");
+        assert_eq!(summary["status"], "running");
+        assert_eq!(summary["running"], true);
+        assert_eq!(summary["command"], "nginx -g daemon off;");
+        assert_eq!(summary["restartCount"], 2);
+        assert_eq!(summary["restartPolicy"], "always");
+        assert_eq!(summary["ports"].as_array().unwrap().len(), 2);
+        assert_eq!(summary["ports"][0]["containerPort"], "443/tcp");
+        assert_eq!(summary["ports"][1]["hostPort"], "8080");
+        assert_eq!(summary["mounts"][0]["readOnly"], true);
+        assert_eq!(summary["networks"][0]["name"], "bridge");
+        assert_eq!(summary["networks"][0]["ipAddress"], "172.17.0.2");
+        assert!(!summary.to_string().contains("SECRET_TOKEN"));
     }
 
     #[test]
