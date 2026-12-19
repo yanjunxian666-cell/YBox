@@ -31,7 +31,7 @@ sqlparser = "0.59"
 base64 = "0.22"
 url = "2"
 futures-util = "0.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "json", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "json", "stream", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
 redis = { version = "0.32.7", default-features = false, features = ["tokio-native-tls-comp"] }
@@ -39,7 +39,7 @@ portable-pty = "0.9"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock", "Win32_Networking_WinHttp"] }
 
 [dev-dependencies]
 tempfile = "3"

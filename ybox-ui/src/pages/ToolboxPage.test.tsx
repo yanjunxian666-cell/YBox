@@ -226,6 +226,45 @@ describe("ToolboxPage", () => {
     expect(screen.getByRole("button", { name: /下载 SVG/ })).toBeEnabled();
   });
 
+  it("测当前出口锁定已识别的系统代理，展示实际下载出口且不写入地址", async () => {
+    const user = userEvent.setup();
+    const path = { viaProxy:true, label:"系统代理 · localhost:7897" };
+    const exit = { ip:"203.0.113.12", family:"IPv4" as const, country:"US", region:null, city:"Los Angeles",
+      isp:"AS1234", timezone:null, source:"Cloudflare", path };
+    vi.mocked(speedTestApi.ipInfo).mockResolvedValueOnce(exit);
+    vi.mocked(speedTestApi.latency).mockResolvedValueOnce({latencyMs:12, jitterMs:2, samples:20, path, exit});
+    const transfer = {mbps:20,bytes:10000,elapsedMs:500,path};
+    vi.mocked(speedTestApi.download).mockResolvedValueOnce({...transfer,exit:{...exit,ip:"203.0.113.15"}});
+    vi.mocked(speedTestApi.upload).mockResolvedValueOnce(transfer);
+    render(<ToolboxPage tool="speed" />);
+    expect(await screen.findByText(path.label)).toBeInTheDocument();
+    await user.click(screen.getByRole("button",{name:"测当前出口"}));
+    expect(await screen.findByText("下载出口 203.0.113.15")).toBeInTheDocument();
+    expect(screen.getByText(/测速期间检测到多个出口/)).toBeInTheDocument();
+    expect(speedTestApi.latency).toHaveBeenCalledWith("overseas",expect.any(String),undefined,expect.objectContaining({mode:"proxy"}));
+    for (const api of [speedTestApi.download,speedTestApi.upload]) {
+      expect(api).toHaveBeenCalledWith("overseas",expect.any(String),false,undefined,expect.objectContaining({mode:"proxy"}));
+    }
+    const saved=localStorage.getItem("ybox.speed-test-reports")!;
+    expect(JSON.parse(saved)[0].transport).toBe("proxy");
+    expect(saved).not.toMatch(/203\.0\.113|localhost|7897/);
+  });
+
+  it("切换系统路由后旧代理查询不能覆盖 VPN 出口", async () => {
+    const user = userEvent.setup();
+    const info = { ip:"203.0.113.20",family:"IPv4" as const,country:"US",region:null,city:null,isp:null,timezone:null,
+      source:"Cloudflare",path:{viaProxy:false,label:"系统路由 · tun0"} };
+    let finish!: (value: typeof info)=>void;
+    vi.mocked(speedTestApi.ipInfo).mockImplementationOnce(()=>new Promise(done=>{finish=done;})).mockResolvedValueOnce(info);
+    render(<ToolboxPage tool="speed" />);
+    await user.selectOptions(screen.getByLabelText("测速网络路径"),"system");
+    expect(await screen.findByText(info.path.label)).toBeInTheDocument();
+    expect(speedTestApi.ipInfo).toHaveBeenLastCalledWith("system",undefined,undefined);
+    await act(async()=>finish({...info,ip:"203.0.113.33"}));
+    expect(screen.getByText(info.ip)).toBeInTheDocument();
+    expect(screen.queryByText("203.0.113.33")).not.toBeInTheDocument();
+  });
+
   it("自动识别并展示公网 IP 信息且支持重新识别", async () => {
     const user = userEvent.setup();
     render(<ToolboxPage />);

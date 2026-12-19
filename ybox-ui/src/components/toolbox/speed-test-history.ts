@@ -3,6 +3,7 @@ import type { SpeedTestNode } from "./speed-test-api";
 
 export interface SpeedTestReport {
   id: string;
+  transport?: "proxy" | "system" | "mixed";
   rounds?: number;
   family?: string;
   streams?: number;
@@ -38,6 +39,7 @@ function isReport(value: unknown): value is SpeedTestReport {
     && typeof item.finishedAt === "number"
     && Number.isFinite(item.finishedAt)
     && typeof item.node === "string" && Object.hasOwn(routes,item.node)
+    && (item.transport == null || ["proxy","system","mixed"].includes(item.transport))
     && (item.family == null || ["auto","v4","v6"].includes(item.family))
     && typeof item.lite === "boolean"
     && typeof item.downloadMbps === "number"
@@ -77,7 +79,7 @@ export function speedReportsToJson(reports: SpeedTestReport[]): string {
 }
 
 export function speedReportsToCsv(reports: SpeedTestReport[]): string {
-  const header = "finishedAt,node,mode,downloadMbps,uploadMbps,latencyMs,jitterMs,p95Ms,downloadPeakMbps,uploadPeakMbps,downloadBytes,uploadBytes,interfaceIndex,retried,rounds,family,streams,downloadLoadedMs,uploadLoadedMs";
+  const header = "finishedAt,node,mode,downloadMbps,uploadMbps,latencyMs,jitterMs,p95Ms,downloadPeakMbps,uploadPeakMbps,downloadBytes,uploadBytes,interfaceIndex,retried,rounds,family,streams,downloadLoadedMs,uploadLoadedMs,transport";
   const rows = reports.map((report) =>
     [
       new Date(report.finishedAt).toISOString(),
@@ -91,7 +93,7 @@ export function speedReportsToCsv(reports: SpeedTestReport[]): string {
       report.downloadPeak?.toFixed(2),
       report.uploadPeak?.toFixed(2),
       report.downloadBytes, report.uploadBytes, report.interfaceIndex, Boolean(report.retried),
-      report.rounds ?? 1, report.family ?? "auto", report.streams || "auto", report.downloadLoaded, report.uploadLoaded,
+      report.rounds ?? 1, report.family ?? "auto", report.streams || "auto", report.downloadLoaded, report.uploadLoaded, report.transport,
     ].join(","),
   );
   return [header, ...rows].join("\n");

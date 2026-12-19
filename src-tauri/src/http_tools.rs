@@ -139,7 +139,7 @@ fn fake_ip(ip: IpAddr) -> bool {
 }
 
 // UDP connect selects a local interface without sending a packet.
-fn route_source(destination: SocketAddr) -> Option<IpAddr> {
+pub(crate) fn route_source(destination: SocketAddr) -> Option<IpAddr> {
     let socket = UdpSocket::bind(if destination.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -186,18 +186,7 @@ fn probe_route(
     })
 }
 
-// Only the fixed speed-test and IP providers can use a synthetic TUN destination.
-pub(crate) async fn probe_client(url: &Url, timeout: Duration) -> Result<Client, String> {
-    bound_probe_client(url, timeout, None).await
-}
-
-pub(crate) async fn bound_probe_client(
-    url: &Url,
-    timeout: Duration,
-    source: Option<IpAddr>,
-) -> Result<Client, String> {
-    speed_client(url, timeout, source, None, false).await
-}
+use crate::speed_route::{self, Mode, Path};
 
 pub(crate) async fn speed_client(
     url: &Url,
@@ -205,7 +194,8 @@ pub(crate) async fn speed_client(
     source: Option<IpAddr>,
     ipv6: Option<bool>,
     custom: bool,
-) -> Result<Client, String> {
+    mode: Mode,
+) -> Result<(Client, Path), String> {
     if custom {
         if url.scheme() != "https"
             || !url.username().is_empty()
@@ -217,6 +207,21 @@ pub(crate) async fn speed_client(
         }
     } else if !is_probe_url(url) {
         return Err("不支持的网络检测节点".into());
+    }
+    let selected = speed_route::resolve(url, mode).await?;
+    if let Some(proxy) = selected.proxy {
+        if custom {
+            return Err("自定义节点需要固定已校验的公网地址，请选择「系统路由」".into());
+        }
+        if source.is_some() || ipv6.is_some() {
+            return Err(
+                "代理服务器决定出口和目标协议。请将测速协议与网卡设为自动，或改用系统路由".into(),
+            );
+        }
+        // Only fixed HTTPS targets reach this branch. The proxy resolves the
+        // destination; resolving locally could leak DNS or pin a TUN Fake-IP.
+        let client = speed_route::proxy_client(proxy, timeout)?;
+        return Ok((client, selected.path));
     }
     let mut resolved = resolve_addresses(url).await?;
     if custom && resolved.iter().any(|a| !allowed_address(a.ip(), false)) {
@@ -266,6 +271,7 @@ pub(crate) async fn speed_client(
         .local_address(local)
         .resolve_to_addrs(url.host_str().ok_or("缺少节点地址")?, &candidates)
         .build()
+        .map(|client| (client, selected.path))
         .map_err(|error| format!("无法初始化网络检测请求：{error}"))
 }
 

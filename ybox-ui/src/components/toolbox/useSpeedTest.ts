@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "../../services/tauri";
 import { summarizeRounds, type Round } from "./speed-analysis";
-import { speedTestApi, type SpeedOptions, type SpeedProgress, type SpeedTestNode, type TransferResult, type LatencyResult } from "./speed-test-api";
+import { speedTestApi, type RouteMode, type SpeedOptions, type SpeedProgress, type SpeedTestNode, type TransferResult, type LatencyResult } from "./speed-test-api";
 
 export type Direction = "download" | "upload";
 type Stage = "latency" | Direction;
@@ -15,22 +15,36 @@ export function useSpeedTest() {
   const [node, setNode] = useState<SpeedTestNode>("domestic");
   const [binding, setBinding] = useState<{ index: number; address: string }>();
   const [settings, setSettings] = useState({
-    family: "auto", streams: 0, triple: false, custom: ["","",""] as [string,string,string],
+    mode:"auto" as RouteMode, family: "auto", streams: 0, triple: false, custom: ["","",""] as [string,string,string],
   });
   const [resolved, setResolved] = useState<SpeedTestNode>();
   const [rounds, setRounds] = useState<Round[]>([]);
   const [round, setRound] = useState(1);
   const [contract, setContract] = useState({down:"",up:""});
   const ipv6 = settings.family === "auto" ? undefined : settings.family === "v6";
-  function args(selected:SpeedTestNode): [string?,SpeedOptions?] {
-    if (settings.streams || ipv6 !== undefined || selected === "custom") {
-      return [binding?.address, { ipv6, streams: settings.streams || undefined, custom: selected === "custom" ? settings.custom : undefined }];
+  const automaticNode = useRef(true);
+  const proxyDetected = useRef(false);
+  function observeExit(cloudflare:boolean, proxy:boolean) {
+    proxyDetected.current = proxy;
+    if (cloudflare && automaticNode.current && !active.current && state === "idle") setNode("overseas");
+  }
+  function args(selected:SpeedTestNode, requireProxy = false): [string?,SpeedOptions?] {
+    const mode = requireProxy && settings.mode === "auto" ? "proxy" : settings.mode;
+    if (mode !== "auto" || settings.streams || ipv6 !== undefined || selected === "custom") {
+      return [binding?.address, { mode, ipv6, streams: settings.streams || undefined, custom: selected === "custom" ? settings.custom : undefined }];
     }
     return binding ? [binding.address] : [];
   }
-  const profileKey = (selected: SpeedTestNode) => JSON.stringify([selected, lite, binding, settings]);
+  const profileKey = (selected: SpeedTestNode, result: Round) => JSON.stringify([
+    selected, lite, binding, settings, result.path?.label, result.download.path?.label,
+    result.upload.path?.label, result.download.exit?.ip ?? result.exit?.ip,
+  ]);
   function configure(next:Partial<typeof settings>) {
     if (active.current || stopping) return;
+    if (next.mode === "proxy") {
+      setBinding(undefined);
+      next = {...next, family:"auto"};
+    }
     setSettings(old => ({...old,...next}));
     reset(node);
   }
@@ -76,6 +90,7 @@ export function useSpeedTest() {
   }
 
   function selectNode(next: SpeedTestNode) {
+    automaticNode.current = false;
     if (!active.current && !stopping && node !== next) reset(next);
   }
 
@@ -118,6 +133,7 @@ export function useSpeedTest() {
 
   async function start(selected = node) {
     if (active.current || stopping || !isTauri()) return;
+    automaticNode.current = false;
     const run: Run = { id: crypto.randomUUID(), stage: "latency" };
     active.current = run;
     const current = () => active.current === run;
@@ -143,10 +159,10 @@ export function useSpeedTest() {
       });
       if (!current()) { dispose(); return; }
       run.dispose = dispose;
-      const actual = selected === "auto" ? await speedTestApi.choose(run.id, binding?.address, ipv6) : selected;
+      const actual = selected === "auto" ? await speedTestApi.choose(run.id, binding?.address, ipv6, settings.mode) : selected;
       if (!current()) return;
       setResolved(actual);
-      const source = args(actual);
+      let source = args(actual, actual === "overseas" && settings.mode === "auto" && proxyDetected.current);
       const results:Round[] = [];
       for (let i=0; i<(settings.triple ? 3 : 1); i++) {
         if (i) {
@@ -161,6 +177,7 @@ export function useSpeedTest() {
         }
         const ping = await speedTestApi.latency(actual, run.id, ...source);
         if (!current()) return;
+        if (ping.path?.viaProxy && actual === "overseas") source = args(actual, true);
         setMetrics(ping);
         setMeasuredAt({latency:Date.now()});
         const transfer = async (stage: Direction) => {
@@ -184,7 +201,7 @@ export function useSpeedTest() {
       }
       const summary = summarizeRounds(results);
       setMetrics(summary);
-      const profile = profileKey(actual);
+      const profile = profileKey(actual, summary);
       const completedAt = Date.now();
       setPrevious(lastResults.current.get(profile));
       lastResults.current.set(profile, { ...summary, finishedAt: completedAt });
@@ -219,9 +236,9 @@ export function useSpeedTest() {
     }
     if (settings.triple) return start(node);
     const actual = resolved ?? node;
-    const source = args(actual);
+    const source = args(actual, actual === "overseas" && metrics.path?.viaProxy);
     setRetried(true);
-    const ping: LatencyResult = { latencyMs: metrics.latencyMs, jitterMs: metrics.jitterMs, samples: metrics.samples ?? 0, p95Ms:metrics.p95Ms };
+    const ping: LatencyResult = { path:metrics.path, exit:metrics.exit, latencyMs: metrics.latencyMs, jitterMs: metrics.jitterMs, samples: metrics.samples ?? 0, p95Ms:metrics.p95Ms };
     let download = metrics.download;
     const run: Run = { id: crypto.randomUUID(), stage: startStage };
     active.current = run;
@@ -255,8 +272,9 @@ export function useSpeedTest() {
       setMetrics((currentMetrics) => ({ ...currentMetrics, upload }));
       setMeasuredAt(times=>({...times,upload:Date.now()}));
       setSamples((currentSamples) => currentSamples.upload.length ? currentSamples : { ...currentSamples, upload: [upload] });
-      setRounds([{...ping, download, upload}]);
-      const profile = profileKey(actual);
+      const summary = {...ping, download, upload};
+      setRounds([summary]);
+      const profile = profileKey(actual, summary);
       const completedAt = Date.now();
       setPrevious(lastResults.current.get(profile));
       lastResults.current.set(profile, { ...ping, download, upload, finishedAt: completedAt });
@@ -276,6 +294,6 @@ export function useSpeedTest() {
     }
   }
 
-  return { settings, configure, round, rounds, resolved, contract, setContract, binding, selectBinding, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage };
+  return { observeExit, settings, configure, round, rounds, resolved, contract, setContract, binding, selectBinding, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage };
 }
 

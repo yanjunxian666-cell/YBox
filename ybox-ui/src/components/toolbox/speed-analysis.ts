@@ -28,6 +28,7 @@ export function summarizeRounds(rounds:Round[]):Round {
   };
   const p95 = rounds.flatMap(r=>r.p95Ms == null ? [] : [r.p95Ms]);
   return {
+    path:rounds.at(-1)?.path, exit:rounds.at(-1)?.exit,
     latencyMs:median(rounds.map(r=>r.latencyMs)), jitterMs:median(rounds.map(r=>r.jitterMs)),
     p95Ms:p95.length ? median(p95) : undefined, samples:median(rounds.map(r=>r.samples)),
     download:transfer("download"), upload:transfer("upload"),

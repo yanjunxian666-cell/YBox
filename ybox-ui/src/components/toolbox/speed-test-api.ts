@@ -2,13 +2,18 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../../services/tauri";
 
 export type SpeedTestNode = "domestic" | "overseas" | "beijing" | "nanjing" | "wuhan" | "shenzhen" | "custom" | "auto";
+export type RouteMode = "auto" | "proxy" | "system";
+export interface SpeedPath { viaProxy: boolean; label: string }
 export interface SpeedOptions {
+  mode?: RouteMode;
   ipv6?: boolean;
   streams?: number;
   custom?: [string,string,string];
 }
 
 export interface LatencyResult {
+  exit?: IpInfo | null;
+  path?: SpeedPath | null;
   latencyMs: number;
   jitterMs: number;
   p95Ms?: number;
@@ -16,6 +21,8 @@ export interface LatencyResult {
 }
 
 export interface TransferResult {
+  exit?: IpInfo | null;
+  path?: SpeedPath | null;
   loaded?: LatencyResult | null;
   connections?: number;
   warmupBytes?: number;
@@ -30,6 +37,7 @@ export type SpeedProgress = { runId: string } & (
 );
 
 export interface IpInfo {
+  path?: SpeedPath | null;
   ip: string;
   family: "IPv4" | "IPv6";
   country: string | null;
@@ -248,12 +256,12 @@ export const liveApi = {
 };
 
 export const speedTestApi = {
-  choose: (runId:string, source?:string, ipv6?:boolean) => desktopInvoke<SpeedTestNode>("wifi_speed_choose",{runId, source, ipv6}),
+  choose: (runId:string, source?:string, ipv6?:boolean, mode?:RouteMode) => desktopInvoke<SpeedTestNode>("wifi_speed_choose",{runId, source, ipv6, mode}),
   latency: (node: SpeedTestNode, runId: string, source?: string, options?: SpeedOptions) => desktopInvoke<LatencyResult>("wifi_speed_latency", { node, runId, source, options }),
   download: (node: SpeedTestNode, runId: string, lite: boolean, source?: string, options?: SpeedOptions) => desktopInvoke<TransferResult>("wifi_speed_download", { node, runId, lite, source, options }),
   upload: (node: SpeedTestNode, runId: string, lite: boolean, source?: string, options?: SpeedOptions) => desktopInvoke<TransferResult>("wifi_speed_upload", { node, runId, lite, source, options }),
   cancel: (runId: string) => desktopInvoke<void>("wifi_speed_cancel", { runId }),
-  ipInfo: () => desktopInvoke<IpInfo>("lookup_ip_info"),
+  ipInfo: (mode:RouteMode = "auto", source?:string, ipv6?:boolean) => desktopInvoke<IpInfo>("lookup_ip_info", {mode, source, ipv6}),
   openMap: (query: string) => desktopInvoke<void>("open_ip_map", { query }),
 };
 

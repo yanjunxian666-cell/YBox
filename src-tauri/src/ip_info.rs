@@ -1,4 +1,7 @@
-use crate::http_tools::probe_client;
+use crate::{
+    http_tools::speed_client,
+    speed_route::{Mode, Path},
+};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -13,6 +16,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpInfo {
+    pub path: Option<Path>,
     pub ip: String,
     pub family: &'static str,
     pub country: Option<String>,
@@ -50,6 +54,7 @@ fn build(
 ) -> Result<IpInfo, String> {
     let parsed = IpAddr::from_str(raw_ip.trim()).map_err(|_| "无法识别公网 IP 地址".to_owned())?;
     Ok(IpInfo {
+        path: None,
         ip: parsed.to_string(),
         family: if parsed.is_ipv4() { "IPv4" } else { "IPv6" },
         country: non_empty(country),
@@ -106,9 +111,38 @@ fn parse_ipinfo(text: &str) -> Result<IpInfo, String> {
     )
 }
 
-async fn fetch_text(raw: &str) -> Result<String, String> {
+pub(crate) fn cloudflare_exit(response: &reqwest::Response, path: Option<Path>) -> Option<IpInfo> {
+    if response.url().host_str() != Some("speed.cloudflare.com") {
+        return None;
+    }
+    let header = |key: &str| {
+        response
+            .headers()
+            .get(key)?
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    };
+    let asn = header("asn")
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .map(|s| format!("AS{s}"));
+    let mut info = build(
+        &header("cf-meta-ip")?,
+        header("country"),
+        None,
+        header("city"),
+        asn,
+        header("timezone"),
+        "Cloudflare",
+    )
+    .ok()?;
+    info.path = path;
+    Some(info)
+}
+
+async fn fetch_text(raw: &str, mode: Mode) -> Result<(String, Path), String> {
     let url = Url::parse(raw).map_err(|_| "IP 查询地址无效".to_owned())?;
-    let client = probe_client(&url, REQUEST_TIMEOUT).await?;
+    let (client, path) = speed_client(&url, REQUEST_TIMEOUT, None, None, false, mode).await?;
     let mut response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "YBox/0.1")
@@ -135,38 +169,51 @@ async fn fetch_text(raw: &str) -> Result<String, String> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-async fn lookup_ipip() -> Result<IpInfo, String> {
-    let text = fetch_text(IPIP_URL).await?;
-    parse_ipip(&text)
-}
-
-async fn lookup_ipinfo() -> Result<IpInfo, String> {
-    let text = fetch_text(IPINFO_URL).await?;
-    parse_ipinfo(&text)
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), path))
 }
 
 #[tauri::command]
-pub async fn lookup_ip_info() -> Result<IpInfo, String> {
-    // Start the fallback immediately so a slow or blocked ipip.net does not double the wait.
-    let fallback = tokio::spawn(lookup_ipinfo());
-    match lookup_ipip().await {
-        Ok(info) => {
-            fallback.abort();
-            Ok(info)
+pub async fn lookup_ip_info(
+    mode: Option<Mode>,
+    source: Option<IpAddr>,
+    ipv6: Option<bool>,
+) -> Result<IpInfo, String> {
+    let mode = mode.unwrap_or_default();
+    let url = Url::parse("https://speed.cloudflare.com/__down?bytes=0").unwrap();
+    let (client, mut path) = speed_client(&url, REQUEST_TIMEOUT, source, ipv6, false, mode).await?;
+    let response = client
+        .get(url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await;
+    if let Ok(reply) = response {
+        if reply.status().is_success() {
+            path.describe_peer(source, reply.remote_addr()).await;
+            if let Some(info) = cloudflare_exit(&reply, Some(path.clone())) {
+                return Ok(info);
+            }
         }
-        Err(first) => match fallback.await {
-            Ok(Ok(info)) => Ok(info),
-            Ok(Err(second)) => Err(format!(
-                "无法获取公网 IP 信息：ipip.net：{first}；ipinfo.io：{second}"
-            )),
-            Err(error) => Err(format!(
-                "无法获取公网 IP 信息：ipip.net：{first}；ipinfo.io：{error}"
-            )),
-        },
     }
+    if path.via_proxy || mode == Mode::Proxy || source.is_some() || ipv6.is_some() {
+        return Err(format!(
+            "{} 未能从 Cloudflare 测速节点确认出口，请检查连接后重试",
+            path.label
+        ));
+    }
+    // A fallback identifies its own destination only. Never bypass a failed proxy.
+    for raw in [IPINFO_URL, IPIP_URL] {
+        if let Ok((body, route)) = fetch_text(raw, mode).await {
+            if let Ok(mut info) = if raw == IPINFO_URL {
+                parse_ipinfo(&body)
+            } else {
+                parse_ipip(&body)
+            } {
+                info.path = Some(route);
+                return Ok(info);
+            }
+        }
+    }
+    Err("无法识别当前公网出口".into())
 }
 
 fn map_url(query: &str) -> Result<Url, String> {
@@ -291,7 +338,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires internet access"]
     async fn looks_up_public_ip_info_live() {
-        let info = lookup_ip_info().await.unwrap();
+        let info = lookup_ip_info(None, None, None).await.unwrap();
         assert!(!info.ip.is_empty());
         assert!(info.family == "IPv4" || info.family == "IPv6");
     }

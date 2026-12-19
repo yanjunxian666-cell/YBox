@@ -609,7 +609,9 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     if (state !== "completed" || finishedAt == null || !metrics.download || !metrics.upload || metrics.latencyMs == null || metrics.jitterMs == null) return;
     if (recordedAtRef.current === finishedAt) return;
     recordedAtRef.current = finishedAt;
+    const paths = new Set(rounds.flatMap(r => [r.path, r.download.path, r.upload.path]).flatMap(p => p ? [p.viaProxy] : []));
     const report: SpeedTestReport = {
+      transport: paths.size > 1 ? "mixed" : paths.has(true) ? "proxy" : paths.has(false) ? "system" : undefined,
       id: crypto.randomUUID(),
       finishedAt,
       node: resolved ?? node,
@@ -646,14 +648,26 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [command?.id]);
 
+  const [checkedAt, setCheckedAt] = useState<number>();
+  const [exitChanged, setExitChanged] = useState(false);
+  const lastExit = useRef<string | null>(null);
+  function acceptExit(info: IpInfo) {
+    setExitChanged(lastExit.current != null && lastExit.current !== info.ip);
+    lastExit.current = info.ip;
+    test.observeExit(info.source === "Cloudflare", !!info.path?.viaProxy);
+    setCheckedAt(Date.now());
+    setIpError("");
+    setIpInfo(info);
+  }
+
   async function loadIpInfo() {
     if (!native) return;
     const request = ++ipRequestId.current;
     setIpLoading(true);
     setIpError("");
     try {
-      const info = await speedTestApi.ipInfo();
-      if (request === ipRequestId.current) setIpInfo(info);
+      const info = await speedTestApi.ipInfo(settings.mode, binding?.address, settings.family === "auto" ? undefined : settings.family === "v6");
+      if (request === ipRequestId.current) acceptExit(info);
     } catch (reason) {
       if (request === ipRequestId.current) {
         setIpInfo(null);
@@ -665,9 +679,31 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
   }
 
   useEffect(() => {
+    setIpInfo(null);
     void loadIpInfo();
+    return () => { ipRequestId.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [settings.mode, settings.family, binding?.address]);
+
+  useEffect(() => {
+    if (!native || running) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible" && !ipLoading) void loadIpInfo();
+    };
+    const timer = window.setInterval(refresh, 45000);
+    window.addEventListener("focus", refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, native, ipLoading, settings.mode, settings.family, binding?.address]);
+
+  useEffect(() => {
+    if (state !== "completed" || !metrics.download?.exit) return;
+    ipRequestId.current++;
+    setIpLoading(false);
+    const last = rounds.at(-1)?.download ?? metrics.download;
+    acceptExit({...last.exit ?? metrics.download.exit, path: last.path});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finishedAt]);
 
   const ipLocation = ipInfo
     ? [ipInfo.country === "CN" ? "中国" : ipInfo.country, ipInfo.region, ipInfo.city].filter(Boolean).join(" ") || "未知"
@@ -1196,11 +1232,22 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-1.5 text-[13px] font-semibold"><Globe className="size-4 text-muted-foreground" />当前出口</h2>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">自动识别当前网络的公网出口 IP、归属地、运营商与时区。</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">使用测速节点返回的 IP 核实出口。切换代理或 VPN 后可重新识别。</p>
             </div>
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="sm" onClick={() => void loadIpInfo()} disabled={!native || ipLoading}>
+            <div className="flex flex-wrap items-center gap-1">
+              <Select aria-label="测速网络路径" className="h-8 w-40 text-xs" value={settings.mode} disabled={running || stopping}
+                onChange={e => test.configure({mode:e.target.value as typeof settings.mode})}>
+                <option value="auto">自动 · 跟随系统</option>
+                <option value="proxy">仅系统代理</option>
+                <option value="system">系统路由 · VPN / TUN</option>
+              </Select>
+              <Button variant="ghost" size="sm" onClick={() => void loadIpInfo()} disabled={!native || ipLoading || running}>
                 <RefreshCw className={cn("size-3.5", ipLoading && "animate-spin")} />重新识别
+              </Button>
+              <Button size="sm" disabled={!native || running || stopping || ipLoading}
+                onClick={() => {setCollapsed(prev=>({...prev,speed:false})); void start("overseas");
+                  document.getElementById("speed-test-panel")?.scrollIntoView?.({behavior:"smooth",block:"start"});}}>
+                <Gauge size={14} />测当前出口
               </Button>
               <button
                 type="button"
@@ -1212,6 +1259,13 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
               </button>
             </div>
           </div>
+          {!collapsed.exit && <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {ipInfo?.path && <span className="rounded-md bg-muted px-2 py-1 font-medium text-foreground">{ipInfo.path.label}</span>}
+            {exitChanged && <span className="font-medium text-warning">公网出口已变化</span>}
+            {checkedAt && ipInfo && <span>{new Date(checkedAt).toLocaleTimeString("zh-CN",{hour12:false})} 已核实</span>}
+            <span>{settings.mode === "proxy" ? "必须经过系统代理，失败不直连。" : settings.mode === "system" ? "忽略应用层代理，按系统路由发包，适用于 VPN / TUN。" : "优先按系统代理规则访问，未匹配时跟随系统路由。"}
+            测当前出口使用 Cloudflare，分流规则可能让不同网站使用不同出口。</span>
+          </div>}
           {!collapsed.exit && (!native ? (
             <p className="mt-3 rounded-xl border border-border bg-panel-subtle px-4 py-3 text-[11px] leading-5 text-muted-foreground">
               IP 信息识别需要在 YBox 桌面应用中运行。
@@ -1267,7 +1321,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
               </button>
               <div className="rounded-xl border border-border bg-panel-subtle p-3">
                 <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                  <Wifi className="size-3.5" />运营商
+                  <Wifi className="size-3.5" />{ipInfo.source === "Cloudflare" ? "自治系统 · ASN" : "运营商"}
                 </p>
                 <p className="mt-1.5 break-words text-sm font-medium">{ipInfo.isp || "未知"}</p>
               </div>
@@ -1318,6 +1372,14 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           </div>
           {!collapsed.speed && (<>
           <SpeedOptionsPanel test={test} />
+          {node === "custom" && settings.mode !== "system" && <p className="text-xs text-warning">自定义节点需要校验目标地址，请在「当前出口」选择系统路由。该模式不会使用应用层代理。</p>}
+          {(metrics.path || metrics.download?.path || metrics.upload?.path) && <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-panel-subtle px-3 py-2 text-xs">
+            {metrics.path && <span>延迟 · {metrics.path.label}</span>}
+            {metrics.download?.path && <span>下载 · {metrics.download.path.label}</span>}
+            {metrics.upload?.path && <span>上传 · {metrics.upload.path.label}</span>}
+            {metrics.download?.exit && <strong className="tabular-nums">下载出口 {metrics.download.exit.ip}</strong>}
+            {new Set(rounds.flatMap(r => [r.exit?.ip,r.download.exit?.ip]).filter(Boolean)).size > 1 && <span className="text-warning">测速期间检测到多个出口，建议检查代理分流后重测。</span>}
+          </div>}
           {!native && <p className="text-xs text-muted-foreground">网络测速需要在 YBox 桌面应用中运行。</p>}
           {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft p-3 text-xs text-danger">
             <span className="break-words">{error}</span>
@@ -1357,7 +1419,7 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[13px] font-semibold">网页测速</h3>
-            <span className="text-[11px] text-muted-foreground">{binding ? "网卡 #" + binding.index : "系统路由"} · 下行青色 · 上行紫色</span>
+            <span className="text-[11px] text-muted-foreground">{binding ? "网卡 #" + binding.index : settings.mode === "proxy" ? "仅系统代理" : settings.mode === "system" ? "系统路由" : "自动跟随系统"} · 下行青色 · 上行紫色</span>
           </div>
           <div className="grid grid-cols-2 gap-3 @min-[780px]:grid-cols-[minmax(260px,0.95fr)_minmax(154px,0.53fr)_minmax(0,1fr)]">
             <div className="col-span-2 flex min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-panel p-3 @min-[500px]:col-span-1 @min-[500px]:row-span-2">

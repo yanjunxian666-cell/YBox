@@ -49,8 +49,8 @@ describe("speed-test-history", () => {
     const json = JSON.parse(speedReportsToJson([report("a")])) as { reports: SpeedTestReport[] };
     expect(json.reports[0].downloadMbps).toBe(56.78);
     const lines = speedReportsToCsv([report("a"), report("b", { node: "overseas", lite: true, latencyMs: 30 })]).split("\n");
-    expect(lines[0]).toBe("finishedAt,node,mode,downloadMbps,uploadMbps,latencyMs,jitterMs,p95Ms,downloadPeakMbps,uploadPeakMbps,downloadBytes,uploadBytes,interfaceIndex,retried,rounds,family,streams,downloadLoadedMs,uploadLoadedMs");
-    expect(lines[1]).toBe("2023-11-14T22:13:20.000Z,domestic,standard,56.78,12.34,23.45,1.20,,,,,,,false,1,auto,auto,,");
+    expect(lines[0]).toBe("finishedAt,node,mode,downloadMbps,uploadMbps,latencyMs,jitterMs,p95Ms,downloadPeakMbps,uploadPeakMbps,downloadBytes,uploadBytes,interfaceIndex,retried,rounds,family,streams,downloadLoadedMs,uploadLoadedMs,transport");
+    expect(lines[1]).toBe("2023-11-14T22:13:20.000Z,domestic,standard,56.78,12.34,23.45,1.20,,,,,,,false,1,auto,auto,,,");
     expect(lines[2]).toContain(",overseas,lite,");
   });
 });

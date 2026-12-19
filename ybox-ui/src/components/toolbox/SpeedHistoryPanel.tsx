@@ -178,6 +178,7 @@ export function SpeedHistoryPanel({ reports: all, onRemove, onClear, collapsed =
                   <span className="tabular-nums">上传 {report.uploadMbps.toFixed(2)} Mbps</span>
                   <span className="tabular-nums">HTTP {report.latencyMs.toFixed(2)} ms</span>
                   {report.p95Ms!=null&&<span>P95 {report.p95Ms.toFixed(2)} ms</span>}
+                  {report.transport && <span>{{proxy:"系统代理",system:"系统路由",mixed:"分流"}[report.transport]}</span>}
                   {report.rounds === 3 && <span>三轮中位数</span>}
                   {report.family && report.family !== "auto" && <span>IP{report.family}</span>}
                   {report.downloadLoaded != null && report.uploadLoaded != null && <span>负载延迟 ↓ {report.downloadLoaded.toFixed(2)} / ↑ {report.uploadLoaded.toFixed(2)} ms</span>}

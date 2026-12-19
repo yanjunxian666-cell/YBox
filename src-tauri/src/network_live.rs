@@ -208,6 +208,7 @@ mod win {
                     ),
                     kind: match row.Type {
                         71 => "Wi-Fi",
+                        53 | 131 | 23 => "隧道或点对点接口",
                         6 => "以太网",
                         _ => "其他接口",
                     },
@@ -272,6 +273,22 @@ pub async fn adapter_details(index: u32) -> Result<serde_json::Value, String> {
         }
         serde_json::from_slice(&output.stdout).map_err(|_| "网卡信息不可用".into())
     }
+}
+
+pub(crate) async fn route_name(source: IpAddr) -> Option<String> {
+    let adapter = network_adapters()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|a| a.addresses.contains(&source))?;
+    let kind = if adapter.kind == "隧道或点对点接口" {
+        "VPN / TUN 候选接口"
+    } else if adapter.software {
+        "虚拟接口"
+    } else {
+        adapter.kind
+    };
+    Some(format!("{} · {}", adapter.name, kind))
 }
 
 #[derive(Default)]

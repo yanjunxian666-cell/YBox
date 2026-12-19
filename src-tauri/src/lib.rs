@@ -15,6 +15,7 @@ mod redis_store;
 pub(crate) use error::AppResult;
 mod security;
 mod speed_test;
+mod speed_route;
 mod storage;
 mod testing_storage;
 
