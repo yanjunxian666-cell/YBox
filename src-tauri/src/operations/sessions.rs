@@ -492,7 +492,13 @@ async fn ssh_command(
         .arg(port.to_string());
     option(&mut cmd, format!("User={}", server.username));
     option(&mut cmd, format!("ConnectTimeout={}", o.timeout));
-    option(&mut cmd, format!("ServerAliveInterval={}", o.heartbeat));
+    // 本地端口转发默认启用保活，服务器断开后可及时发现并清理失效隧道。
+    let heartbeat = if matches!(purpose, Purpose::Forward(_)) {
+        o.heartbeat.max(15)
+    } else {
+        o.heartbeat
+    };
+    option(&mut cmd, format!("ServerAliveInterval={heartbeat}"));
     option(&mut cmd, "NumberOfPasswordPrompts=1");
     option(
         &mut cmd,

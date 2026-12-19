@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener},
     path::Path,
     process::Stdio,
@@ -424,7 +424,13 @@ pub async fn inspect_certificate(url: String) -> Result<CertificateResult, Strin
 }
 
 #[derive(Default)]
-pub struct TunnelManager(Mutex<HashMap<u16, (Tunnel, Child)>>);
+pub struct TunnelManager(Mutex<TunnelState>);
+
+#[derive(Default)]
+struct TunnelState {
+    tunnels: HashMap<u16, (Tunnel, Child)>,
+    starting: HashSet<u16>,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,15 +448,19 @@ fn active_tunnels(entries: &mut HashMap<u16, (Tunnel, Child)>) {
 fn available_listen_address(local_port: u16) -> Result<SocketAddrV4, String> {
     let listen = SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port);
     let _probe =
-        TcpListener::bind(listen).map_err(|_| format!("本地端口 {local_port} 已被占用"))?;
+        TcpListener::bind(listen).map_err(|_| format!("本地端口 {local_port} 已被其他程序占用"))?;
     Ok(listen)
 }
 
 #[tauri::command]
 pub async fn list_ssh_tunnels(manager: State<'_, TunnelManager>) -> Result<Vec<Tunnel>, String> {
-    let mut entries = manager.0.lock().await;
-    active_tunnels(&mut entries);
-    let mut tunnels: Vec<_> = entries.values().map(|(tunnel, _)| tunnel.clone()).collect();
+    let mut state = manager.0.lock().await;
+    active_tunnels(&mut state.tunnels);
+    let mut tunnels: Vec<_> = state
+        .tunnels
+        .values()
+        .map(|(tunnel, _)| tunnel.clone())
+        .collect();
     tunnels.sort_by_key(|tunnel| tunnel.local_port);
     Ok(tunnels)
 }
@@ -460,11 +470,14 @@ pub async fn stop_ssh_tunnel(
     manager: State<'_, TunnelManager>,
     local_port: u16,
 ) -> Result<(), String> {
-    if let Some((_, mut child)) = manager.0.lock().await.remove(&local_port) {
-        child
-            .kill()
-            .await
-            .map_err(|error| format!("停止 SSH 转发失败：{error}"))?;
+    let entry = manager.0.lock().await.tunnels.remove(&local_port);
+    if let Some((_, mut child)) = entry {
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            child
+                .kill()
+                .await
+                .map_err(|error| format!("停止 SSH 转发失败：{error}"))?;
+        }
     }
     Ok(())
 }
@@ -482,18 +495,43 @@ pub async fn start_ssh_tunnel(
     if local_port == 0 || target_port == 0 {
         return Err("请输入有效的本地端口和目标端口".into());
     }
-    let mut entries = manager.0.lock().await;
-    active_tunnels(&mut entries);
-    if entries.contains_key(&local_port) {
-        return Err(format!("本地端口 {local_port} 已被占用"));
+    {
+        let mut state = manager.0.lock().await;
+        active_tunnels(&mut state.tunnels);
+        if state.tunnels.contains_key(&local_port) {
+            return Err(format!(
+                "本地端口 {local_port} 已在转发中，请先停止或更换端口"
+            ));
+        }
+        if !state.starting.insert(local_port) {
+            return Err(format!("本地端口 {local_port} 正在启动转发，请稍候"));
+        }
     }
+    let result = spawn_tunnel(&endpoint, local_port, &target_host, target_port).await;
+    let mut state = manager.0.lock().await;
+    state.starting.remove(&local_port);
+    match result {
+        Ok((tunnel, child)) => {
+            state.tunnels.insert(local_port, (tunnel.clone(), child));
+            Ok(tunnel)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn spawn_tunnel(
+    endpoint: &SshEndpoint,
+    local_port: u16,
+    target_host: &str,
+    target_port: u16,
+) -> Result<(Tunnel, Child), String> {
     let listen = available_listen_address(local_port)?;
     let forwarding = format!(
         "127.0.0.1:{local_port}:{}:{target_port}",
-        sftp_host(&target_host)
+        sftp_host(target_host)
     );
     let mut command =
-        sessions::background(&endpoint, sessions::Purpose::Forward(forwarding)).await?;
+        sessions::background(endpoint, sessions::Purpose::Forward(forwarding)).await?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -547,12 +585,11 @@ pub async fn start_ssh_tunnel(
     }
     let tunnel = Tunnel {
         local_port,
-        ssh_host: endpoint.host,
-        target_host,
+        ssh_host: endpoint.host.clone(),
+        target_host: target_host.to_owned(),
         target_port,
     };
-    entries.insert(local_port, (tunnel.clone(), child));
-    Ok(tunnel)
+    Ok((tunnel, child))
 }
 
 #[cfg(test)]
