@@ -35,6 +35,10 @@ export default function EmbeddedTerminal({
   const disconnect = useRef(() => {});
   useEffect(() => {
     const el = host.current!;
+    setStatus("正在启动");
+    setEnded(false);
+    setError("");
+    setSelected(false);
     const initialTheme = terminalThemeOption(useWorkspace.getState().terminalTheme);
     const term = new Terminal({
       fontFamily: getComputedStyle(el).getPropertyValue("--code-family").trim() || "Consolas, monospace",
@@ -175,14 +179,20 @@ export default function EmbeddedTerminal({
     setFont(next);
     refit.current();
   };
+  const running = status === "运行中";
+  const failed = Boolean(error);
   return (
     <div className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-3 text-xs">
         <span className="mr-auto flex min-w-0 items-center gap-2 text-muted-foreground">
           <span
             aria-hidden
-            className="size-1.5 shrink-0 rounded-full"
-            style={{ background: themeOption.preview.accent, boxShadow: `0 0 8px ${themeOption.preview.accent}` }}
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              failed && "bg-danger",
+              !failed && !running && "bg-muted-foreground/50",
+            )}
+            style={running ? { background: themeOption.preview.accent, boxShadow: `0 0 8px ${themeOption.preview.accent}` } : undefined}
           />
           <span className="truncate">
             {status} · {tab.endpoint.host}
