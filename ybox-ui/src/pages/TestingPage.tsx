@@ -1,7 +1,7 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
   Activity, ArrowLeft, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code, Cookie, Copy, Download, Eraser, FileCode, FileText,
-  FlaskConical, FolderOpen, Gauge, History, ListChecks, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Variable,
+  FlaskConical, FolderOpen, Gauge, History, ListChecks, LoaderCircle, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Variable, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -115,6 +115,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [caseOpen, setCaseOpen] = useState(false);
   const [caseName, setCaseName] = useState("");
   const [caseGroup, setCaseGroup] = useState<CaseGroup>("positive");
+  const [caseError, setCaseError] = useState("");
   const [assertions, setAssertions] = useState<Assertion[]>(() => [newAssertion("status")]);
   const [extractions, setExtractions] = useState<Extraction[]>([]);
   const [testRun, setTestRun] = useState<TestRun | null>(null);
@@ -137,6 +138,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const [codeLang, setCodeLang] = useState<CodeLanguage>("curl");
   const [codeText, setCodeText] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
   const [history, setHistory] = useState<RequestHistoryEntry[]>(() => readRequestHistory().map((entry) => ({ ...entry, url: maskUrl(entry.url) })));
   const [cookieOpen, setCookieOpen] = useState(false);
   const [cookieTab, setCookieTab] = useState<"jar" | "request">("request");
@@ -155,6 +157,10 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const visibleSavedRequests = savedRequests.filter((entry) => {
     const search = collectionSearch.trim().toLowerCase();
     return !search || `${entry.name} ${entry.draft.method} ${entry.draft.url}`.toLowerCase().includes(search);
+  });
+  const visibleHistory = history.filter((entry) => {
+    const search = historySearch.trim().toLowerCase();
+    return !search || `${entry.name} ${entry.method} ${entry.url}`.toLowerCase().includes(search);
   });
 
   const updateEnvironmentState = (next: EnvironmentState): Promise<boolean> => {
@@ -185,15 +191,27 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   useEffect(() => {
     if (!visible || view !== "request") return;
     const onShortcut = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      if (event.defaultPrevented || event.isComposing) return;
       if (!(event.target instanceof Node) || !testingRoot.current?.contains(event.target)) return;
-      if (caseOpen || importOpen || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      event.preventDefault();
-      requestForm.current?.requestSubmit();
+      if (caseOpen || importOpen || saveOpen || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.key.toLowerCase() === "s" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        if (draft.url.trim()) {
+          setSaveName(requestName(draft));
+          setSaveOpen(true);
+        } else {
+          toast.info("请先填写请求 URL");
+        }
+        return;
+      }
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        requestForm.current?.requestSubmit();
+      }
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
-  }, [visible, view, caseOpen, importOpen]);
+  }, [visible, view, caseOpen, importOpen, saveOpen, draft]);
 
   const addDraft = (next = newDraft()) => {
     setDrafts((current) => [...current, next]);
@@ -603,6 +621,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const openCaseDialog = () => {
     setCaseName(requestName(draft));
     setCaseGroup("positive");
+    setCaseError("");
     setExtractions([]);
     setCaseOpen(true);
   };
@@ -611,6 +630,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
     try {
       const name = caseName.trim();
       if (!name) throw new Error("请输入用例名称。");
+      if (!draft.url.trim()) throw new Error("请先填写请求地址。");
       if (cases.length >= 500) throw new Error("测试用例已达到 500 条上限，请先删除部分用例。");
       const checked = getCheckedAssertions();
       const extractionError = validateExtractions(extractions);
@@ -631,11 +651,12 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         expectedDurationMs: durationAssertion?.type === "duration" ? Math.round(Number(durationAssertion.maxMs)) : undefined,
       };
       if (await persistCases([next, ...cases])) {
+        setCaseError("");
         setCaseOpen(false);
         toast.success("已保存测试用例");
       }
     } catch (error) {
-      toast.error(message(error));
+      setCaseError(message(error));
     }
   };
 
@@ -810,19 +831,36 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                     </Dropdown.Content>
                   </Dropdown.Portal>
                 </Dropdown.Root>
-                <input
-                  ref={urlInput}
-                  aria-label="请求 URL"
-                  placeholder="输入请求 URL，或粘贴 cURL"
-                  spellCheck={false}
-                  className="h-9 min-w-0 flex-1 bg-transparent px-3 text-xs outline-none placeholder:text-muted-foreground"
-                  value={draft.url}
-                  onChange={(event) => updateDraft({ url: event.target.value })}
-                  onPaste={paste}
-                />
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    ref={urlInput}
+                    aria-label="请求 URL"
+                    placeholder="输入请求 URL，或粘贴 cURL"
+                    spellCheck={false}
+                    className="h-9 w-full min-w-0 bg-transparent pr-8 pl-3 text-xs outline-none placeholder:text-muted-foreground"
+                    value={draft.url}
+                    onChange={(event) => updateDraft({ url: event.target.value })}
+                    onPaste={paste}
+                  />
+                  {draft.url && (
+                    <button
+                      type="button"
+                      aria-label="清空 URL"
+                      title="清空 URL"
+                      onClick={() => {
+                        updateDraft({ url: "" });
+                        urlInput.current?.focus();
+                      }}
+                      className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <Button type="submit" variant="default" className="h-9 gap-1.5 px-3" aria-keyshortcuts="Control+Enter Meta+Enter" title="发送请求（Ctrl+Enter）" disabled={Boolean(loadingId) || batchRunning || !draft.url.trim()}>
-                <Send className="size-3.5" />发送
+              <Button type="submit" variant="default" className="h-9 gap-1.5 px-3" aria-keyshortcuts="Control+Enter Meta+Enter" title="发送请求（Ctrl+Enter，地址栏按 Enter 也可发送）" disabled={Boolean(loadingId) || batchRunning || !draft.url.trim()}>
+                {loadingId === draft.id ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                {loadingId === draft.id ? "发送中…" : "发送"}
               </Button>
               <Dropdown.Root>
                 <Dropdown.Trigger asChild><Button className="h-9" aria-label="更多请求操作">更多</Button></Dropdown.Trigger>
@@ -848,7 +886,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                       <FileCode className="size-3.5" />导出 cURL
                     </Dropdown.Item>
                     <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={openSaveRequest}>
-                      <Bookmark className="size-3.5" />保存
+                      <Bookmark className="size-3.5" />保存<span className="ml-auto pl-3 text-[10px] font-normal text-muted-foreground">Ctrl+S</span>
                     </Dropdown.Item>
                     <Dropdown.Item className={menuItemClass} onSelect={() => setCollectionOpen(true)}>
                       <FolderOpen className="size-3.5" />我的集合
@@ -866,7 +904,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
                       <Copy className="size-3.5" />复制到新标签
                     </Dropdown.Item>
                     <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />
-                    <Dropdown.Item className={menuItemClass} onSelect={() => setHistoryOpen(true)}>
+                    <Dropdown.Item className={menuItemClass} onSelect={() => { setHistorySearch(""); setHistoryOpen(true); }}>
                       <History className="size-3.5" />请求历史
                     </Dropdown.Item>
                     <Dropdown.Item className={menuItemClass} onSelect={openCookies}>
@@ -952,7 +990,14 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
           progress={suiteProgress}
           runOptions={runOptions}
           onRunOptionsChange={setRunOptions}
-          onAdd={() => draft.url.trim() ? openCaseDialog() : setView("request")}
+          onAdd={() => {
+            if (!draft.url.trim()) {
+              toast.info("请先在 API 请求页填写请求地址");
+              setView("request");
+              return;
+            }
+            openCaseDialog();
+          }}
           onOpen={(entry) => {
             addDraft({ ...entry.draft, id: crypto.randomUUID(), name: entry.name });
             setAssertions(cloneAssertions(caseAssertions(entry)));
@@ -1048,27 +1093,35 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
       </Modal>
       <Modal
         open={historyOpen}
-        onOpenChange={setHistoryOpen}
+        onOpenChange={(open) => { setHistoryOpen(open); if (!open) setHistorySearch(""); }}
         title="请求历史"
         className="max-w-lg"
         footer={history.length ? <Button variant="danger-ghost" onClick={clearHistory}>清空历史</Button> : undefined}
       >
         {history.length ? (
-          <ul className="max-h-80 space-y-2 overflow-auto">
-            {history.map((entry) => (
-              <li key={entry.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <MethodLabel method={entry.method} />
-                    <span className="truncate font-medium">{entry.name}</span>
-                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{new Date(entry.at).toLocaleString("zh-CN")}</span>
-                  </div>
-                  <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{entry.url}</p>
-                </div>
-                <Button size="sm" onClick={() => restoreHistory(entry)}>恢复</Button>
-              </li>
-            ))}
-          </ul>
+          <>
+            <div className="relative mb-3">
+              <Search className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
+              <Input type="search" className="h-8 pl-8" aria-label="搜索请求历史" placeholder="搜索名称、方法或 URL" value={historySearch} maxLength={256} onChange={(event) => setHistorySearch(event.target.value)} />
+            </div>
+            {visibleHistory.length ? (
+              <ul className="max-h-80 space-y-2 overflow-auto">
+                {visibleHistory.map((entry) => (
+                  <li key={entry.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <MethodLabel method={entry.method} />
+                        <span className="truncate font-medium">{entry.name}</span>
+                        <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{new Date(entry.at).toLocaleString("zh-CN")}</span>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{entry.url}</p>
+                    </div>
+                    <Button size="sm" onClick={() => restoreHistory(entry)}>恢复</Button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="py-6 text-center text-xs text-muted-foreground">没有匹配的历史记录</p>}
+          </>
         ) : <p className="py-6 text-center text-xs text-muted-foreground">暂无请求历史，发送请求后会自动记录。</p>}
       </Modal>
       <Modal
@@ -1133,20 +1186,42 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         </div>
         {variableError && <p className="mt-2 text-xs text-danger" role="alert">{variableError}</p>}
       </Modal>
-      <Modal open={caseOpen} onOpenChange={setCaseOpen} title="保存测试用例" description="用例保存在当前设备，授权字段会从用例中移除。" className="max-w-xl" footer={<Button variant="default" onClick={() => void saveCase()}>保存用例</Button>}>
-        <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={caseName} onChange={(event) => setCaseName(event.target.value)} /></label>
+      <Modal
+        open={caseOpen}
+        onOpenChange={(open) => { setCaseOpen(open); if (!open) setCaseError(""); }}
+        title="保存测试用例"
+        description="用例保存在当前设备，授权字段会从用例中移除。"
+        className="max-w-xl"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCaseOpen(false)}>取消</Button>
+            <Button variant="default" onClick={() => void saveCase()}>保存用例</Button>
+          </>
+        }
+      >
+        <div className="mb-4 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-xs">
+          <div className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+            <span className="shrink-0">当前请求</span>
+            <MethodLabel method={draft.method} />
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-normal text-muted-foreground" title={draft.url}>{draft.url || "未填写请求地址"}</span>
+          </div>
+          <p className="mt-1.5 text-[11px] leading-5 text-muted-foreground">将保存当前 API 请求草稿；授权信息与凭据字段会从用例中移除，可在下方配置断言与变量提取。</p>
+        </div>
+        <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={caseName} onChange={(event) => setCaseName(event.target.value)} placeholder="例如：登录成功返回 token" /></label>
         <label className="mb-4 grid gap-2 text-xs">用例分组
           <Select value={caseGroup} onChange={(event) => setCaseGroup(event.target.value as CaseGroup)}>
             {caseGroups.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </Select>
         </label>
         <div className="mb-4">
+          <h3 className="mb-2 text-xs font-semibold">断言</h3>
           <AssertionEditor assertions={assertions} onChange={setAssertions} />
         </div>
         <div>
           <h3 className="mb-2 text-xs font-semibold">后置变量提取（可选）</h3>
           <ExtractionEditor extractions={extractions} onChange={setExtractions} />
         </div>
+        {caseError && <p className="mt-3 text-xs text-danger" role="alert">{caseError}</p>}
       </Modal>
     </section>
   );

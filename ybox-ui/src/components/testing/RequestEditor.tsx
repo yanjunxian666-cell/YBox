@@ -66,8 +66,40 @@ export function PanelTabs<T extends string>({ tabs, active, onChange }: {
   );
 }
 
+function urlQueryPairs(url: string): Array<[string, string]> {
+  const trimmed = url.trim();
+  const hashIndex = trimmed.indexOf("#");
+  const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex < 0) return [];
+  const query = beforeHash.slice(queryIndex + 1);
+  return query ? [...new URLSearchParams(query).entries()] : [];
+}
+
+function splitUrlQuery(url: string) {
+  const trimmed = url.trim();
+  const hashIndex = trimmed.indexOf("#");
+  const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+  const hash = hashIndex >= 0 ? trimmed.slice(hashIndex) : "";
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex < 0) return { base: trimmed, pairs: [] as Array<[string, string]> };
+  const base = beforeHash.slice(0, queryIndex);
+  const query = beforeHash.slice(queryIndex + 1);
+  return { base: base + hash, pairs: query ? [...new URLSearchParams(query).entries()] : [] };
+}
+
 export function RequestDetails({ draft, update }: { draft: RequestDraft; update: (patch: Partial<RequestDraft>) => void }) {
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("params");
+  const queryPairs = urlQueryPairs(draft.url);
+  const importQueryParams = () => {
+    const { base, pairs } = splitUrlQuery(draft.url);
+    if (!pairs.length) return;
+    update({
+      url: base,
+      params: [...pairs.map(([name, value]) => newField(name, value)), ...draft.params, newField()],
+    });
+    toast.success(`已导入 ${pairs.length} 个 URL 参数`);
+  };
   const countFields = (fields: Field[]) => fields.filter(({ enabled, name }) => enabled && name.trim()).length || undefined;
   const bodyBadge = draft.bodyType === "none" ? undefined
     : draft.method === "GET" || draft.method === "HEAD" ? "不发送"
@@ -90,7 +122,17 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
     <div className="flex h-full min-h-0 flex-col">
       <PanelTabs tabs={sections.map((tab) => ({ ...tab, badge: badges[tab.id] }))} active={section} onChange={setSection} />
       <div className="min-h-0 flex-1 overflow-auto">
-        {section === "params" && <Fields title="参数列表" fields={draft.params} onChange={(params) => update({ params })} />}
+        {section === "params" && (
+          <>
+            {queryPairs.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-panel-subtle/70 px-3 py-2 text-[11px] text-muted-foreground">
+                <span>URL 中包含 {queryPairs.length} 个查询参数</span>
+                <Button size="sm" variant="secondary" onClick={importQueryParams}>导入到参数列表</Button>
+              </div>
+            )}
+            <Fields title="参数列表" fields={draft.params} onChange={(params) => update({ params })} />
+          </>
+        )}
         {section === "headers" && <Fields title="请求头列表" fields={draft.headers} onChange={(headers) => update({ headers })} />}
         {section === "body" && <RequestBodyEditor draft={draft} update={update} />}
         {section === "auth" && (
@@ -163,6 +205,15 @@ function RequestBodyEditor({ draft, update }: { draft: RequestDraft; update: (pa
     ? '{\n  "key": "value"\n}'
     : draft.bodyType === "xml" ? "<item>value</item>" : "输入请求体";
 
+  const formatJson = () => {
+    try {
+      update({ body: JSON.stringify(JSON.parse(draft.body), null, 2) });
+      toast.success("已格式化 JSON");
+    } catch {
+      toast.error("请求体不是有效的 JSON，无法格式化");
+    }
+  };
+
   return (
     <div className="flex min-h-full flex-col">
       <div className="flex shrink-0 items-center gap-1 px-3 py-3 text-xs">
@@ -190,6 +241,9 @@ function RequestBodyEditor({ draft, update }: { draft: RequestDraft; update: (pa
             </Dropdown.Content>
           </Dropdown.Portal>
         </Dropdown.Root>
+        {draft.bodyType === "json" && (
+          <Button size="sm" variant="ghost" className="ml-auto" disabled={!draft.body.trim()} onClick={formatJson}>格式化 JSON</Button>
+        )}
       </div>
       {draft.bodyType !== "none" && (draft.method === "GET" || draft.method === "HEAD") && (
         <p className="px-3 pb-3 text-xs text-muted-foreground">GET 和 HEAD 请求使用 URL 参数。</p>
@@ -270,19 +324,64 @@ function BodyFileEditor({ file, onChange }: { file: RequestDraft["bodyFile"]; on
   );
 }
 
+function parseKeyValueText(text: string): Array<[string, string]> {
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+  const pieces = normalized.includes("\n")
+    ? normalized.split("\n")
+    : normalized.includes("&")
+      ? normalized.split("&")
+      : normalized.split(";");
+  const result: Array<[string, string]> = [];
+  for (const piece of pieces) {
+    const line = piece.trim();
+    if (!line) continue;
+    const colon = line.indexOf(":");
+    const equals = line.indexOf("=");
+    const delimiter = equals >= 0 && (colon < 0 || equals < colon) ? "=" : colon >= 0 ? ":" : "";
+    if (!delimiter) {
+      result.push([line, ""]);
+      continue;
+    }
+    const index = delimiter === "=" ? equals : colon;
+    const name = line.slice(0, index).trim();
+    const value = line.slice(index + 1).trim();
+    if (name || value) result.push([name, value]);
+  }
+  return result;
+}
+
 function Fields({ title, fields, onChange }: { title: string; fields: Field[]; onChange: (fields: Field[]) => void }) {
+  const tableRef = useRef<HTMLTableElement>(null);
   const rows = fields.length ? fields : [{ id: "first", enabled: true, name: "", value: "" }];
-  const update = (id: string, patch: Partial<Field>) => onChange(rows.map((field) => field.id === id ? { ...field, ...patch } : field));
+  const update = (id: string, patch: Partial<Field>) => {
+    const next = rows.map((field) => field.id === id ? { ...field, ...patch } : field);
+    const target = next.find((field) => field.id === id);
+    const isLast = rows[rows.length - 1]?.id === id;
+    const hasContent = Boolean(target && (target.name.trim() || target.value.trim()));
+    // 在最后一行输入内容时自动追加空行，连续录入无需反复点击“添加”。
+    onChange(isLast && hasContent ? [...next, newField()] : next);
+  };
+  const focusRowKey = (rowNumber: number) => {
+    requestAnimationFrame(() => {
+      tableRef.current?.querySelector<HTMLInputElement>(`input[aria-label="第 ${rowNumber} 项键"]`)?.focus();
+    });
+  };
+  const appendRow = () => {
+    const next = [...rows, newField()];
+    onChange(next);
+    focusRowKey(next.length);
+  };
   return (
     <>
       <div className="flex min-h-11 items-center justify-between gap-2 px-3">
         <span className="text-xs text-muted-foreground">{title}</span>
         <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={() => onChange([...rows, newField()])}><Plus className="size-3.5" />添加</Button>
+          <Button variant="ghost" size="sm" onClick={appendRow}><Plus className="size-3.5" />添加</Button>
           <Button variant="ghost" size="icon-sm" title="清空列表" aria-label={`清空${title}`} disabled={!fields.length} onClick={() => onChange([])}><Trash2 className="size-3.5" /></Button>
         </div>
       </div>
-      <table className="w-full table-fixed border-separate border-spacing-0 text-xs">
+      <table ref={tableRef} className="w-full table-fixed border-separate border-spacing-0 text-xs">
         <thead className="sticky top-0 z-10 text-left font-medium text-muted-foreground">
           <tr className="bg-panel-subtle [&>th]:border-y [&>th]:border-border">
             <th className="w-9" scope="col"><span className="sr-only">启用</span></th>
@@ -295,8 +394,48 @@ function Fields({ title, fields, onChange }: { title: string; fields: Field[]; o
           {rows.map((field, index) => (
             <tr key={field.id} className="hover:bg-panel-subtle [&>td]:border-b [&>td]:border-border">
               <td className="text-center"><input type="checkbox" aria-label={`启用第 ${index + 1} 项`} checked={field.enabled} onChange={(event) => update(field.id, { enabled: event.target.checked })} className="accent-primary" /></td>
-              <td className="border-l border-border"><FieldInput aria-label={`第 ${index + 1} 项键`} value={field.name} placeholder="键" onChange={(event) => update(field.id, { name: event.target.value })} /></td>
-              <td className="border-l border-border"><FieldInput aria-label={`第 ${index + 1} 项值`} value={field.value} placeholder="值" onChange={(event) => update(field.id, { value: event.target.value })} /></td>
+              <td className="border-l border-border">
+                <FieldInput
+                  aria-label={`第 ${index + 1} 项键`}
+                  value={field.name}
+                  placeholder="键"
+                  onChange={(event) => update(field.id, { name: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    event.currentTarget.closest("tr")?.querySelectorAll<HTMLInputElement>("input")[2]?.focus();
+                  }}
+                  onPaste={(event) => {
+                    const text = event.clipboardData.getData("text/plain");
+                    if (!text || !/[\n&=:]/.test(text)) return;
+                    const parsed = parseKeyValueText(text);
+                    if (!parsed.length) return;
+                    event.preventDefault();
+                    const next = rows.map((entry) => entry.id === field.id ? { ...entry, enabled: true, name: parsed[0][0], value: parsed[0][1] } : entry);
+                    const extra = parsed.slice(1).map(([name, value]) => newField(name, value));
+                    onChange([...next, ...extra, newField()]);
+                    focusRowKey(next.length + extra.length + 1);
+                  }}
+                />
+              </td>
+              <td className="border-l border-border">
+                <FieldInput
+                  aria-label={`第 ${index + 1} 项值`}
+                  value={field.value}
+                  placeholder="值"
+                  onChange={(event) => update(field.id, { value: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    if (index < rows.length - 1) {
+                      event.currentTarget.closest("tr")?.nextElementSibling?.querySelector<HTMLInputElement>('input[aria-label$="项键"]')?.focus();
+                      return;
+                    }
+                    if (!field.name.trim() && !field.value.trim()) return;
+                    appendRow();
+                  }}
+                />
+              </td>
               <td className="text-center"><Button variant="ghost" size="icon-sm" aria-label={`移除第 ${index + 1} 项`} onClick={() => onChange(fields.filter(({ id }) => id !== field.id))}><X className="size-3" /></Button></td>
             </tr>
           ))}
@@ -633,6 +772,20 @@ export function HeadersTable({ headers }: { headers: Header[] }) {
   );
 }
 
+function draftTabLabel(draft: RequestDraft) {
+  const name = draft.name.trim();
+  if (name) return name;
+  const url = draft.url.trim();
+  if (!url || /^curl(?:\.exe)?\s/i.test(url)) return "未命名";
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    return `${parsed.host}${path}`.slice(0, 40);
+  } catch {
+    return url.replace(/^https?:\/\//i, "").slice(0, 40) || "未命名";
+  }
+}
+
 export function RequestStrip({ drafts, activeId, loadingId, onOpen, onClose, onAdd }: {
   drafts: RequestDraft[];
   activeId: string;
@@ -643,23 +796,37 @@ export function RequestStrip({ drafts, activeId, loadingId, onOpen, onClose, onA
 }) {
   return (
     <div role="group" aria-label="已打开的请求" className="flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-panel px-3">
-      {drafts.map((draft) => (
-        <div
-          key={draft.id}
-          className={cn(
-            "flex h-8 max-w-52 shrink-0 items-center rounded-lg border transition-colors",
-            draft.id === activeId ? "border-border bg-panel-subtle/70 shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/50",
-          )}
-        >
-          <button type="button" className="flex h-full min-w-0 items-center gap-2 px-2.5 text-xs" aria-current={draft.id === activeId ? "page" : undefined} onClick={() => onOpen(draft.id)}>
-            <MethodLabel method={draft.method} /><span className="truncate font-medium" title={draft.name || "未命名"}>{draft.name || "未命名"}</span>
-            {loadingId === draft.id && <LoaderCircle className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="正在发送" role="img" />}
-          </button>
-          <Button variant="ghost" size="icon-sm" disabled={loadingId === draft.id} title="关闭请求" aria-label={`关闭请求 ${draft.name || "未命名"}`} onClick={() => onClose(draft.id)} className="mr-0.5 size-6">
-            <X className="size-3.5" />
-          </Button>
-        </div>
-      ))}
+      {drafts.map((draft) => {
+        const label = draftTabLabel(draft);
+        return (
+          <div
+            key={draft.id}
+            className={cn(
+              "flex h-8 max-w-52 shrink-0 items-center rounded-lg border transition-colors",
+              draft.id === activeId ? "border-border bg-panel-subtle/70 shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/50",
+            )}
+          >
+            <button
+              type="button"
+              className="flex h-full min-w-0 items-center gap-2 px-2.5 text-xs"
+              aria-current={draft.id === activeId ? "page" : undefined}
+              title={draft.name.trim() || draft.url.trim() || "未命名"}
+              onClick={() => onOpen(draft.id)}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                onClose(draft.id);
+              }}
+            >
+              <MethodLabel method={draft.method} /><span className="truncate font-medium">{label}</span>
+              {loadingId === draft.id && <LoaderCircle className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="正在发送" role="img" />}
+            </button>
+            <Button variant="ghost" size="icon-sm" disabled={loadingId === draft.id} title="关闭请求（鼠标中键也可关闭）" aria-label={`关闭请求 ${label}`} onClick={() => onClose(draft.id)} className="mr-0.5 size-6">
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        );
+      })}
       <Button variant="ghost" size="icon-sm" onClick={onAdd} className="shrink-0 text-muted-foreground" title="新建请求" aria-label="新建请求"><Plus className="size-4" /></Button>
     </div>
   );

@@ -1,8 +1,9 @@
-import { Copy, Download, Pencil, Play, Plus, Search, Square, Trash2 } from "lucide-react";
+import { Copy, Download, ExternalLink, Pencil, Play, Plus, Search, Square, Trash2, X } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { cn, downloadFile } from "../../lib/utils";
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Input, Select, Textarea } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import { AssertionEditor } from "./AssertionEditor";
@@ -80,6 +81,7 @@ export function CasesWorkspace({
   const [dataOpen, setDataOpen] = useState(false);
   const [dataText, setDataText] = useState("");
   const [dataError, setDataError] = useState("");
+  const [confirm, setConfirm] = useState<{ title: string; description: string; confirmText: string; action: () => void } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchValue = search.trim().toLowerCase();
   const visible = cases.filter((entry) =>
@@ -364,10 +366,21 @@ export function CasesWorkspace({
               })}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="relative">
+              <div className="relative">
                 <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
-                <Input className="h-7 w-36 pl-8" placeholder="搜索" aria-label="搜索测试用例" value={search} onChange={(event) => setSearch(event.target.value)} />
-              </label>
+                <Input className="h-7 w-40 pr-7 pl-8" placeholder="搜索" aria-label="搜索测试用例" value={search} onChange={(event) => setSearch(event.target.value)} />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    title="清空搜索"
+                    onClick={() => setSearch("")}
+                    className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
               <input ref={fileInput} type="file" accept="application/json,.json" className="hidden" aria-hidden="true" onChange={(event) => void handleImportFile(event)} />
               <Button size="sm" variant="secondary" disabled={batchRunning} onClick={() => fileInput.current?.click()}>导入用例</Button>
               <Button size="sm" variant="secondary" disabled={!cases.length || batchRunning} onClick={exportAllCases}><Download className="size-3" />导出用例</Button>
@@ -421,30 +434,64 @@ export function CasesWorkspace({
                   <th className="px-3 py-3 font-medium">名称</th>
                   <th className="w-20 px-2 py-3 font-medium">分组</th>
                   <th className="w-24 px-2 py-3 font-medium">运行结果</th>
-                  <th className="w-[178px] px-2 py-3 font-medium">操作</th>
+                  <th className="w-[210px] px-2 py-3 font-medium">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {visible.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-panel-subtle">
-                    <td className="px-3 py-2.5">
-                      <button type="button" onClick={() => onOpen(entry)} className="block max-w-full truncate rounded-sm text-left font-semibold hover:underline">{entry.name}</button>
-                      <span className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground"><MethodLabel method={entry.draft.method} /><span className="truncate" title={entry.draft.url}>{entry.draft.url}</span></span>
-                    </td>
-                    <td className="px-2 py-2.5">{groupLabel(entry.group)}</td>
-                    <td className="px-2 py-2.5">{runningId === entry.id ? <span role="status" className="text-muted-foreground">运行中…</span> : <ResultBadge result={latest.get(entry.id)} />}</td>
-                    <td className="px-2 py-2.5">
-                      <div className="flex items-center gap-1">
-                        <Button size="sm" disabled={!!runningId || batchRunning} onClick={() => onRun(entry)}><Play className="size-3" />运行</Button>
-                        <Button size="icon-sm" variant="ghost" aria-label={`编辑 ${entry.name}`} title="编辑用例" disabled={batchRunning || runningId === entry.id} onClick={() => openEdit(entry)}><Pencil className="size-3.5" /></Button>
-                        <Button size="icon-sm" variant="ghost" aria-label={`复制 ${entry.name}`} title="复制用例" disabled={batchRunning || runningId === entry.id} onClick={() => onDuplicate(entry)}><Copy className="size-3.5" /></Button>
-                        <Button size="icon-sm" variant="danger-ghost" aria-label={`删除 ${entry.name}`} title="删除用例" disabled={batchRunning || runningId === entry.id} onClick={() => onDelete(entry.id)}><Trash2 className="size-3.5" /></Button>
-                      </div>
+                {visible.map((entry) => {
+                  const assertionCount = caseAssertions(entry).filter((item) => item.enabled).length;
+                  const extractionCount = (entry.extractions ?? []).filter((item) => item.enabled).length;
+                  return (
+                    <tr key={entry.id} className="hover:bg-panel-subtle">
+                      <td className="px-3 py-2.5">
+                        <button type="button" title="在 API 请求中打开" onClick={() => onOpen(entry)} className="block max-w-full truncate rounded-sm text-left font-semibold hover:underline">{entry.name}</button>
+                        <span className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground"><MethodLabel method={entry.draft.method} /><span className="truncate" title={entry.draft.url}>{entry.draft.url}</span></span>
+                        <span className="mt-0.5 block text-[11px] text-muted-foreground">{assertionCount} 条断言{extractionCount ? ` · ${extractionCount} 项提取` : ""}</span>
+                      </td>
+                      <td className="px-2 py-2.5">{groupLabel(entry.group)}</td>
+                      <td className="px-2 py-2.5">{runningId === entry.id ? <span role="status" className="text-muted-foreground">运行中…</span> : <ResultBadge result={latest.get(entry.id)} />}</td>
+                      <td className="px-2 py-2.5">
+                        <div className="flex items-center gap-1">
+                          <Button size="sm" disabled={!!runningId || batchRunning} onClick={() => onRun(entry)}><Play className="size-3" />运行</Button>
+                          <Button size="icon-sm" variant="ghost" aria-label={`编辑 ${entry.name}`} title="编辑用例" disabled={batchRunning || runningId === entry.id} onClick={() => openEdit(entry)}><Pencil className="size-3.5" /></Button>
+                          <Button size="icon-sm" variant="ghost" aria-label={`打开 ${entry.name}`} title="在 API 请求中打开" disabled={batchRunning || runningId === entry.id} onClick={() => onOpen(entry)}><ExternalLink className="size-3.5" /></Button>
+                          <Button size="icon-sm" variant="ghost" aria-label={`复制 ${entry.name}`} title="复制用例" disabled={batchRunning || runningId === entry.id} onClick={() => onDuplicate(entry)}><Copy className="size-3.5" /></Button>
+                          <Button
+                            size="icon-sm"
+                            variant="danger-ghost"
+                            aria-label={`删除 ${entry.name}`}
+                            title="删除用例"
+                            disabled={batchRunning || runningId === entry.id}
+                            onClick={() => setConfirm({
+                              title: "删除测试用例",
+                              description: `确认删除用例「${entry.name}」？删除后无法恢复。`,
+                              confirmText: "删除用例",
+                              action: () => onDelete(entry.id),
+                            })}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!visible.length && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-10 text-center text-muted-foreground">
+                      {cases.length ? (
+                        <div className="flex flex-col items-center gap-2">
+                          <span>没有匹配的用例</span>
+                          <Button size="sm" variant="secondary" onClick={() => { setGroup("all"); setSearch(""); }}>清除筛选</Button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-2">
+                          <span>还没有测试用例，可以从当前 API 请求添加。</span>
+                          <Button size="sm" onClick={onAdd}><Plus className="size-3" />添加当前请求为用例</Button>
+                        </div>
+                      )}
                     </td>
                   </tr>
-                ))}
-                {!visible.length && (
-                  <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">{cases.length ? "没有匹配的用例" : "还没有测试用例，可以从当前 API 请求添加。"}</td></tr>
                 )}
               </tbody>
             </table>
@@ -463,8 +510,30 @@ export function CasesWorkspace({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button size="sm" onClick={() => exportReport("json")}><Download className="size-3" />导出 JSON</Button>
                 <Button size="sm" onClick={() => exportReport("html")}><Download className="size-3" />导出 HTML</Button>
-                <Button size="sm" variant="danger-ghost" onClick={() => onDeleteReport(report.id)}><Trash2 className="size-3" />删除报告</Button>
-                <Button size="sm" variant="danger-ghost" onClick={onClearReports}><Trash2 className="size-3" />清空历史</Button>
+                <Button
+                  size="sm"
+                  variant="danger-ghost"
+                  onClick={() => setConfirm({
+                    title: "删除测试报告",
+                    description: `确认删除 ${new Date(report.date).toLocaleString("zh-CN")} 的测试报告？`,
+                    confirmText: "删除报告",
+                    action: () => onDeleteReport(report.id),
+                  })}
+                >
+                  <Trash2 className="size-3" />删除报告
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger-ghost"
+                  onClick={() => setConfirm({
+                    title: "清空测试报告",
+                    description: `确认清空全部 ${reports.length} 份测试报告？此操作无法撤销。`,
+                    confirmText: "清空历史",
+                    action: onClearReports,
+                  })}
+                >
+                  <Trash2 className="size-3" />清空历史
+                </Button>
               </div>
             </div>
             <div className="my-3 flex flex-wrap gap-3 rounded-lg border border-border bg-panel-subtle p-3 text-xs">
@@ -526,16 +595,40 @@ export function CasesWorkspace({
       {tab === "docs" && (
         <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4 text-xs leading-6 text-muted-foreground">
           <h2 className="text-sm font-semibold text-foreground">用例操作</h2>
-          <p>在 API 请求中填写方法、地址和请求内容，再用「添加用例」保存。可按正向、负向、边界值、安全性和其他分组。</p>
+          <p>在 API 请求中填写方法、地址和请求内容，再用「添加用例」保存。保存窗口会展示即将保存的请求方法和地址，并可在保存前配置断言与变量提取。可按正向、负向、边界值、安全性和其他分组。</p>
           <p>在请求地址、参数、请求头、文本或表单中用 <code>{"{{baseUrl}}"}</code> 引用环境变量。顶部可切换当前环境；「环境变量」中可新建、重命名、删除环境并导入/导出 JSON 环境文件，环境与变量会保存到本机数据库。</p>
-          <p>用例支持可组合的多条断言：状态码范围、响应头、JSON 路径、正则匹配、响应文本、响应时间和响应大小。列表中的「编辑」可修改名称、分组、断言与后置变量提取，请求内容可通过「打开」载入 API 请求后重新保存。</p>
+          <p>用例支持可组合的多条断言：状态码范围、响应头、JSON 路径、正则匹配、响应文本、响应时间和响应大小。列表会显示每条用例启用的断言与提取数量；「编辑」可修改名称、分组、断言与后置变量提取，「打开」或在编辑窗口点击「打开请求」可将请求内容载入 API 请求页后重新保存。删除用例、删除报告和清空历史前都会弹出确认框。</p>
           <p>后置变量提取支持 JSON 路径、正则第 1 个捕获组与响应头，提取结果写入变量供后续用例引用；顺序运行时会写回当前环境，数据驱动运行仅在当前数据行内生效。</p>
           <p>「数据驱动」支持粘贴 CSV（首行变量名）或 JSON 对象数组，每行数据依次运行当前筛选结果；报告中会标注数据行并对敏感变量值脱敏显示。</p>
           <p>「导出用例」将全部用例保存为 JSON（已移除授权与凭据字段）；「导入用例」可读取该格式文件并跳过无效记录，单次最多保留 500 条用例。</p>
           <p>执行策略支持失败重试 0–3 次与失败后停止后续用例；运行中点击「停止运行」会在当前请求完成后停止。测试报告包含每条用例的断言明细、提取结果与实际值，支持导出 JSON/HTML、删除单条报告或清空历史。</p>
         </div>
       )}
-      <Modal open={Boolean(editing)} onOpenChange={(open) => { if (!open) setEditing(null); }} title="编辑测试用例" description="修改用例名称、分组、断言与变量提取；请求内容可通过「打开」载入 API 请求后重新保存。" className="max-w-xl" footer={<Button variant="default" onClick={saveEdit}>保存修改</Button>}>
+      <Modal
+        open={Boolean(editing)}
+        onOpenChange={(open) => { if (!open) setEditing(null); }}
+        title="编辑测试用例"
+        description="修改用例名称、分组、断言与变量提取；需要修改请求内容时可点击「打开请求」载入 API 请求页后重新保存。"
+        className="max-w-xl"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              className="mr-auto"
+              onClick={() => {
+                if (!editing) return;
+                const entry = editing;
+                setEditing(null);
+                onOpen(entry);
+              }}
+            >
+              <ExternalLink className="size-3.5" />打开请求
+            </Button>
+            <Button variant="ghost" onClick={() => setEditing(null)}>取消</Button>
+            <Button variant="default" onClick={saveEdit}>保存修改</Button>
+          </>
+        }
+      >
         <label className="mb-4 grid gap-2 text-xs">用例名称<Input value={editName} onChange={(event) => setEditName(event.target.value)} /></label>
         <label className="mb-4 grid gap-2 text-xs">用例分组
           <Select value={editGroup} onChange={(event) => setEditGroup(event.target.value as CaseGroup)}>
@@ -543,6 +636,7 @@ export function CasesWorkspace({
           </Select>
         </label>
         <div className="mb-4">
+          <h3 className="mb-2 text-xs font-semibold">断言</h3>
           <AssertionEditor assertions={editAssertions} onChange={setEditAssertions} />
         </div>
         <div>
@@ -621,6 +715,18 @@ export function CasesWorkspace({
         />
         {dataError && <p className="mt-2 text-xs text-danger" role="alert">{dataError}</p>}
       </Modal>
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onOpenChange={(open) => { if (!open) setConfirm(null); }}
+        title={confirm?.title ?? ""}
+        description={confirm?.description ?? ""}
+        confirmText={confirm?.confirmText}
+        onConfirm={() => {
+          const current = confirm;
+          setConfirm(null);
+          current?.action();
+        }}
+      />
     </div>
   );
 }
