@@ -109,6 +109,31 @@ it("shows connection counts, Redis databases, keys and opens the selected key", 
   expect(props.onOpenSqlConnection).toHaveBeenCalledWith(mysql);
 });
 
+it("expands disconnected connections to view details and connects on double click", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "redis_status") return { profiles: [redisProfile], session: null };
+    return null;
+  });
+  const props = renderSidebar();
+
+  const mysqlToggle = await screen.findByRole("button", { name: "展开 MySQL" });
+  await user.click(mysqlToggle);
+  expect(mysqlToggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("默认库")).toBeInTheDocument();
+  expect(screen.getByText("未指定")).toBeInTheDocument();
+  expect(props.onOpenSqlConnection).not.toHaveBeenCalled();
+
+  await user.dblClick(mysqlToggle);
+  await waitFor(() => expect(props.onOpenSqlConnection).toHaveBeenCalledWith(mysql));
+
+  const redisToggle = await screen.findByRole("button", { name: "展开 Redis" });
+  await user.click(redisToggle);
+  expect(screen.getByText("DB 0")).toBeInTheDocument();
+  await user.dblClick(redisToggle);
+  await waitFor(() => expect(props.onOpenRedisConnection).toHaveBeenCalledWith(redisProfile));
+});
+
 it("uses a compact structured dialog when deleting a saved Redis connection", async () => {
   const user = userEvent.setup();
   const profile = { ...redisProfile, id: "2", name: "本地缓存", database: 2, tls: true, readonly: true };

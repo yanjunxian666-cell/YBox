@@ -53,6 +53,86 @@ function redisAddress(profile: Profile) {
   return `${profile.host}:${profile.port}`;
 }
 
+const detailLabel = "text-muted-foreground";
+const detailValue = "min-w-0 truncate text-foreground";
+
+function SqlConnectionDetails({
+  connection,
+  busy,
+  onConnect,
+}: {
+  connection: SavedConnection;
+  busy: boolean;
+  onConnect: () => void;
+}) {
+  const address = sqlAddress(connection);
+  return (
+    <div className="mx-1.5 mb-1.5 space-y-2 rounded-lg border border-border bg-panel-subtle px-2.5 py-2 text-caption">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
+        <dt className={detailLabel}>类型</dt>
+        <dd className={detailValue}>{databaseLabels[connection.database_type]}</dd>
+        <dt className={detailLabel}>地址</dt>
+        <dd className={detailValue} title={connection.database_type === "sqlite" ? connection.database : address}>{address}</dd>
+        {connection.database_type !== "sqlite" && (
+          <>
+            <dt className={detailLabel}>默认库</dt>
+            <dd className={detailValue}>{connection.database || "未指定"}</dd>
+          </>
+        )}
+        <dt className={detailLabel}>用户名</dt>
+        <dd className={detailValue}>{connection.username || "未填写"}</dd>
+        <dt className={detailLabel}>密码</dt>
+        <dd className={detailValue}>{connection.has_password ? "已保存" : "未保存"}</dd>
+        {connection.readonly && (
+          <>
+            <dt className={detailLabel}>只读</dt>
+            <dd className={detailValue}>是</dd>
+          </>
+        )}
+      </dl>
+      <Button size="sm" className="w-full gap-1" disabled={busy} onClick={onConnect}>
+        <Plug className="size-3.5" />{busy ? "连接中…" : "连接"}
+      </Button>
+    </div>
+  );
+}
+
+function RedisConnectionDetails({
+  profile,
+  busy,
+  onConnect,
+}: {
+  profile: Profile;
+  busy: boolean;
+  onConnect: () => void;
+}) {
+  return (
+    <div className="mx-1.5 mb-1.5 space-y-2 rounded-lg border border-border bg-panel-subtle px-2.5 py-2 text-caption">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
+        <dt className={detailLabel}>类型</dt>
+        <dd className={detailValue}>Redis</dd>
+        <dt className={detailLabel}>地址</dt>
+        <dd className={detailValue}>{redisAddress(profile)}</dd>
+        <dt className={detailLabel}>数据库</dt>
+        <dd className={detailValue}>DB {profile.database}{profile.tls ? " · TLS" : ""}</dd>
+        <dt className={detailLabel}>用户名</dt>
+        <dd className={detailValue}>{profile.username || "未填写"}</dd>
+        <dt className={detailLabel}>密码</dt>
+        <dd className={detailValue}>{profile.hasPassword ? "已保存" : "未保存"}</dd>
+        {profile.readonly && (
+          <>
+            <dt className={detailLabel}>只读</dt>
+            <dd className={detailValue}>是</dd>
+          </>
+        )}
+      </dl>
+      <Button size="sm" className="w-full gap-1" disabled={busy} onClick={onConnect}>
+        <Plug className="size-3.5" />{busy ? "连接中…" : "连接"}
+      </Button>
+    </div>
+  );
+}
+
 export function Sidebar({
   width,
   selected,
@@ -318,15 +398,16 @@ export function Sidebar({
                   type="button"
                   onClick={() => {
                     if (busy) return;
-                    if (connected) setRowExpanded(key, !rowExpanded);
-                    else onSelect({ kind: "sql", id: connection.id });
+                    setRowExpanded(key, !rowExpanded);
                   }}
+                  onDoubleClick={() => { if (!busy && !connected) void connectSql(connection); }}
                   disabled={busy}
                   aria-label={`${rowExpanded ? "收起" : "展开"} ${connection.name}`}
-                  aria-expanded={connected && rowExpanded}
+                  aria-expanded={rowExpanded}
+                  title={connected ? (rowExpanded ? "收起" : "展开") : `${rowExpanded ? "收起" : "展开"} · 双击连接`}
                   className="grid h-7 w-5 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
-                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : connected && rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                 </button>
                 <button
                   type="button"
@@ -360,6 +441,9 @@ export function Sidebar({
                   }}
                 />
               </div>
+              {!connected && rowExpanded && (
+                <SqlConnectionDetails connection={connection} busy={busy} onConnect={() => void connectSql(connection)} />
+              )}
               {connected && rowExpanded && active && (
                 <DatabaseTree
                   key={connection.id}
@@ -398,15 +482,16 @@ export function Sidebar({
                   type="button"
                   onClick={() => {
                     if (busy) return;
-                    if (connected) setRowExpanded(key, !rowExpanded);
-                    else onSelect({ kind: "redis", id: profile.id });
+                    setRowExpanded(key, !rowExpanded);
                   }}
+                  onDoubleClick={() => { if (!busy && !connected) void connectRedis(profile); }}
                   disabled={busy}
                   aria-label={`${rowExpanded ? "收起" : "展开"} ${profile.name}`}
-                  aria-expanded={connected && rowExpanded}
+                  aria-expanded={rowExpanded}
+                  title={connected ? (rowExpanded ? "收起" : "展开") : `${rowExpanded ? "收起" : "展开"} · 双击连接`}
                   className="grid h-7 w-5 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
-                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : connected && rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                 </button>
                 <button
                   type="button"
@@ -458,6 +543,9 @@ export function Sidebar({
                   </Dropdown.Portal>
                 </Dropdown.Root>
               </div>
+              {!connected && rowExpanded && (
+                <RedisConnectionDetails profile={profile} busy={busy} onConnect={() => void connectRedis(profile)} />
+              )}
               {connected && rowExpanded && redisSession && (
                 <RedisDbTree session={redisSession} info={info.data} onOpenKey={onOpenRedisKey} />
               )}
