@@ -17,7 +17,7 @@ import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./ag
 
 const sections = ["home", "database", "operations", "testing", "toolbox", "settings"] as const;
 const sectionViews: Record<string, readonly string[]> = {
-  toolbox: ["qrcode", "speed", "ports"],
+  toolbox: ["qrcode", "speed", "ports", "address"],
   testing: ["request", "inspect", "test", "cases"],
   operations: ["servers", "docker", "deploy", "monitor", "certificates", "tunnels"],
   settings: ["appearance", "desktop", "database", "assistant", "about"],

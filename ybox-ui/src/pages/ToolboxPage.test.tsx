@@ -43,11 +43,12 @@ beforeEach(() => {
 });
 
 describe("ToolboxPage", () => {
-  it("提供二维码、网络测速与清除端口工具", () => {
+  it("提供二维码、网络测速、清除端口与地址生成器工具", () => {
     render(<ToolboxPage />);
     expect(screen.getByRole("button", { name: "二维码" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "网络测速" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "清除端口" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "地址生成器" })).toBeInTheDocument();
     for (const label of ["JSON", "Base64", "URL 编码", "时间戳", "SHA-256", "UUID"]) {
       expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
     }
