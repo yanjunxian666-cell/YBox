@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Gauge, QrCode, Wrench } from "lucide-react";
+import { Gauge, Network, QrCode, Wrench } from "lucide-react";
 import { cn } from "../lib/utils";
+import { PortTool } from "../components/toolbox/PortTool";
 import { QrCodeTool, type QrConfig } from "../components/toolbox/QrCodeTool";
 import { SpeedTestTool, type SpeedTestCommand } from "../components/toolbox/SpeedTestTool";
 
 const tools = [
   { id: "qrcode", label: "二维码", icon: QrCode },
   { id: "speed", label: "网络测速", icon: Gauge },
+  { id: "ports", label: "清除端口", icon: Network },
 ] as const;
 
 export type ToolId = (typeof tools)[number]["id"];
@@ -54,7 +56,13 @@ export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, sp
           ))}
         </nav>
       </header>
-      {active === "qrcode" ? <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} /> : <SpeedTestTool command={pending} />}
+      {active === "qrcode" ? (
+        <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} />
+      ) : active === "speed" ? (
+        <SpeedTestTool command={pending} />
+      ) : (
+        <PortTool />
+      )}
     </div>
   );
 }

@@ -37,7 +37,7 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 | 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
 | 运维 | 内置终端与服务器编辑器、SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
 | API 测试 | 请求编辑、多种授权方式、cURL 导入、JSON 语法高亮响应、Set-Cookies 与性能视图、抓包调试、Cookie Jar、多环境变量、应用内请求记录、本地测试用例、断言、变量提取、数据驱动与压测 |
-| 软件服务与工具箱 | 检测本机命令行工具、二维码生成（PNG/SVG）、网络测速（腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线与 IP 信息识别，归属地可跳转地图） |
+| 软件服务与工具箱 | 检测本机命令行工具、二维码生成（PNG/SVG）、网络测速（腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线与 IP 信息识别，归属地可跳转地图）、清除端口占用（实时筛选监听端口与结束进程） |
 | AI 与桌面设置 | OpenAI 兼容对话、Agent 应用操控（页面导航、连接管理、工作区标签、偏好设置、SQL/Redis、HTTP、运维与工具箱）与本机诊断、AI SQL 二次确认、SQL 编辑器与格式化偏好、可选配色、顶部或侧边导航、系统托盘和 Windows 登录启动 |
 
 > **验证范围：** 仓库附带 SQLite 示例库，可用于验证主要流程。MySQL 8.0.45 已在开发环境完成连接、数据库枚举、对象树、表结构和只读 SQL 冒烟测试；写入操作、不同 MySQL 版本与 SSL 组合仍需在目标环境验证。PostgreSQL 代码路径已经实现，但尚未连接真实服务器回归。
@@ -71,6 +71,7 @@ YBox/
 │       ├── http_tools.rs                    # API 测试模块的桌面端 HTTP 请求
 │       ├── local_benchmark.rs               # 本地基准测试与耗时统计
 │       ├── speed_test.rs                    # 网络测速（HTTP 延迟、抖动、下载、上传）
+│       ├── port_tools.rs                    # 本机监听端口查询与结束占用进程
 │       ├── operations.rs                    # SSH、SFTP、Docker、站点状态与证书操作
 │       ├── operations/                      # 嵌入式终端、会话、代理与串口辅助模块
 │       └── db/
@@ -104,7 +105,7 @@ YBox/
 │       │   ├── OperationsPage.tsx           # 运维入口与操作区
 │       │   ├── TestingPage.tsx              # API 请求、记录、用例和本地基准入口
 │       │   ├── ServicesPage.tsx             # 本机软件服务检测
-│       │   ├── ToolboxPage.tsx              # 工具箱：二维码与网络测速标签页
+│       │   ├── ToolboxPage.tsx              # 工具箱：二维码、网络测速与清除端口标签页
 │       │   └── SettingsPage.tsx             # 外观、查询偏好、AI 和桌面设置
 │       ├── components/
 │       │   ├── layout/                      # 应用导航、侧栏、数据库树、标签页和属性面板

@@ -8,6 +8,7 @@ mod ip_info;
 mod local_benchmark;
 mod models;
 mod operations;
+mod port_tools;
 mod redis_store;
 pub(crate) use error::AppResult;
 mod security;
@@ -116,6 +117,8 @@ pub fn run() {
             redis_store::redis_agent_read,
             speed_test::wifi_speed_download,
             speed_test::wifi_speed_upload,
+            port_tools::list_listening_ports,
+            port_tools::kill_port_process,
             ip_info::lookup_ip_info,
             ip_info::open_ip_map,
             local_benchmark::run_local_benchmark,
