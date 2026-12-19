@@ -222,7 +222,7 @@ function savedServers(): SavedServer[] {
   try {
     const raw = JSON.parse(localStorage.getItem("ybox.ops.servers") ?? "[]");
     if (!Array.isArray(raw)) return [];
-    return raw.slice(0, 100).map((entry) => {
+    return raw.filter((entry) => entry && (!entry.protocol || entry.protocol === "ssh")).slice(0, 100).map((entry) => {
       const server = entry as Partial<SavedServer>;
       return {
         id: String(server.id ?? ""),
@@ -240,7 +240,8 @@ function savedServers(): SavedServer[] {
 function requireServer(serverId: string) {
   const server = savedServers().find((entry) => entry.id === serverId);
   if (!server) throw new Error(`未找到已保存的 SSH 服务器：${serverId}`);
-  return server;
+  const profiles: SavedServer[] = JSON.parse(localStorage.getItem("ybox.ops.servers") ?? "[]");
+  return profiles.find((entry) => entry?.id === server.id) ?? server;
 }
 
 function findCase(args: Record<string, unknown>) {

@@ -49,7 +49,7 @@ export function DockerWorkspace() {
 interface ServerOptions { servers: SshEndpoint[]; selectedId: string }
 
 export function DeploymentWorkspace({ servers, selectedId }: ServerOptions) {
-  const [serverId, setServerId] = useState(selectedId || servers[0]?.id || "");
+  const [serverId, setServerId] = useState(servers.find((server) => server.id === selectedId)?.id || servers[0]?.id || "");
   const [remoteDirectory, setRemoteDirectory] = useState("");
   const [localPath, setLocalPath] = useState("");
   const endpoint = servers.find((server) => server.id === serverId);
@@ -91,7 +91,7 @@ export function DeploymentWorkspace({ servers, selectedId }: ServerOptions) {
           <Button variant="default" disabled={!endpoint || !directory || !localPath || upload.isPending} onClick={() => { if (endpoint) upload.mutate(endpoint); }}><FileUp className="size-3.5" />{upload.isPending ? "正在上传…" : "上传文件"}</Button>
           <Button disabled={!endpoint || !directory || session.isPending} onClick={() => { if (endpoint) session.mutate(endpoint); }}>打开远程目录</Button>
         </div>
-        <p className="mt-3 text-xs leading-5 text-muted-foreground">同名文件会被替换。直接上传需要已验证的主机和 SSH 密钥。可在交互式 SFTP 会话中使用密码登录。</p>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">同名文件会被替换。直接上传需要已验证的主机和可用于非交互登录的凭据。可在交互式 SFTP 会话中使用密码登录。</p>
       </div>
     </ModulePanel>
   );
@@ -224,7 +224,7 @@ const tunnelKey = ["operations", "ssh-tunnels"];
 
 export function TunnelWorkspace({ servers, selectedId }: ServerOptions) {
   const queryClient = useQueryClient();
-  const [serverId, setServerId] = useState(selectedId || servers[0]?.id || "");
+  const [serverId, setServerId] = useState(servers.find((server) => server.id === selectedId)?.id || servers[0]?.id || "");
   const [localPort, setLocalPort] = useState("8080");
   const [targetHost, setTargetHost] = useState("127.0.0.1");
   const [targetPort, setTargetPort] = useState("80");
@@ -247,7 +247,7 @@ export function TunnelWorkspace({ servers, selectedId }: ServerOptions) {
           <Field label="目标端口"><Input required type="number" min={1} max={65535} value={targetPort} onChange={(event) => setTargetPort(event.target.value)} /></Field>
         </div>
         <Button variant="default" type="submit" disabled={!endpoint || start.isPending}>{start.isPending ? "正在连接…" : "启动转发"}</Button>
-        <p className="mt-3 text-xs leading-5 text-muted-foreground">本地监听 127.0.0.1，目标地址以 SSH 服务器为准。需要已验证的主机和 SSH 密钥。</p>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">本地监听 127.0.0.1，目标地址以 SSH 服务器为准。需要已验证的主机和可用于非交互登录的凭据。</p>
       </form>
       <h3 className="mt-6 mb-2 text-xs font-semibold">运行中的转发</h3>
       {tunnels.isError ? <EmptyMessage>{String(tunnels.error)}</EmptyMessage> : tunnels.data?.length ? (

@@ -20,6 +20,7 @@ use storage::Storage;
 use tauri::Manager;
 
 pub fn run() {
+    operations::sessions::handle_askpass();
     sqlx::any::install_default_drivers();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -33,6 +34,7 @@ pub fn run() {
             app.manage(tokio::sync::Mutex::new(SessionManager::default()));
             app.manage(desktop::DesktopState::default());
             app.manage(operations::TunnelManager::default());
+            app.manage(operations::terminal::Terminals::default());
             app.manage(assistant::ChatRequests::default());
             app.manage(speed_test::SpeedTests::default());
             app.manage(local_benchmark::BenchmarkState::default());
@@ -41,6 +43,15 @@ pub fn run() {
                 eprintln!("Could not restore the YBox tray icon: {error}");
             }
             Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                if let Some(terminals) = webview.try_state::<operations::terminal::Terminals>() {
+                    terminals.close_all();
+                }
+            }
         })
         .on_window_event(desktop::handle_window_event)
         .invoke_handler(tauri::generate_handler![
@@ -117,6 +128,14 @@ pub fn run() {
             assistant::send_ai_chat,
             assistant::cancel_ai_chat,
             operations::agent_diagnostic,
+            operations::terminal::terminal_open,
+            operations::terminal::terminal_read,
+            operations::terminal::terminal_input,
+            operations::terminal::terminal_resize,
+            operations::terminal::terminal_close,
+            operations::terminal::terminal_logs,
+            operations::sessions::prepare_server,
+            operations::sessions::forget_server_secret,
             operations::open_remote_session,
             operations::upload_site_file,
             operations::list_docker_containers,
@@ -129,5 +148,9 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("YBox starts")
-        .run(|_app_handle, _event| {});
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<operations::terminal::Terminals>().close_all();
+            }
+        });
 }

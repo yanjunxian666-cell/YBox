@@ -1,7 +1,11 @@
+import type { Profile, Protocol, Secrets } from "./profiles";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../../services/tauri";
 
 export interface SshEndpoint {
+  protocol?: Protocol;
+  sftp?: boolean;
+  pure?: boolean;
   id: string;
   name: string;
   host: string;
@@ -43,7 +47,20 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   return invoke<T>(name, args);
 }
 
+export const terminal = {
+  open: (id: string, endpoint: Profile, mode: RemoteMode, cols: number, rows: number, record: boolean) =>
+    command<void>("terminal_open", { id, endpoint, mode, cols, rows, record }),
+  read: (id: string) => command<ArrayBuffer>("terminal_read", { id }),
+  input: (id: string, text: string) => command<void>("terminal_input", { id, text }),
+  resize: (id: string, cols: number, rows: number) => command<void>("terminal_resize", { id, cols, rows }),
+  close: (id: string) => command<void>("terminal_close", { id }),
+  logs: () => command<void>("terminal_logs"),
+};
+
 export const ops = {
+  prepare: (endpoint: Profile, secrets: Secrets, test: boolean) =>
+    command<string>("prepare_server", { endpoint, secrets, test }),
+  forget: (credential: string) => command<void>("forget_server_secret", { credential }),
   openSession: (endpoint: SshEndpoint, mode: RemoteMode, remoteDirectory?: string) =>
     command<void>("open_remote_session", { endpoint, mode, remoteDirectory }),
   uploadFile: (endpoint: SshEndpoint, remoteDirectory: string, localPath: string) =>

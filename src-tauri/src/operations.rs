@@ -15,6 +15,10 @@ use tokio::{
 };
 use url::Url;
 
+mod proxy;
+pub(crate) mod sessions;
+pub(crate) mod terminal;
+
 const MAX_OUTPUT: usize = 128 * 1024;
 
 #[derive(Deserialize)]
@@ -23,6 +27,8 @@ pub struct SshEndpoint {
     host: String,
     port: u16,
     username: String,
+    #[serde(flatten)]
+    options: sessions::Options,
 }
 
 impl SshEndpoint {
@@ -40,24 +46,6 @@ impl SshEndpoint {
         } else {
             Err("请输入有效的 SSH 用户名和端口".into())
         }
-    }
-
-    fn ssh_args(&self) -> Vec<String> {
-        vec![
-            "-p".into(),
-            self.port.to_string(),
-            "-l".into(),
-            self.username.clone(),
-        ]
-    }
-
-    fn sftp_args(&self) -> Vec<String> {
-        vec![
-            "-P".into(),
-            self.port.to_string(),
-            "-o".into(),
-            format!("User={}", self.username),
-        ]
     }
 }
 
@@ -108,62 +96,7 @@ pub async fn open_remote_session(
     mode: RemoteMode,
     remote_directory: Option<String>,
 ) -> Result<(), String> {
-    endpoint.validate()?;
-    let (program, mut args) = match mode {
-        RemoteMode::Terminal => {
-            let mut args = endpoint.ssh_args();
-            args.extend(["--".into(), endpoint.host]);
-            ("ssh", args)
-        }
-        RemoteMode::Files => {
-            let mut args = endpoint.sftp_args();
-            let mut destination = sftp_host(&endpoint.host);
-            if let Some(directory) = remote_directory {
-                validate_remote_directory(&directory)?;
-                destination.push(':');
-                destination.push_str(&directory);
-                if !directory.ends_with('/') {
-                    destination.push('/');
-                }
-            }
-            args.extend(["--".into(), destination]);
-            ("sftp", args)
-        }
-    };
-
-    args.insert(0, "ConnectTimeout=8".into());
-    args.insert(0, "-o".into());
-    launch_terminal(program, &args)
-}
-
-#[cfg(windows)]
-fn launch_terminal(program: &str, args: &[String]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-
-    let child = std::process::Command::new(program)
-        .args(args)
-        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE
-        .spawn()
-        .map_err(|error| format!("无法打开系统 {program}：{error}"))?;
-    // The user owns the interactive console once it has opened.
-    drop(child);
-    Ok(())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn launch_terminal(program: &str, args: &[String]) -> Result<(), String> {
-    std::process::Command::new("x-terminal-emulator")
-        .arg("-e")
-        .arg(program)
-        .args(args)
-        .spawn()
-        .map_err(|error| format!("无法打开系统终端：{error}"))?;
-    Ok(())
-}
-
-#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
-fn launch_terminal(_program: &str, _args: &[String]) -> Result<(), String> {
-    Err("当前平台的系统终端启动尚未接入".into())
+    sessions::launch(endpoint, mode, remote_directory).await
 }
 
 fn sftp_path(path: &str) -> Result<String, String> {
@@ -211,22 +144,13 @@ pub async fn upload_site_file(
         sftp_path(&staged)?,
         sftp_path(&destination)?
     );
-    let mut args = endpoint.sftp_args();
-    args.extend([
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=8".into(),
-        "-b".into(),
-        "-".into(),
-        "--".into(),
-        sftp_host(&endpoint.host),
-    ]);
-    if let Err(error) = capture("sftp", &args, Duration::from_secs(90), Some(batch)).await {
+    let command = sessions::background(&endpoint, sessions::Purpose::Upload).await?;
+    if let Err(error) = capture_command("sftp", command, Duration::from_secs(90), Some(batch)).await
+    {
         let cleanup = format!("-rm {}\n", sftp_path(&staged)?);
-        let _ = capture("sftp", &args, Duration::from_secs(10), Some(cleanup)).await;
+        if let Ok(command) = sessions::background(&endpoint, sessions::Purpose::Upload).await {
+            let _ = capture_command("sftp", command, Duration::from_secs(10), Some(cleanup)).await;
+        }
         return Err(error);
     }
     Ok(())
@@ -278,8 +202,17 @@ async fn capture(
     input: Option<String>,
 ) -> Result<(String, String), String> {
     let mut command = Command::new(program);
+    command.args(args);
+    capture_command(program, command, limit, input).await
+}
+
+async fn capture_command(
+    program: &str,
+    mut command: Command,
+    limit: Duration,
+    input: Option<String>,
+) -> Result<(String, String), String> {
     command
-        .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -559,27 +492,9 @@ pub async fn start_ssh_tunnel(
         "127.0.0.1:{local_port}:{}:{target_port}",
         sftp_host(&target_host)
     );
-    let mut command = Command::new("ssh");
+    let mut command =
+        sessions::background(&endpoint, sessions::Purpose::Forward(forwarding)).await?;
     command
-        .args(endpoint.ssh_args())
-        .args([
-            "-N",
-            "-T",
-            "-F",
-            "none",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "BatchMode=yes",
-            "-L",
-            &forwarding,
-            "--",
-            &endpoint.host,
-        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -591,7 +506,7 @@ pub async fn start_ssh_tunnel(
         .map_err(|error| format!("无法运行 ssh：{error}"))?;
     let stderr = child.stderr.take().expect("process has a stderr pipe");
     let stderr = tokio::spawn(read_output(stderr));
-    let result = timeout(Duration::from_secs(7), async {
+    let result = timeout(Duration::from_secs(endpoint.options.timeout + 2), async {
         loop {
             if child
                 .try_wait()
