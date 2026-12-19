@@ -1,9 +1,6 @@
 use crate::{error::AppError, storage::Storage, AppResult};
 use serde::{Deserialize, Serialize};
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -187,62 +184,4 @@ pub(crate) async fn save_desktop_preferences(
         .minimize_to_tray
         .store(preferences.minimize_to_tray, Ordering::Release);
     Ok(preferences)
-}
-
-#[derive(Serialize)]
-pub(crate) struct LocalService {
-    id: &'static str,
-    version: Option<String>,
-    message: Option<String>,
-}
-
-async fn probe_tool(id: &'static str, executable: &str, arguments: &[&str]) -> LocalService {
-    let mut command = tokio::process::Command::new(executable);
-    command
-        .args(arguments)
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    command.creation_flags(0x08000000);
-    let result = tokio::time::timeout(Duration::from_secs(4), command.output()).await;
-    let (version, message) = match result {
-        Ok(Ok(output)) if output.status.success() => {
-            let lines = if output.stdout.is_empty() {
-                &output.stderr
-            } else {
-                &output.stdout
-            };
-            let detail = String::from_utf8_lossy(lines);
-            (
-                detail
-                    .lines()
-                    .next()
-                    .map(|line| line.trim().chars().take(240).collect()),
-                None,
-            )
-        }
-        Ok(Ok(_)) => (None, Some("命令执行失败".into())),
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            (None, Some("未找到命令行工具".into()))
-        }
-        Ok(Err(error)) => (None, Some(error.to_string())),
-        Err(_) => (None, Some("检测超时".into())),
-    };
-    LocalService {
-        id,
-        version,
-        message,
-    }
-}
-
-#[tauri::command]
-pub(crate) async fn inspect_local_services() -> Vec<LocalService> {
-    let (docker, ssh, mysql, postgres, sqlite) = tokio::join!(
-        probe_tool("docker", "docker", &["--version"]),
-        probe_tool("ssh", "ssh", &["-V"]),
-        probe_tool("mysql", "mysql", &["--version"]),
-        probe_tool("postgres", "psql", &["--version"]),
-        probe_tool("sqlite", "sqlite3", &["--version"]),
-    );
-    vec![docker, ssh, mysql, postgres, sqlite]
 }

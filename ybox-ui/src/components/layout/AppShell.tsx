@@ -29,7 +29,6 @@ import { RedisPage } from "../../pages/RedisPage";
 import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
 import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
 import { TestingPage, type TestingView } from "../../pages/TestingPage";
-import { ServicesPage } from "../../pages/ServicesPage";
 import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
 import { AssistantPanel } from "../assistant";
 import { createAgentControl } from "../assistant/agent-control";
@@ -874,12 +873,6 @@ export function AppShell() {
             </SuitePane>}
             {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试">
               <TestingPage visible={section === "testing"} view={testingView} onViewChange={setTestingView} />
-            </SuitePane>}
-            {visited.has("services") && <SuitePane visible={section === "services"} framed={!frameVisible} label="软件服务">
-              <ServicesPage onOpenDocker={() => {
-                setOperationsTab("docker");
-                selectSection("operations");
-              }} />
             </SuitePane>}
             {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱">
               <ToolboxPage

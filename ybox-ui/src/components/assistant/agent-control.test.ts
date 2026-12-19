@@ -55,7 +55,9 @@ describe("createAgentControl", () => {
     await control.run("navigate", { section: "toolbox", view: "speed" });
     expect(deps.navigate).toHaveBeenCalledWith("toolbox", "speed");
     await expect(control.run("navigate", { section: "unknown" })).rejects.toThrow("section");
+    await expect(control.run("navigate", { section: "services" })).rejects.toThrow("section");
     await expect(control.run("navigate", { section: "toolbox", view: "bad" })).rejects.toThrow("view");
+    await expect(control.run("services.inspect", {})).rejects.toThrow("未识别的应用操作");
   });
 
   it("updates safe UI preferences but refuses confirmation guardrails", async () => {

@@ -101,7 +101,6 @@ pub fn run() {
             testing_storage::save_testing_section,
             desktop::get_desktop_preferences,
             desktop::save_desktop_preferences,
-            desktop::inspect_local_services,
             http_tools::send_http_request,
             speed_test::wifi_speed_cancel,
             speed_test::wifi_speed_latency,

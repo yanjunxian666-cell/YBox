@@ -15,7 +15,7 @@ import { evaluateCase, readCases, resolveDraft, type Environment, type Outcome }
 import { writeTestingSection } from "../testing/testing-storage";
 import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./agent";
 
-const sections = ["home", "database", "operations", "testing", "services", "toolbox", "settings"] as const;
+const sections = ["home", "database", "operations", "testing", "toolbox", "settings"] as const;
 const sectionViews: Record<string, readonly string[]> = {
   toolbox: ["qrcode", "speed", "ports"],
   testing: ["request", "inspect", "test", "cases"],
@@ -731,8 +731,6 @@ export function createAgentControl(deps: AgentControlDeps): AgentControl {
         await invoke("stop_ssh_tunnel", { localPort });
         return { stopped: localPort };
       }
-      case "services.inspect":
-        return { services: await invoke("inspect_local_services") };
       case "ip.lookup":
         return invoke("lookup_ip_info");
       case "toolbox.qr": {

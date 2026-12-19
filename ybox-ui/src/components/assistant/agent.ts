@@ -141,7 +141,7 @@ function compactSteps(steps: Step[]) {
 
 const readOnlyAppActions = new Set([
   "state", "connections.list", "workspace.list", "settings.get",
-  "ops.servers", "ops.docker", "ops.tunnels", "services.inspect", "ip.lookup", "testing.cases.list",
+  "ops.servers", "ops.docker", "ops.tunnels", "ip.lookup", "testing.cases.list",
 ]);
 
 function readSignature(tool: unknown, proposal: Record<string, unknown>) {
