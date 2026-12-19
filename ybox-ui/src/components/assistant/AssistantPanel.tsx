@@ -19,19 +19,44 @@ import {
   reasoningEffortLabels, useAssistantConfig, type AssistantConfig, type ChatMessage, type ReasoningEffort,
 } from "./assistant-api";
 
+interface ConversationOptions {
+  requestId?: string;
+  signal?: AbortSignal;
+}
+
 interface Conversation {
   scope: string;
   messages: ChatMessage[];
   pending: boolean;
   error?: string;
+  stopped?: boolean;
   setScope: (scope: string) => void;
-  send: (config: AssistantConfig, text?: string, run?: AgentRun) => Promise<boolean>;
+  send: (config: AssistantConfig, text?: string, run?: AgentRun, options?: ConversationOptions) => Promise<boolean>;
+  regenerate: (config: AssistantConfig, options?: ConversationOptions) => Promise<boolean>;
   editFailed: () => void;
   reset: () => void;
 }
 
 function conversationScope(config: AssistantConfig) {
   return JSON.stringify([config.provider, config.baseUrl]);
+}
+
+const agentModeKey = "ybox.assistant.agent";
+
+function readAgentMode() {
+  try {
+    return localStorage.getItem(agentModeKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeAgentMode(enabled: boolean) {
+  try {
+    localStorage.setItem(agentModeKey, enabled ? "1" : "0");
+  } catch {
+    // 偏好写入失败时仅保留当前会话状态。
+  }
 }
 
 const reasoningOptions: { value: ReasoningEffort | "default"; label: string }[] = [
@@ -69,17 +94,162 @@ function ModelAvatar({ id, size = "md" }: { id: string; size?: "sm" | "md" }) {
   );
 }
 
-function renderInline(text: string) {
-  const parts = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
-  return parts.map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-caption">{part.slice(1, -1)}</code>;
+async function copyText(text: string, successMessage: string) {
+  try {
+    if (!navigator.clipboard) throw new Error("当前环境不支持剪贴板。");
+    await navigator.clipboard.writeText(text);
+    toast.success(successMessage);
+  } catch (error) {
+    toast.error("复制失败", { description: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+const inlinePattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\))/g;
+
+function InlineText({ text }: { text: string }) {
+  const parts = text.split(inlinePattern);
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          return <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-caption">{part.slice(1, -1)}</code>;
+        }
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          return <strong key={index}>{part.slice(2, -2)}</strong>;
+        }
+        if (part.startsWith("~~") && part.endsWith("~~") && part.length > 4) {
+          return <del key={index} className="text-muted-foreground">{part.slice(2, -2)}</del>;
+        }
+        if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+          return <em key={index}>{part.slice(1, -1)}</em>;
+        }
+        const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
+        if (link) {
+          const [, label, href] = link;
+          return (
+            <button
+              key={index}
+              type="button"
+              title={`复制链接：${href}`}
+              onClick={() => void copyText(href, "已复制链接")}
+              className="inline font-medium text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:decoration-primary"
+            >
+              {label}
+            </button>
+          );
+        }
+        return <span key={index}>{part}</span>;
+      })}
+    </>
+  );
+}
+
+type MarkdownBlock =
+  | { kind: "paragraph"; lines: string[] }
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "quote"; lines: string[] }
+  | { kind: "rule" };
+
+const blockStart = /^(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+|(?:---+|\*\*\*+|___+)\s*$)/;
+
+function parseMarkdownBlocks(text: string): MarkdownBlock[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: MarkdownBlock[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
     }
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line.trim());
+    if (heading) {
+      blocks.push({ kind: "heading", level: heading[1].length, text: heading[2].replace(/\s+#+$/, "") });
+      index += 1;
+      continue;
     }
-    return <span key={index}>{part}</span>;
-  });
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      blocks.push({ kind: "rule" });
+      index += 1;
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        quoteLines.push(lines[index].replace(/^\s*>\s?/, ""));
+        index += 1;
+      }
+      blocks.push({ kind: "quote", lines: quoteLines });
+      continue;
+    }
+    const unordered = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (unordered || ordered) {
+      const isOrdered = Boolean(ordered);
+      const items: string[] = [];
+      while (index < lines.length) {
+        const match = isOrdered ? /^\s*\d+[.)]\s+(.*)$/.exec(lines[index]) : /^\s*[-*+]\s+(.*)$/.exec(lines[index]);
+        if (!match) break;
+        items.push(match[1]);
+        index += 1;
+      }
+      blocks.push({ kind: "list", ordered: isOrdered, items });
+      continue;
+    }
+    const paragraph: string[] = [];
+    while (index < lines.length && lines[index].trim()) {
+      const current = lines[index];
+      if (paragraph.length && blockStart.test(current.trim())) break;
+      paragraph.push(current);
+      index += 1;
+    }
+    blocks.push({ kind: "paragraph", lines: paragraph });
+  }
+  return blocks;
+}
+
+function MarkdownText({ content }: { content: string }) {
+  return (
+    <div className="space-y-2 leading-6 break-words">
+      {parseMarkdownBlocks(content).map((block, index) => {
+        if (block.kind === "heading") {
+          return (
+            <p
+              key={index}
+              className={cn(
+                "font-semibold text-foreground",
+                block.level <= 1 ? "text-[13px]" : block.level === 2 ? "text-xs" : "text-caption",
+              )}
+            >
+              <InlineText text={block.text} />
+            </p>
+          );
+        }
+        if (block.kind === "rule") return <hr key={index} className="border-border" />;
+        if (block.kind === "quote") {
+          return (
+            <blockquote key={index} className="border-l-2 border-border pl-2.5 text-muted-foreground">
+              {block.lines.map((line, lineIndex) => (
+                <p key={lineIndex} className="whitespace-pre-wrap"><InlineText text={line} /></p>
+              ))}
+            </blockquote>
+          );
+        }
+        if (block.kind === "list") {
+          const List = block.ordered ? "ol" : "ul";
+          return (
+            <List key={index} className={cn("space-y-1 pl-4", block.ordered ? "list-decimal" : "list-disc")}>
+              {block.items.map((item, itemIndex) => (
+                <li key={itemIndex} className="pl-0.5"><InlineText text={item} /></li>
+              ))}
+            </List>
+          );
+        }
+        return <p key={index} className="whitespace-pre-wrap"><InlineText text={block.lines.join("\n")} /></p>;
+      })}
+    </div>
+  );
 }
 
 function CodeBlock({ code, language }: { code: string; language: string }) {
@@ -89,10 +259,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
         <span className="font-mono uppercase">{language || "code"}</span>
         <button
           type="button"
-          onClick={() => void navigator.clipboard.writeText(code).then(
-            () => toast.success("已复制代码"),
-            () => toast.error("无法复制代码"),
-          )}
+          onClick={() => void copyText(code, "已复制代码")}
           className="inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
         >
           <Copy className="size-3" />复制
@@ -115,8 +282,8 @@ function MessageContent({ content }: { content: string }) {
           const code = newline >= 0 ? body.slice(newline + 1).replace(/\n$/, "") : body;
           return <CodeBlock key={index} code={code} language={language} />;
         }
-        if (!block) return null;
-        return <p key={index} className="whitespace-pre-wrap">{renderInline(block)}</p>;
+        if (!block.trim()) return null;
+        return <MarkdownText key={index} content={block} />;
       })}
     </div>
   );
@@ -140,22 +307,31 @@ function TraceLines({ lines }: { lines: string[] }) {
   );
 }
 
-const useConversation = create<Conversation>((set, get) => ({
+export const useConversation = create<Conversation>((set, get) => ({
   scope: "",
   messages: [],
   pending: false,
+  stopped: false,
   setScope(scope) {
-    if (scope !== get().scope) set({ scope, messages: [], pending: false, error: undefined });
+    if (scope !== get().scope) set({ scope, messages: [], pending: false, error: undefined, stopped: false });
   },
-  async send(config, text, run) {
+  async send(config, text, run, options) {
     const { scope, pending, messages, error } = get();
-    if (scope !== conversationScope(config) || pending || (!text && !error)) return false;
+    if (scope !== conversationScope(config) || pending) return false;
+    if (!text && !error && messages[messages.length - 1]?.role !== "user") return false;
     const context: ChatMessage[] = text
       ? [...(error ? messages.slice(0, -1) : messages), { role: "user", content: text }]
       : messages;
-    set({ messages: context, pending: true, error: undefined });
+    set({ messages: context, pending: true, error: undefined, stopped: false });
+    const signal = options?.signal;
+    const cancel = () => {
+      if (options?.requestId) void assistantApi.cancel(options.requestId).catch(() => undefined);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
-      const reply = run && text ? await runAgent(config, text, run) : await assistantApi.send(config, recentContext(context));
+      const reply = run && text
+        ? await runAgent(config, text, run)
+        : await assistantApi.send(config, recentContext(context), false, options?.requestId);
       if (get().messages === context) {
         set({
           messages: [...context, { role: "assistant", content: reply, trace: run?.trace.length ? [...run.trace] : undefined }],
@@ -163,16 +339,33 @@ const useConversation = create<Conversation>((set, get) => ({
         });
       }
       return true;
-    } catch (error) {
-      if (get().messages === context) set({ pending: false, error: run?.signal.aborted ? "任务已停止，已执行的操作不会回滚" : assistantError(error) });
+    } catch (reason) {
+      if (get().messages === context) {
+        const aborted = Boolean(signal?.aborted || run?.signal.aborted);
+        set({
+          pending: false,
+          error: aborted ? (run ? "任务已停止，已执行的操作不会回滚" : "已停止生成") : assistantError(reason),
+          stopped: aborted,
+        });
+      }
       return false;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   },
+  async regenerate(config, options) {
+    const { scope, pending, messages, error, stopped } = get();
+    if (scope !== conversationScope(config) || pending || error || stopped) return false;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant" || last.trace?.length) return false;
+    set({ messages: messages.slice(0, -1), error: undefined, stopped: false });
+    return get().send(config, undefined, undefined, options);
+  },
   editFailed() {
-    if (get().error) set({ messages: get().messages.slice(0, -1), error: undefined });
+    if (get().error || get().stopped) set({ messages: get().messages.slice(0, -1), error: undefined, stopped: false });
   },
   reset() {
-    if (!get().pending) set({ messages: [], error: undefined });
+    if (!get().pending) set({ messages: [], error: undefined, stopped: false });
   },
 }));
 
@@ -183,7 +376,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   control?: AgentControl;
 }) {
   const client = useQueryClient();
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState(readAgentMode);
   const [trace, setTrace] = useState<string[]>([]);
   const [runId, setRunId] = useState(0);
   const [pendingSql, setPendingSql] = useState<string | null>(null);
@@ -208,7 +401,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const configuredConfig = configured ? cleanAssistantConfig(configured) : undefined;
   const scope = configured ? conversationScope(configured) : "";
   const currentConversation = conversation.scope === scope ? conversation : undefined;
-  const { messages = [], pending, error } = currentConversation ?? {};
+  const { messages = [], pending, error, stopped } = currentConversation ?? {};
   const setScope = conversation.setScope;
   const loading = isTauri() && config.isPending;
   const modelsQuery = useQuery({
@@ -223,15 +416,14 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     if (!loading) setScope(scope);
     setDraft("");
     setTrace([]);
-    setEnabled(false);
     setModelMenuOpen(false);
     setMenuPos(null);
     return () => controller.current?.abort();
   }, [scope, loading, setScope]);
 
   useEffect(() => {
-    scrollTarget.current?.scrollIntoView({ block: "end" });
-  }, [messages, pending, error, trace, pendingSql]);
+    scrollTarget.current?.scrollIntoView?.({ block: "end" });
+  }, [messages, pending, error, stopped, trace, pendingSql]);
 
   useEffect(() => {
     const node = input.current;
@@ -346,19 +538,28 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     });
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!configured || !draft.trim() || pending) return;
+  function beginRequest() {
+    const abort = new AbortController();
+    controller.current = abort;
+    abort.signal.addEventListener("abort", () => { settleSqlConfirm(false); settleActionConfirm(false); }, { once: true });
+    return abort;
+  }
+
+  function finishRequest(abort: AbortController) {
+    if (controller.current === abort) controller.current = null;
+  }
+
+  function sendMessage(raw: string) {
+    const text = raw.trim();
+    if (!configured || !text || pending) return;
     setModelMenuOpen(false);
+    setDraft("");
     if (enabled) {
-      const abort = new AbortController();
-      controller.current = abort;
-      abort.signal.addEventListener("abort", () => { settleSqlConfirm(false); settleActionConfirm(false); }, { once: true });
-      setEnabled(false);
+      const abort = beginRequest();
       setRunId((id) => id + 1);
       const lines = [targetLabel(target)];
       setTrace(lines);
-      void conversation.send(configured, draft.trim(), {
+      void conversation.send(configured, text, {
         target,
         control,
         signal: abort.signal,
@@ -378,25 +579,49 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
       }).then((done) => {
         // The finished run is rendered inside its reply, so drop the live copy.
         if (done) setTrace([]);
-      }).finally(() => {
-        if (controller.current === abort) controller.current = null;
-      });
-    } else {
-      setTrace([]);
-      void conversation.send(configured, draft.trim());
+      }).finally(() => finishRequest(abort));
+      return;
     }
-    setDraft("");
+    const abort = beginRequest();
+    setTrace([]);
+    const requestId = crypto.randomUUID();
+    void conversation.send(configured, text, undefined, { requestId, signal: abort.signal })
+      .finally(() => finishRequest(abort));
+  }
+
+  function retryLast() {
+    if (!configured || pending) return;
+    const abort = beginRequest();
+    const requestId = crypto.randomUUID();
+    void conversation.send(configured, undefined, undefined, { requestId, signal: abort.signal })
+      .finally(() => finishRequest(abort));
+  }
+
+  function regenerateLast() {
+    if (!configured || pending) return;
+    const abort = beginRequest();
+    const requestId = crypto.randomUUID();
+    void conversation.regenerate(configured, { requestId, signal: abort.signal })
+      .finally(() => finishRequest(abort));
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    sendMessage(draft);
+  }
+
+  function toggleAgentMode() {
+    setEnabled((value) => {
+      const next = !value;
+      writeAgentMode(next);
+      return next;
+    });
   }
 
   async function copyConversation() {
-    try {
-      await navigator.clipboard.writeText(messages.map((message) =>
-        `${message.role === "user" ? "我" : "AI"}\n${message.content}`,
-      ).join("\n\n"));
-      toast.success("已复制对话");
-    } catch (error) {
-      toast.error("无法复制对话", { description: assistantError(error) });
-    }
+    await copyText(messages.map((message) =>
+      `${message.role === "user" ? "我" : "AI"}\n${message.content}`,
+    ).join("\n\n"), "已复制对话");
   }
 
   const modelTerm = modelSearch.trim().toLowerCase();
@@ -410,11 +635,15 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
       if (leftIndex !== -1 || rightIndex !== -1) return (leftIndex === -1 ? 999 : leftIndex) - (rightIndex === -1 ? 999 : rightIndex);
       return left.localeCompare(right);
     });
-  const suggestions = target?.dialect === "redis"
-    ? ["查看当前 Redis 库有哪些键", "查看当前连接状态", "切换到工具箱并识别公网 IP"]
-    : target
-      ? ["查看当前数据库有哪些表", "查看当前连接状态", "切换到工具箱的测速页"]
-      : ["把主题切换为暗色", "打开工具箱并识别公网 IP", "查看当前应用状态"];
+  const suggestions = enabled
+    ? target?.dialect === "redis"
+      ? ["查看当前 Redis 库有哪些键", "查看当前连接状态", "切换到工具箱并识别公网 IP"]
+      : target
+        ? ["查看当前数据库有哪些表", "查看当前连接状态", "切换到工具箱的测速页"]
+        : ["把主题切换为暗色", "打开工具箱并识别公网 IP", "查看当前应用状态"]
+    : target?.dialect === "redis"
+      ? ["解释 Redis 常用数据结构及适用场景", "如何设计缓存过期策略？", "如何排查接口响应慢的问题？"]
+      : ["帮我写一条统计每日新增用户的 SQL", "解释 SQL 索引失效的常见原因", "如何排查接口响应慢的问题？"];
 
   return (
     <section aria-label="AI 对话" className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel">
@@ -432,7 +661,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             aria-label="新建 AI 对话"
             title="新建 AI 对话"
             disabled={!messages.length || pending}
-            onClick={() => { conversation.reset(); setDraft(""); setTrace([]); setEnabled(false); }}
+            onClick={() => { conversation.reset(); setDraft(""); setTrace([]); }}
           >
             <SquarePen className="size-3.5" />
           </Button>
@@ -464,11 +693,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                       <button
                         key={suggestion}
                         type="button"
-                        onClick={() => {
-                          setDraft(suggestion);
-                          input.current?.focus();
-                        }}
-                        className="rounded-xl border border-border bg-panel px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-border-strong hover:bg-panel-subtle hover:text-foreground"
+                        disabled={pending}
+                        title="点击直接发送"
+                        onClick={() => sendMessage(suggestion)}
+                        className="rounded-xl border border-border bg-panel px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-border-strong hover:bg-panel-subtle hover:text-foreground disabled:opacity-50"
                       >
                         {suggestion}
                       </button>
@@ -509,6 +737,26 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                         <TraceLines lines={message.trace} />
                       </details>
                     ) : null}
+                    <div className="mt-2 flex items-center gap-1 border-t border-border pt-2 text-caption text-muted-foreground">
+                      <button
+                        type="button"
+                        aria-label="复制回复"
+                        onClick={() => void copyText(message.content, "已复制回复")}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <Copy className="size-3" />复制
+                      </button>
+                      {!pending && index === messages.length - 1 && !message.trace?.length && (
+                        <button
+                          type="button"
+                          aria-label="重新生成回复"
+                          onClick={regenerateLast}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <RefreshCw className="size-3" />重新生成
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )
@@ -527,12 +775,12 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               </p>
             )}
             {error && (
-              <div className="rounded-xl border border-danger/20 bg-danger-soft px-3 py-2.5 text-xs">
-                <p role="alert" className="flex items-start gap-2 leading-5 break-words text-danger">
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{error}
+              <div className={cn("rounded-xl border px-3 py-2.5 text-xs", stopped ? "border-border bg-panel-subtle" : "border-danger/20 bg-danger-soft")}>
+                <p role={stopped ? "status" : "alert"} className={cn("flex items-start gap-2 leading-5 break-words", stopped ? "text-muted-foreground" : "text-danger")}>
+                  {stopped ? <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground/60" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />}{error}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {configured && !trace.length && <Button variant="secondary" size="sm" onClick={() => void conversation.send(configured)}>重试</Button>}
+                  {configured && !trace.length && <Button variant="secondary" size="sm" onClick={retryLast}>重试</Button>}
                   <Button variant="ghost" size="sm" onClick={() => {
                     const content = messages[messages.length - 1]?.content;
                     if (content === undefined) return;
@@ -580,10 +828,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               aria-label="给 AI 的消息"
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                if (event.shiftKey) return;
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
               }}
             />
             <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -592,7 +840,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 disabled={pending}
                 aria-pressed={enabled}
                 title={enabled ? "当前为 Agent 自动执行模式，点击切换为普通对话" : "当前为普通对话，点击启用 Agent 自动执行"}
-                onClick={() => setEnabled((value) => !value)}
+                onClick={toggleAgentMode}
                 className={cn(
                   "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-caption font-medium transition-colors disabled:opacity-50",
                   enabled ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -600,8 +848,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               >
                 <Sparkles className="size-3.5" />{enabled ? "Agent · 自动" : "对话"}
               </button>
-              {pending && trace.length > 0 && (
-                <Button type="button" size="sm" variant="secondary" className="h-7 px-2" onClick={() => controller.current?.abort()}>停止后续操作</Button>
+              {pending && (
+                <Button type="button" size="sm" variant="secondary" className="h-7 px-2" onClick={() => controller.current?.abort()}>
+                  {trace.length ? "停止后续操作" : "停止生成"}
+                </Button>
               )}
               <div className="ml-auto flex items-center gap-1">
                 <button
@@ -622,7 +872,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   type="submit"
                   disabled={!draft.trim() || pending}
                   aria-label="发送消息"
-                  title="发送消息（Ctrl+Enter）"
+                  title="发送消息（Enter）"
                   className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
                 >
                   {pending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
@@ -630,11 +880,11 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               </div>
             </div>
           </div>
-          {enabled && (
-            <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
-              Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。结果会发送给 {configured.model}。
-            </p>
-          )}
+          <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
+            {enabled
+              ? `Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。结果会发送给 ${configured.model}。`
+              : `Enter 发送，Shift+Enter 换行。普通对话不会读取工作区或数据库，结果会发送给 ${configured.model}。`}
+          </p>
         </form>
       )}
 
