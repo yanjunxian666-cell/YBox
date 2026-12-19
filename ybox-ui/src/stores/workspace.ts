@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { WorkspaceSnapshot } from "../types/domain";
+import type { TerminalThemeId } from "../components/operations/terminal-themes";
 
 export type TabKind = WorkspaceSnapshot["tabs"][number]["kind"];
 export type Accent = "neutral" | "slate" | "indigo" | "blue" | "teal" | "green" | "amber" | "orange" | "red" | "pink" | "purple";
@@ -53,6 +54,7 @@ interface WorkspaceState {
   editorAutoComplete: boolean;
   formatKeywordCase: SqlKeywordCase;
   formatIndentSize: SqlIndentSize;
+  terminalTheme: TerminalThemeId;
   openTab: (tab: Omit<WorkspaceTab, "id"> & { id?: string }) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
@@ -88,6 +90,7 @@ interface WorkspaceState {
     | "editorAutoComplete"
     | "formatKeywordCase"
     | "formatIndentSize"
+    | "terminalTheme"
   >>) => void;
   resetWorkspace: () => void;
   clearInitialSql: (tabId: string) => void;
@@ -133,6 +136,7 @@ export const useWorkspace = create<WorkspaceState>()(
       editorAutoComplete: true,
       formatKeywordCase: "upper",
       formatIndentSize: 2,
+      terminalTheme: "modern",
       openTab: (tab) => {
         const existing = get().tabs.find(
           (candidate) =>
@@ -234,6 +238,7 @@ export const useWorkspace = create<WorkspaceState>()(
         editorAutoComplete: state.editorAutoComplete,
         formatKeywordCase: state.formatKeywordCase,
         formatIndentSize: state.formatIndentSize,
+        terminalTheme: state.terminalTheme,
       }),
     },
   ),

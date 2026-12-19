@@ -24,6 +24,7 @@ import { AssistantSettings } from "../components/assistant";
 import { formatSql } from "../components/sql-workspace/sql-utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select } from "../components/ui/Input";
+import { terminalThemes, type TerminalThemeId } from "../components/operations/terminal-themes";
 
 const accentOptions: { value: Accent; title: string; color: string }[] = [
   { value: "neutral", title: "墨黑", color: "#171717" },
@@ -67,6 +68,7 @@ const searchableSettings: { category: SettingsCategory; key: string; title: stri
   { category: "appearance", key: "accent", title: "配色主题", keywords: "外观 配色主题 主题配色 强调色 按钮 开关 选中高亮 颜色 墨黑 石板灰 靛蓝 蓝色 青色 绿色 琥珀 橙色 红色 玫红 紫色" },
   { category: "appearance", key: "typography", title: "字体与字号", keywords: "界面字号 表格字号 数据库表格 查询结果 等宽字体 字体大小" },
   { category: "appearance", key: "layout", title: "界面布局", keywords: "外观 界面布局 导航布局 顶部导航 侧边导航 导航" },
+  { category: "appearance", key: "terminal_theme", title: "终端风格", keywords: "外观 终端 终端风格 终端主题 经典黑绿 黑客 现代深色 深灰 玻璃拟态 半透明 模糊 复古琥珀 橙黄" },
   { category: "desktop", key: "tray_enabled", title: "启用系统托盘", keywords: "常规与托盘 系统托盘 任务栏 菜单栏 图标" },
   { category: "desktop", key: "minimize_to_tray", title: "关闭时最小化到托盘", keywords: "常规与托盘 最小化到托盘 关闭窗口 关闭 后台 托盘" },
   { category: "desktop", key: "launch_at_login", title: "开机自启动", keywords: "常规与托盘 开机自启动 登录时启动 自启动 登录 启动" },
@@ -283,6 +285,64 @@ function AccentPicker({ value, onChange }: { value: Accent; onChange: (value: Ac
   );
 }
 
+function TerminalThemePicker({ value, onChange }: { value: TerminalThemeId; onChange: (value: TerminalThemeId) => void }) {
+  return (
+    <div role="radiogroup" aria-label="终端风格" className="grid gap-3 @min-[560px]:grid-cols-2">
+      {terminalThemes.map((theme) => {
+        const selected = value === theme.id;
+        const glass = theme.id === "glass";
+        return (
+          <button
+            key={theme.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={theme.label}
+            onClick={() => onChange(theme.id)}
+            className={cn(
+              "overflow-hidden rounded-xl border-2 text-left transition-colors",
+              selected ? "border-foreground" : "border-border hover:border-border-strong",
+            )}
+          >
+            <div
+              className={cn(
+                "terminal-surface relative h-[74px] overflow-hidden p-3 font-mono text-[11px] leading-4",
+                `terminal-surface-${theme.id}`,
+              )}
+              style={{ color: theme.preview.foreground, fontWeight: theme.fontWeight }}
+            >
+              <div
+                className={cn(
+                  "terminal-screen-frame relative z-10 h-full overflow-hidden px-2 py-1.5",
+                  glass && "terminal-glass-frame",
+                )}
+              >
+                <div className="terminal-sample">
+                  <p>
+                    <span style={{ color: theme.preview.accent }}>ubuntu@ybox</span>:~$ ls
+                  </p>
+                  <p className="opacity-80">deploy  logs  readme.md</p>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+              <span className="min-w-0">
+                <span className="block text-xs font-medium leading-5">{theme.label}</span>
+                <span className="block truncate text-caption text-muted-foreground">{theme.description}</span>
+              </span>
+              {selected && (
+                <span className="grid size-4 shrink-0 place-items-center rounded-full bg-foreground text-background">
+                  <Check className="size-2.5" strokeWidth={3} />
+                </span>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function LayoutThumb({ kind }: { kind: NavigationLayout }) {
   return (
     <span className="flex h-9 w-12 shrink-0 overflow-hidden rounded-md border border-border bg-panel-subtle p-1" aria-hidden="true">
@@ -341,7 +401,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     showTableComments, showFieldTypes,
     confirmSqlQuery, confirmSqlInsert, confirmSqlUpdate, confirmSqlDelete,
     editorFontSize, editorLineNumbers, editorHighlightLine, editorWordWrap, editorAutoComplete,
-    formatKeywordCase, formatIndentSize,
+    formatKeywordCase, formatIndentSize, terminalTheme,
     setSettings,
   } = useWorkspace();
   const client = useQueryClient();
@@ -455,6 +515,11 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
   const layoutBlock = (
     <SettingsSection title="界面布局">
       <LayoutPicker value={navigationPosition} onChange={setNavigationPosition} />
+    </SettingsSection>
+  );
+  const terminalThemeBlock = (
+    <SettingsSection title="终端风格" aside={terminalThemes.find((item) => item.id === terminalTheme)?.label ?? ""}>
+      <TerminalThemePicker value={terminalTheme} onChange={(value) => setSettings({ terminalTheme: value })} />
     </SettingsSection>
   );
 
@@ -815,6 +880,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
                           {has("accent") && accentBlock}
                           {has("typography") && typographyBlock}
                           {has("layout") && layoutBlock}
+                          {has("terminal_theme") && terminalThemeBlock}
                         </SettingsCard>
                       )}
                       {groupCategory.id === "desktop" && (
@@ -902,6 +968,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
               {accentBlock}
               {typographyBlock}
               {layoutBlock}
+              {terminalThemeBlock}
             </SettingsCard>
           ) : activeCategory.id === "desktop" ? (
             desktopContent

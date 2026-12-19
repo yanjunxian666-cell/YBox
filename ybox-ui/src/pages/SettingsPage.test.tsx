@@ -42,6 +42,7 @@ beforeEach(() => {
     editorAutoComplete: true,
     formatKeywordCase: "upper",
     formatIndentSize: 2,
+    terminalTheme: "modern",
   });
 });
 
@@ -110,6 +111,21 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("radio", { name: "靛蓝" }));
     expect(useWorkspace.getState().accent).toBe("indigo");
+  });
+
+  it("切换终端风格并保存偏好", async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(screen.getByRole("radio", { name: "经典黑绿" }));
+    expect(useWorkspace.getState().terminalTheme).toBe("classic");
+
+    await user.click(screen.getByRole("radio", { name: "玻璃拟态" }));
+    expect(useWorkspace.getState().terminalTheme).toBe("glass");
+    expect(JSON.parse(localStorage.getItem("ybox-workspace")!).state.terminalTheme).toBe("glass");
+
+    await user.type(screen.getByRole("textbox", { name: "搜索设置" }), "琥珀");
+    expect(screen.getByRole("radio", { name: "复古琥珀" })).toBeInTheDocument();
   });
 
   it("数据库设置支持显示、确认、编辑器与格式化偏好", async () => {

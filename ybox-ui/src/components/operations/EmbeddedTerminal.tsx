@@ -4,9 +4,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Copy, Eraser, FolderOpen, Minus, Plus, RotateCw, Unplug } from "lucide-react";
 import { Button } from "../ui/Button";
+import { cn } from "../../lib/utils";
+import { useWorkspace } from "../../stores/workspace";
 import { reportFailure } from "./OperationsUi";
 import { terminal, type RemoteMode } from "./operations-api";
 import type { Profile } from "./profiles";
+import { terminalThemeOption } from "./terminal-themes";
 
 export type SessionTab = { id: string; endpoint: Profile; mode: RemoteMode; record: boolean };
 export default function EmbeddedTerminal({
@@ -25,17 +28,26 @@ export default function EmbeddedTerminal({
   const [selected, setSelected] = useState(false);
   const [ended, setEnded] = useState(false);
   const [error, setError] = useState("");
+  const terminalTheme = useWorkspace((state) => state.terminalTheme);
+  const themeOption = terminalThemeOption(terminalTheme);
+  const glass = terminalTheme === "glass";
   const refit = useRef(() => {});
   const disconnect = useRef(() => {});
   useEffect(() => {
     const el = host.current!;
+    const initialTheme = terminalThemeOption(useWorkspace.getState().terminalTheme);
     const term = new Terminal({
       fontFamily: getComputedStyle(el).getPropertyValue("--code-family").trim() || "Consolas, monospace",
       fontSize: 14,
       lineHeight: 1.16,
       cursorBlink: true,
+      cursorStyle: initialTheme.cursorStyle,
+      fontWeight: initialTheme.fontWeight,
+      fontWeightBold: initialTheme.fontWeightBold,
+      letterSpacing: initialTheme.letterSpacing,
       scrollback: 6000,
-      theme: { background: "#10151e", foreground: "#e1e7ef", cursor: "#7dd3fc", selectionBackground: "#375070" },
+      allowTransparency: true,
+      theme: initialTheme.xterm,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -143,6 +155,15 @@ export default function EmbeddedTerminal({
     };
   }, [tab]);
   useEffect(() => {
+    if (!view.current) return;
+    const next = terminalThemeOption(terminalTheme);
+    view.current.options.theme = next.xterm;
+    view.current.options.cursorStyle = next.cursorStyle;
+    view.current.options.fontWeight = next.fontWeight;
+    view.current.options.fontWeightBold = next.fontWeightBold;
+    view.current.options.letterSpacing = next.letterSpacing;
+  }, [terminalTheme]);
+  useEffect(() => {
     if (active && view.current) {
       refit.current();
       view.current.focus();
@@ -157,9 +178,16 @@ export default function EmbeddedTerminal({
   return (
     <div className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-3 text-xs">
-        <span className="mr-auto truncate text-muted-foreground">
-          {status} · {tab.endpoint.host}
-          {tab.record && !ended ? " · 输出录制中" : ""}
+        <span className="mr-auto flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ background: themeOption.preview.accent, boxShadow: `0 0 8px ${themeOption.preview.accent}` }}
+          />
+          <span className="truncate">
+            {status} · {tab.endpoint.host}
+            {tab.record && !ended ? " · 输出录制中" : ""}
+          </span>
         </span>
         <Button size="icon-sm" variant="ghost" title="缩小字号" onClick={() => zoom(-1)}>
           <Minus size={14} />
@@ -221,8 +249,10 @@ export default function EmbeddedTerminal({
           {error}
         </p>
       )}
-      <div className="min-h-0 flex-1 bg-[#10151e] p-2">
-        <div ref={host} className="h-full w-full overflow-hidden" />
+      <div className={cn("terminal-surface relative min-h-0 flex-1 overflow-hidden p-2", `terminal-surface-${terminalTheme}`)}>
+        <div className={cn("terminal-screen-frame relative h-full w-full overflow-hidden", glass && "terminal-glass-frame")}>
+          <div ref={host} className="relative z-10 h-full w-full overflow-hidden" />
+        </div>
       </div>
     </div>
   );
