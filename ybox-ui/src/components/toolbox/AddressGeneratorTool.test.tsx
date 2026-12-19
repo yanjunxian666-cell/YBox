@@ -63,6 +63,42 @@ describe("address-generator", () => {
         phone: /^\d{2,4} \d{7}$/,
         street: /^.+(straße|weg|allee|platz) \d+$/,
       },
+      FR: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{5}$/,
+        phone: /^\d{2}( \d{2}){4}$/,
+        street: /^\d+ (Rue|Avenue|Boulevard|Place|Impasse) .+$/,
+      },
+      IT: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{5}$/,
+        phone: /^\d{2,3} \d{4} \d{4}$/,
+        street: /^.+ \d+$/,
+      },
+      ES: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{5}$/,
+        phone: /^\d{2} \d{3} \d{2} \d{2}$/,
+        street: /^.+ \d+$/,
+      },
+      KR: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{5}$/,
+        phone: /^010-\d{4}-\d{4}$/,
+        street: /^.+ \d+$/,
+      },
+      SG: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{6}$/,
+        phone: /^\+65 \d{4} \d{4}$/,
+        street: /^\d+ .+ (Road|Avenue|Street|Drive|Lane|Way)$/,
+      },
+      BR: {
+        birthday: /^\d{4}-\d{2}-\d{2}$/,
+        postal: /^\d{5}-\d{3}$/,
+        phone: /^\(\d{2}\) 9\d{4}-\d{4}$/,
+        street: /^(Rua|Avenida|Praça|Alameda) .+, \d+$/,
+      },
     } as const;
 
     for (const country of addressCountries) {
@@ -79,11 +115,22 @@ describe("address-generator", () => {
         expect(profile.address.postalCode).toMatch(rules.postal);
         expect(profile.address.phone).toMatch(rules.phone);
         expect(profile.address.email).toMatch(/^[a-z]{8,12}@[a-z.-]+$/);
+        expect(profile.identity.age).toBeGreaterThanOrEqual(0);
+        expect(profile.identity.zodiac).not.toBe("");
+        expect(profile.identity.eyeColor).not.toBe("");
+        expect(profile.identity.occupation).not.toBe("");
+        expect(profile.address.line2).not.toBe("");
+        expect(profile.address.timezone).not.toBe("");
+        expect(profile.address.countryCode).toBe(country);
+        expect(profile.address.fullAddress).toContain(profile.address.street);
+        expect(profile.address.fullAddress).toContain(profile.address.line2);
         const text = formatProfileText(profile);
         expect(text).toContain("【基本资料】");
         expect(text).toContain("【地址】");
         expect(text).toContain(profile.identity.fullName);
         expect(text).toContain(profile.address.email);
+        expect(text).toContain("地址全称：");
+        expect(text).toContain("时区：");
       }
     }
   });
@@ -102,7 +149,13 @@ describe("AddressGeneratorTool", () => {
     expect(screen.getByRole("region", { name: "基本资料" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "地址" })).toBeInTheDocument();
     expect(screen.getByText("全名")).toBeInTheDocument();
+    expect(screen.getByText("年龄")).toBeInTheDocument();
+    expect(screen.getByText("星座")).toBeInTheDocument();
+    expect(screen.getByText("职业")).toBeInTheDocument();
     expect(screen.getByText("州全称")).toBeInTheDocument();
+    expect(screen.getByText("补充地址")).toBeInTheDocument();
+    expect(screen.getByText("时区")).toBeInTheDocument();
+    expect(screen.getByText("地址全称")).toBeInTheDocument();
     const fullName = screen.getByRole("region", { name: "基本资料" }).querySelector("dd")?.textContent ?? "";
     expect(fullName).not.toBe("");
 
@@ -148,5 +201,14 @@ describe("AddressGeneratorTool", () => {
     expect(screen.getByText("联邦州")).toBeInTheDocument();
     expect(screen.getByText(/德国格式：/)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "地址" }).textContent).toMatch(/(straße|weg|allee|platz) \d+/);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "国家/地区" }), "FR");
+    expect(screen.getByText(/法国格式：/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "地址" }).textContent).toMatch(/\d+ (Rue|Avenue|Boulevard|Place|Impasse)/);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "国家/地区" }), "BR");
+    expect(screen.getByText(/巴西格式：/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "地址" }).textContent).toMatch(/\(\d{2}\) 9\d{4}-\d{4}/);
+    expect(screen.getByRole("combobox", { name: "国家/地区" }).querySelectorAll("option")).toHaveLength(13);
   });
 });
