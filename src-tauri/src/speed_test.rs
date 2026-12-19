@@ -1,4 +1,4 @@
-use crate::http_tools::checked_destination;
+use crate::http_tools::probe_client;
 use futures_util::{stream, StreamExt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -122,16 +122,7 @@ fn network_error(error: reqwest::Error) -> String {
 
 async fn client_for(raw: &str, timeout: Duration) -> Result<(Client, Url), String> {
     let url = Url::parse(raw).map_err(|_| "测速地址无效".to_owned())?;
-    let destination = checked_destination(&url, false).await?;
-    let host = url.host_str().ok_or("测速地址缺少主机")?;
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .resolve(host, destination)
-        .build()
-        .map_err(|error| format!("无法初始化测速请求：{error}"))?;
+    let client = probe_client(&url, timeout).await?;
     Ok((client, url))
 }
 

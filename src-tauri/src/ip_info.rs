@@ -1,5 +1,5 @@
-use crate::http_tools::checked_destination;
-use reqwest::{Client, Url};
+use crate::http_tools::probe_client;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -108,15 +108,7 @@ fn parse_ipinfo(text: &str) -> Result<IpInfo, String> {
 
 async fn fetch_text(raw: &str) -> Result<String, String> {
     let url = Url::parse(raw).map_err(|_| "IP 查询地址无效".to_owned())?;
-    let destination = checked_destination(&url, false).await?;
-    let host = url.host_str().ok_or("IP 查询地址缺少主机")?;
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
-        .resolve(host, destination)
-        .build()
-        .map_err(|error| format!("无法初始化查询请求：{error}"))?;
+    let client = probe_client(&url, REQUEST_TIMEOUT).await?;
     let mut response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "YBox/0.1")

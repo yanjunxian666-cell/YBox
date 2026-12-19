@@ -15,7 +15,16 @@ export const bodyTypes = [
   { value: "file", label: "文件" },
 ] as const;
 export type BodyType = (typeof bodyTypes)[number]["value"];
-export type AuthType = "none" | "bearer" | "basic";
+export const authTypes = [
+  { value: "none", label: "无" },
+  { value: "bearer", label: "Bearer Token" },
+  { value: "basic", label: "Basic Auth" },
+  { value: "raw", label: "原始 Token（Authorization）" },
+  { value: "token", label: "Token 请求头（token）" },
+  { value: "x-token", label: "X-Token 请求头（X-Token）" },
+  { value: "custom", label: "自定义请求头" },
+] as const;
+export type AuthType = (typeof authTypes)[number]["value"];
 
 export interface Header {
   name: string;
@@ -49,6 +58,7 @@ export interface RequestDraft {
   token: string;
   username: string;
   password: string;
+  authHeaderName?: string;
   timeoutSeconds: number;
   allowPrivate?: boolean;
 }
@@ -66,6 +76,7 @@ export interface HttpRequest {
 export interface HttpResponse {
   status: number;
   status_text: string;
+  http_version?: string;
   headers: Header[];
   body: string;
   bytes_received: number;
@@ -99,7 +110,7 @@ export function newDraft(): RequestDraft {
   return {
     id: crypto.randomUUID(), name: "", method: "GET", url: "", params: [], headers: [],
     bodyType: "none", body: "", bodyFields: [], bodyFile: undefined,
-    authType: "none", token: "", username: "", password: "", timeoutSeconds: 30,
+    authType: "none", token: "", username: "", password: "", authHeaderName: "", timeoutSeconds: 30,
     allowPrivate: true,
   };
 }
@@ -196,6 +207,38 @@ function buildPayload(draft: RequestDraft): RequestPayload {
   }
 }
 
+function buildAuthHeader(draft: RequestDraft): Header {
+  switch (draft.authType) {
+    case "bearer":
+      if (!draft.token.trim()) throw new Error("请输入 Bearer Token。");
+      return { name: "Authorization", value: `Bearer ${draft.token.trim()}` };
+    case "basic": {
+      if (draft.username.includes(":")) throw new Error("Basic Auth 用户名不能包含冒号。");
+      const bytes = new TextEncoder().encode(`${draft.username}:${draft.password}`);
+      const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+      return { name: "Authorization", value: `Basic ${base64}` };
+    }
+    case "raw":
+      if (!draft.token.trim()) throw new Error("请输入 Token。");
+      return { name: "Authorization", value: draft.token.trim() };
+    case "token":
+      if (!draft.token.trim()) throw new Error("请输入 Token。");
+      return { name: "token", value: draft.token.trim() };
+    case "x-token":
+      if (!draft.token.trim()) throw new Error("请输入 Token。");
+      return { name: "X-Token", value: draft.token.trim() };
+    case "custom": {
+      const name = draft.authHeaderName?.trim() ?? "";
+      if (!name) throw new Error("请输入自定义授权请求头名称。");
+      if (/\s|[:]/.test(name)) throw new Error("自定义授权请求头名称不能包含空格或冒号。");
+      if (!draft.token.trim()) throw new Error("请输入授权值。");
+      return { name, value: draft.token.trim() };
+    }
+    default:
+      throw new Error("不支持的授权方式。");
+  }
+}
+
 export function buildRequest(draft: RequestDraft): HttpRequest {
   const url = parseUrl(draft.url);
   for (const param of enabledFields(draft.params)) url.searchParams.append(param.name, param.value);
@@ -212,18 +255,11 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
     headers.push({ name: "Content-Type", value: contentType });
   }
   if (draft.authType !== "none") {
-    if (headers.some(({ name }) => name.toLowerCase() === "authorization")) {
-      throw new Error("已设置 Authorization 请求头，请选择一种授权方式。");
+    const authHeader = buildAuthHeader(draft);
+    if (headers.some(({ name }) => name.toLowerCase() === authHeader.name.toLowerCase())) {
+      throw new Error(`已设置 ${authHeader.name} 请求头，请选择一种授权方式。`);
     }
-    if (draft.authType === "bearer") {
-      if (!draft.token.trim()) throw new Error("请输入 Bearer Token。");
-      headers.push({ name: "Authorization", value: `Bearer ${draft.token.trim()}` });
-    } else {
-      if (draft.username.includes(":")) throw new Error("Basic Auth 用户名不能包含冒号。");
-      const bytes = new TextEncoder().encode(`${draft.username}:${draft.password}`);
-      const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
-      headers.push({ name: "Authorization", value: `Basic ${base64}` });
-    }
+    headers.push(authHeader);
   }
   return {
     url: url.href,

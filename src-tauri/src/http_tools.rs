@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 1_048_576;
@@ -36,6 +37,7 @@ pub struct HttpRequest {
 pub struct HttpResponse {
     status: u16,
     status_text: String,
+    http_version: String,
     headers: Vec<HttpHeader>,
     body: String,
     bytes_received: usize,
@@ -78,11 +80,7 @@ fn allowed_address(ip: std::net::IpAddr, private: bool) -> bool {
     }
 }
 
-// Resolve once. Pin the validated destination while preserving the original host for TLS.
-pub(crate) async fn checked_destination(
-    url: &Url,
-    private: bool,
-) -> Result<std::net::SocketAddr, String> {
+async fn resolve_addresses(url: &Url) -> Result<Vec<SocketAddr>, String> {
     let host = url
         .host_str()
         .ok_or("缺少网络地址")?
@@ -95,8 +93,13 @@ pub(crate) async fn checked_destination(
     .await
     .map_err(|_| "地址解析超时")?
     .map_err(|_| "地址解析失败")?;
+    Ok(addresses.collect())
+}
+
+// Resolve once. Pin the validated destination while preserving the original host for TLS.
+pub(crate) async fn checked_destination(url: &Url, private: bool) -> Result<SocketAddr, String> {
     let mut selected = None;
-    for address in addresses {
+    for address in resolve_addresses(url).await? {
         if !allowed_address(address.ip(), private) {
             return Err("已阻止访问本机、内网或保留地址".into());
         }
@@ -105,6 +108,79 @@ pub(crate) async fn checked_destination(
         }
     }
     selected.ok_or_else(|| "未找到可用地址".into())
+}
+
+fn is_probe_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "mirrors.cloud.tencent.com"
+                    | "la.speedtest.clouvider.net"
+                    | "speed.cloudflare.com"
+                    | "myip.ipip.net"
+                    | "ipinfo.io"
+            )
+        )
+}
+
+fn fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, _, _]))
+}
+
+// UDP connect selects a local interface without sending a packet.
+fn route_source(destination: SocketAddr) -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(destination).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+fn probe_route(
+    addresses: &[SocketAddr],
+    source: impl Fn(SocketAddr) -> Option<IpAddr>,
+) -> Result<(SocketAddr, Option<IpAddr>), String> {
+    let mut public = None;
+    let mut tunnel = None;
+    for &address in addresses {
+        if allowed_address(address.ip(), false) {
+            if public.is_none() || address.is_ipv4() {
+                public = Some(address);
+            }
+        } else if fake_ip(address.ip()) {
+            if let Some(local) = source(address).filter(|ip| fake_ip(*ip) && *ip != address.ip()) {
+                tunnel = Some((address, Some(local)));
+            }
+        } else {
+            return Err("节点解析到本机、内网或保留地址，请检查 DNS 设置".into());
+        }
+    }
+    public.map(|ip| (ip, None)).or(tunnel).ok_or_else(|| {
+        if addresses.is_empty() {
+            "未找到可用地址".into()
+        } else {
+            "检测到 Fake-IP，但未找到对应虚拟网卡，请检查代理的 TUN 模式或 DNS 设置".into()
+        }
+    })
+}
+
+// Only the fixed speed-test and IP providers can use a synthetic TUN destination.
+pub(crate) async fn probe_client(url: &Url, timeout: Duration) -> Result<Client, String> {
+    if !is_probe_url(url) {
+        return Err("不支持的网络检测节点".into());
+    }
+    let (destination, local) = probe_route(&resolve_addresses(url).await?, route_source)?;
+    Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .local_address(local)
+        .resolve(url.host_str().ok_or("缺少节点地址")?, destination)
+        .build()
+        .map_err(|error| format!("无法初始化网络检测请求：{error}"))
 }
 
 fn request_error(error: reqwest::Error) -> String {
@@ -215,6 +291,7 @@ pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, Str
     let started = Instant::now();
     let mut response = builder.send().await.map_err(request_error)?;
     let status = response.status();
+    let http_version = format!("{:?}", response.version());
     let headers = response
         .headers()
         .iter()
@@ -237,6 +314,7 @@ pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, Str
     Ok(HttpResponse {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_owned(),
+        http_version,
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),
         bytes_received: body.len(),
@@ -319,6 +397,44 @@ mod tests {
         assert!(allowed_address("10.1.1.2".parse().unwrap(), true));
         assert!(!allowed_address("169.254.169.254".parse().unwrap(), true));
         assert!(allowed_address("1.1.1.1".parse().unwrap(), false));
+    }
+
+    #[test]
+    fn only_builtin_https_probes_can_use_the_tunnel() {
+        assert!(is_probe_url(&Url::parse("https://myip.ipip.net/").unwrap()));
+        for raw in [
+            "http://myip.ipip.net",
+            "https://ipinfo.io:8443/json",
+            "https://ipinfo.io.example.org",
+            "https://user@speed.cloudflare.com",
+            "https://198.18.0.112",
+        ] {
+            assert!(!is_probe_url(&Url::parse(raw).unwrap()));
+        }
+        let fake: SocketAddr = "198.18.0.112:443".parse().unwrap();
+        let local: IpAddr = "198.18.0.1".parse().unwrap();
+        let public: SocketAddr = "1.1.1.1:443".parse().unwrap();
+        assert!(!allowed_address(fake.ip(), false));
+        assert!(!allowed_address(fake.ip(), true));
+        assert_eq!(
+            probe_route(&[fake], |_| Some(local)),
+            Ok((fake, Some(local)))
+        );
+        assert_eq!(
+            probe_route(&[public, fake], |_| Some(local)),
+            Ok((public, None))
+        );
+        assert!(probe_route(&[fake], |_| None).is_err());
+        assert!(probe_route(&[fake], |_| Some(fake.ip())).is_err());
+        assert!(probe_route(&[fake], |_| Some("192.168.1.2".parse().unwrap())).is_err());
+        for blocked in [
+            "127.0.0.1:443",
+            "10.0.0.1:443",
+            "169.254.169.254:443",
+            "[::1]:443",
+        ] {
+            assert!(probe_route(&[fake, blocked.parse().unwrap()], |_| Some(local)).is_err());
+        }
     }
 
     #[test]

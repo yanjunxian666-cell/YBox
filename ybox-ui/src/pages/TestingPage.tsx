@@ -288,7 +288,7 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
   const clearDraft = () => {
     updateDraft({
       url: "", params: [], headers: [], bodyType: "none", body: "", bodyFields: [], bodyFile: undefined,
-      authType: "none", token: "", username: "", password: "",
+      authType: "none", token: "", username: "", password: "", authHeaderName: "",
     });
     setResults((current) => ({ ...current, [draft.id]: undefined }));
     toast.success("已清除请求内容");

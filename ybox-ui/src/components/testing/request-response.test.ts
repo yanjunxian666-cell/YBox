@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatResponseJson, tokenizeJson } from "./request-response";
+import { formatResponseJson, parseSetCookieHeaders, tokenizeJson } from "./request-response";
 
 describe("response JSON highlighting", () => {
   it("tokenizes formatted JSON while preserving the original text", () => {
@@ -13,5 +13,17 @@ describe("response JSON highlighting", () => {
     expect(tokens.find(({ text }) => text === "true")?.kind).toBe("literal");
     expect(tokens.find(({ text }) => text === "null")?.kind).toBe("literal");
     expect(tokens.find(({ text }) => text === ":")?.kind).toBe("punctuation");
+  });
+
+  it("parses Set-Cookie response headers into structured cookies", () => {
+    const cookies = parseSetCookieHeaders([
+      { name: "Set-Cookie", value: "sid=abc; Path=/; HttpOnly; Secure; SameSite=Lax" },
+      { name: "set-cookie", value: "theme=dark; Domain=example.com; Max-Age=3600" },
+      { name: "Content-Type", value: "application/json" },
+    ]);
+    expect(cookies).toEqual([
+      { name: "sid", value: "abc", path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
+      { name: "theme", value: "dark", domain: "example.com", maxAge: "3600", secure: false, httpOnly: false },
+    ]);
   });
 });

@@ -58,6 +58,16 @@ describe("request tools", () => {
     expect(parseRawRequest("GET https://example.com HTTP/1.1\nHost: example.com\nConnection: keep-alive\nX-Test: 1").headers.map(({ name }) => name)).toEqual(["X-Test"]);
   });
 
+  it("supports token header authorization modes", () => {
+    const base = { ...newDraft(), url: "https://example.com/api", token: "abc" };
+    expect(buildRequest({ ...base, authType: "raw" }).headers).toContainEqual({ name: "Authorization", value: "abc" });
+    expect(buildRequest({ ...base, authType: "token" }).headers).toContainEqual({ name: "token", value: "abc" });
+    expect(buildRequest({ ...base, authType: "x-token" }).headers).toContainEqual({ name: "X-Token", value: "abc" });
+    expect(buildRequest({ ...base, authType: "custom", authHeaderName: "X-API-Key" }).headers).toContainEqual({ name: "X-API-Key", value: "abc" });
+    expect(() => buildRequest({ ...base, authType: "custom", authHeaderName: "" })).toThrow("请求头名称");
+    expect(() => buildRequest({ ...base, authType: "raw", token: " " })).toThrow("Token");
+  });
+
   it("allows local and private addresses by default", () => {
     const draft = newDraft();
     draft.url = "http://localhost:8081/api/auth/admin/login";

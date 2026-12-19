@@ -106,9 +106,10 @@ export function resolveDraft(draft: RequestDraft, variables: Environment): Reque
     headers: substituteFields(draft.headers, variables),
     body: hasBody && !usesFields && draft.bodyType !== "file" ? substitute(draft.body, variables) : draft.body,
     bodyFields: hasBody && usesFields ? substituteFields(draft.bodyFields ?? [], variables) : draft.bodyFields,
-    token: draft.authType === "bearer" ? substitute(draft.token, variables) : draft.token,
+    token: draft.authType !== "none" && draft.authType !== "basic" ? substitute(draft.token, variables) : draft.token,
     username: draft.authType === "basic" ? substitute(draft.username, variables) : draft.username,
     password: draft.authType === "basic" ? substitute(draft.password, variables) : draft.password,
+    authHeaderName: draft.authType === "custom" && draft.authHeaderName ? substitute(draft.authHeaderName, variables) : draft.authHeaderName,
   };
 }
 
@@ -140,6 +141,7 @@ export function snapshotCaseDraft(draft: RequestDraft, variables: Environment): 
     token: "",
     username: "",
     password: "",
+    authHeaderName: "",
   };
 }
 
@@ -206,6 +208,7 @@ export function sanitizeTemplateDraft(draft: RequestDraft): RequestDraft {
     token: "",
     username: "",
     password: "",
+    authHeaderName: "",
   };
 }
 

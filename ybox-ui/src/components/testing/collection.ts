@@ -90,6 +90,7 @@ export function parseSavedRequests(text: string): { requests: SavedRequest[]; sk
       token: "",
       username: "",
       password: "",
+      authHeaderName: "",
       timeoutSeconds: typeof source.timeoutSeconds === "number" && Number.isFinite(source.timeoutSeconds)
         ? Math.min(120, Math.max(1, source.timeoutSeconds))
         : 30,

@@ -9,10 +9,10 @@ import { cn, downloadFile } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { Input, PasswordInput, Select, Textarea } from "../ui/Input";
 import {
-  bodyTypes, loadBodyFile, newField, type AuthType, type BodyType, type Field, type Header, type HttpMethod,
+  authTypes, bodyTypes, loadBodyFile, newField, type AuthType, type BodyType, type Field, type Header, type HttpMethod,
   type HttpResponse, type RequestDraft,
 } from "./http-client";
-import { findResponseMatches, formatResponseJson, tokenizeJson, type JsonTokenKind } from "./request-response";
+import { findResponseMatches, formatResponseJson, parseSetCookieHeaders, tokenizeJson, type JsonTokenKind } from "./request-response";
 
 const sections = [
   { id: "params", label: "参数" },
@@ -72,7 +72,13 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
   const bodyBadge = draft.bodyType === "none" ? undefined
     : draft.method === "GET" || draft.method === "HEAD" ? "不发送"
       : bodyTypes.find(({ value }) => value === draft.bodyType)?.label;
-  const authBadge = draft.authType === "bearer" ? "Bearer" : draft.authType === "basic" ? "Basic" : undefined;
+  const authBadge = draft.authType === "bearer" ? "Bearer"
+    : draft.authType === "basic" ? "Basic"
+      : draft.authType === "raw" ? "Raw"
+        : draft.authType === "token" ? "token"
+          : draft.authType === "x-token" ? "X-Token"
+            : draft.authType === "custom" ? "自定义"
+              : undefined;
   const badges = {
     params: countFields(draft.params),
     headers: countFields(draft.headers),
@@ -92,7 +98,7 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
             <label className="grid gap-2 text-xs">
               授权方式
               <Select value={draft.authType} onChange={(event) => update({ authType: event.target.value as AuthType })}>
-                <option value="none">无</option><option value="bearer">Bearer Token</option><option value="basic">Basic Auth</option>
+                {authTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </Select>
             </label>
             {draft.authType === "bearer" && (
@@ -100,6 +106,33 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
                 Bearer Token
                 <PasswordInput autoComplete="off" visibilityLabel="Token" value={draft.token} onChange={(event) => update({ token: event.target.value })} />
               </label>
+            )}
+            {(draft.authType === "raw" || draft.authType === "token" || draft.authType === "x-token") && (
+              <>
+                <label className="grid gap-2 text-xs">
+                  Token
+                  <PasswordInput autoComplete="off" visibilityLabel="Token" value={draft.token} onChange={(event) => update({ token: event.target.value })} />
+                </label>
+                <p className="text-[11px] text-muted-foreground">
+                  {draft.authType === "raw"
+                    ? "将发送请求头：Authorization: <Token>（不自动添加 Bearer 前缀）"
+                    : draft.authType === "token"
+                      ? "将发送请求头：token: <Token>"
+                      : "将发送请求头：X-Token: <Token>"}
+                </p>
+              </>
+            )}
+            {draft.authType === "custom" && (
+              <>
+                <label className="grid gap-2 text-xs">
+                  请求头名称
+                  <Input autoComplete="off" placeholder="例如 X-API-Key" value={draft.authHeaderName ?? ""} onChange={(event) => update({ authHeaderName: event.target.value })} />
+                </label>
+                <label className="grid gap-2 text-xs">
+                  请求头值
+                  <PasswordInput autoComplete="off" visibilityLabel="授权值" value={draft.token} onChange={(event) => update({ token: event.target.value })} />
+                </label>
+              </>
             )}
             {draft.authType === "basic" && (
               <>
@@ -277,7 +310,18 @@ function FieldInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input className="w-full min-w-0 bg-transparent px-2.5 py-2 text-xs outline-none placeholder:text-muted-foreground/60 focus:bg-muted/45" {...props} />;
 }
 
-const responseTabs = [{ id: "body", label: "响应体" }, { id: "headers", label: "响应头" }] as const;
+const responseTabs = [
+  { id: "body", label: "响应体" },
+  { id: "headers", label: "响应头" },
+  { id: "cookies", label: "Set-Cookies" },
+  { id: "performance", label: "性能" },
+] as const;
+
+function formatResponseBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const jsonTokenClass: Record<JsonTokenKind, string> = {
   key: "text-emerald-700 dark:text-emerald-400",
@@ -359,9 +403,25 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
   const headers = searchingHeaders
     ? result.headers.filter(({ name, value }) => name.toLowerCase().includes(searchingHeaders) || value.toLowerCase().includes(searchingHeaders))
     : result.headers;
-  const content = section === "headers" ? headers.map(({ name, value }) => `${name}: ${value}`).join("\n") : displayBody;
-  const sectionLabel = section === "body" ? "响应体" : "响应头";
   const mimeType = result.headers.find(({ name }) => name.toLowerCase() === "content-type")?.value.split(";")[0].trim();
+  const setCookieHeaders = result.headers.filter(({ name }) => name.toLowerCase() === "set-cookie");
+  const setCookies = parseSetCookieHeaders(result.headers);
+  const performanceRows = [
+    { label: "HTTP 版本", value: result.http_version ?? "未知" },
+    { label: "状态", value: `${result.status}${result.status_text ? ` ${result.status_text}` : ""}` },
+    { label: "总耗时", value: `${result.duration_ms} ms` },
+    { label: "大小", value: formatResponseBytes(result.bytes_received) },
+    { label: "Content-Type", value: mimeType ?? "—" },
+    { label: "响应体截断", value: result.truncated ? "是（仅保留前 1 MiB）" : "否" },
+  ];
+  const sectionLabel = section === "body" ? "响应体" : section === "headers" ? "响应头" : section === "cookies" ? "Set-Cookies" : "性能";
+  const content = section === "headers"
+    ? headers.map(({ name, value }) => `${name}: ${value}`).join("\n")
+    : section === "cookies"
+      ? setCookieHeaders.map(({ value }) => value).join("\n")
+      : section === "performance"
+        ? performanceRows.map(({ label, value }) => `${label}: ${value}`).join("\n")
+        : displayBody;
   const updateBodyQuery = (value: string) => {
     setBodyQuery(value);
     setSelectedMatch(0);
@@ -429,11 +489,28 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
           <Button variant="ghost" size="icon-sm" aria-label={`复制${sectionLabel}`} title={`复制${sectionLabel}`} disabled={!content} onClick={() => void copy()}><Copy className="size-3.5" /></Button>
           <Button variant="ghost" size="icon-sm" aria-label={`下载${sectionLabel}`} title={`下载${sectionLabel}`} disabled={!content} onClick={() => {
             const json = section === "body" && prettyBody !== undefined;
-            downloadFile(json ? "response.json" : section === "headers" ? "response-headers.txt" : "response.txt", content, json ? "application/json" : "text/plain;charset=utf-8");
+            downloadFile(
+              json ? "response.json"
+                : section === "headers" ? "response-headers.txt"
+                  : section === "cookies" ? "response-cookies.txt"
+                    : section === "performance" ? "response-performance.txt"
+                      : "response.txt",
+              content,
+              json ? "application/json" : "text/plain;charset=utf-8",
+            );
           }}><ArrowDownToLine className="size-3.5" /></Button>
         </div>
       </div>
-      <PanelTabs tabs={[responseTabs[0], { ...responseTabs[1], badge: result.headers.length }]} active={section} onChange={setSection} />
+      <PanelTabs
+        tabs={[
+          responseTabs[0],
+          { ...responseTabs[1], badge: result.headers.length },
+          { ...responseTabs[2], badge: setCookies.length || undefined },
+          responseTabs[3],
+        ]}
+        active={section}
+        onChange={setSection}
+      />
       {section === "body" && truncated && <p className="shrink-0 border-b border-border bg-warning-soft px-3 py-2 text-xs text-warning">响应体已截断，显示并可导出前 1 MiB 内容。</p>}
       {section === "body" && body && (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5">
@@ -490,6 +567,46 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
           <pre className={cn("min-w-0 p-3 font-mono text-xs leading-[1.65]", wrapBody ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "w-max min-w-full whitespace-pre")}>
             {renderBody()}
           </pre>
+        )}
+        {section === "cookies" && (setCookies.length ? (
+          <table className="w-full border-separate border-spacing-0 text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-panel-subtle text-[11px] text-muted-foreground">
+              <tr>
+                {["名称", "值", "Domain", "Path", "有效期", "属性"].map((label) => (
+                  <th key={label} className="border-b border-border px-3 py-2 font-medium">{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {setCookies.map((cookie, index) => (
+                <tr key={`${cookie.name}-${index}`} className="align-top">
+                  <td className="border-b border-border px-3 py-2 font-mono font-medium">{cookie.name}</td>
+                  <td className="max-w-64 break-all border-b border-border px-3 py-2 font-mono">{cookie.value}</td>
+                  <td className="border-b border-border px-3 py-2">{cookie.domain ?? "—"}</td>
+                  <td className="border-b border-border px-3 py-2">{cookie.path ?? "—"}</td>
+                  <td className="border-b border-border px-3 py-2">{cookie.maxAge !== undefined ? `${cookie.maxAge}s` : cookie.expires ?? "会话"}</td>
+                  <td className="border-b border-border px-3 py-2">
+                    {[cookie.httpOnly && "HttpOnly", cookie.secure && "Secure", cookie.sameSite && `SameSite=${cookie.sameSite}`].filter(Boolean).join(" · ") || "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <EmptyPanel>没有 Set-Cookie 响应头</EmptyPanel>)}
+        {section === "performance" && (
+          <dl className="grid max-w-md gap-3 p-4 text-xs">
+            {performanceRows.map(({ label, value }) => (
+              <div key={label} className="flex flex-wrap items-baseline gap-2">
+                <dt className="font-semibold text-foreground">{label}</dt>
+                <dd className={cn(
+                  "text-muted-foreground",
+                  label === "状态" && (result.status >= 200 && result.status < 300
+                    ? "font-semibold text-success"
+                    : result.status >= 400 ? "font-semibold text-danger" : "font-semibold text-foreground"),
+                )}>{value}</dd>
+              </div>
+            ))}
+          </dl>
         )}
       </div>
     </div>

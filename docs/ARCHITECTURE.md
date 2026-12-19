@@ -219,7 +219,7 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - **网络测速**（`SpeedTestTool.tsx`、`useSpeedTest.ts` 和 Rust `speed_test.rs`）沿用 Tauri 命令与事件。默认由腾讯云镜像测 HTTP 延迟及下载，LibreSpeed 洛杉矶节点接收上传。Cloudflare 线路提供全程测速。三个阶段共享 runId，按阶段和任务过滤事件。前端按采样时间绘制双曲线，上传只统计成功响应的批次。取消时通过 `wifi_speed_cancel` 通知 Rust 丢弃请求，并拦截已取消任务的后续阶段。
 - `SpeedGauge.tsx` 绘制 270° 动态仪表，`SpeedChart.tsx` 按实际耗时绘制下载和上传曲线。后端通过 `speed-test-progress` 上报预热后的延迟、下载速率和上传回执。标准模式下载上限为 20 MiB，采样间隔约 60 ms，上传 8 批，每批 512 KiB。省流量模式下载上限为 4 MiB，采样间隔约 30 ms，上传 4 批，每批 128 KiB。下载曲线按最近三个时间窗口计算速率。上传最多并发两批，曲线按最近两次确认的传输量和对应时间计算，窗口短于一个采样间隔时使用累计均值。完成后可切换仪表查看各阶段总字节数除以总耗时换算出的 Mbps。测速结果仅在组件内存中保留。
 - **IP 信息**（`ip_info.rs` + 测速页下方卡片）：进入网络测速页自动调用 `lookup_ip_info`，优先解析 `myip.ipip.net`（中文文本），同时并行发起 `ipinfo.io/json`（JSON）作为回退，避免主节点超时导致等待翻倍；返回公网 IP、IPv4/IPv6、国家/地区、运营商、时区与数据来源，支持重新识别与复制 IP。查询地址固定为 HTTPS，沿用地址解析校验与地址固定、禁止重定向，响应体按分块读取并限制 64 KB。归属地卡片可点击触发 `open_ip_map`：后端校验并构造高德地图 URI 搜索链接（`uri.amap.com/search`），通过系统默认浏览器打开（Windows 使用 `rundll32 url.dll,FileProtocolHandler`，macOS `open`，Linux `xdg-open`）。
-- 测速地址固定为 HTTPS 公共节点，后端沿用 `checked_destination` 校验并固定解析地址、禁止重定向，避免访问内网或保留地址；单个指标失败不会丢弃其他已取得的结果。
+- 测速和公网 IP 识别共用 `probe_client`。仅允许内置 HTTPS 主机的 443 端口，固定解析地址、校验证书并禁止重定向。优先选择公网地址。如果解析到 `198.18.0.0/15`，仅在系统路由选出的本机源地址也处于该范围且不同于目标时，才绑定该源地址进行请求。通用 HTTP 请求、网站检查与压测继续使用原有的 `checked_destination` 地址限制。
 
 ### 4.10 接口测试、压测与断言
 

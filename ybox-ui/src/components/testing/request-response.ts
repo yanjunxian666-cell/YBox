@@ -72,6 +72,47 @@ export function tokenizeJson(source: string): JsonToken[] {
   return tokens;
 }
 
+export interface ResponseCookie {
+  name: string;
+  value: string;
+  path?: string;
+  domain?: string;
+  expires?: string;
+  maxAge?: string;
+  secure: boolean;
+  httpOnly: boolean;
+  sameSite?: string;
+}
+
+export function parseSetCookieHeaders(headers: ReadonlyArray<{ name: string; value: string }>): ResponseCookie[] {
+  return headers
+    .filter(({ name }) => name.toLowerCase() === "set-cookie")
+    .flatMap(({ value }) => {
+      const [pair, ...attributes] = value.split(";");
+      const separator = pair.indexOf("=");
+      if (separator <= 0) return [];
+      const cookie: ResponseCookie = {
+        name: pair.slice(0, separator).trim(),
+        value: pair.slice(separator + 1).trim(),
+        secure: false,
+        httpOnly: false,
+      };
+      for (const attribute of attributes) {
+        const index = attribute.indexOf("=");
+        const key = (index < 0 ? attribute : attribute.slice(0, index)).trim().toLowerCase();
+        const raw = index < 0 ? "" : attribute.slice(index + 1).trim();
+        if (key === "path") cookie.path = raw;
+        else if (key === "domain") cookie.domain = raw;
+        else if (key === "expires") cookie.expires = raw;
+        else if (key === "max-age") cookie.maxAge = raw;
+        else if (key === "secure") cookie.secure = true;
+        else if (key === "httponly") cookie.httpOnly = true;
+        else if (key === "samesite") cookie.sameSite = raw;
+      }
+      return [cookie];
+    });
+}
+
 export function findResponseMatches(content: string, term: string): number[] {
   if (!term) return [];
 
