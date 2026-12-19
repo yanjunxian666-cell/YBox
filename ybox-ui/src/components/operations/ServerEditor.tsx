@@ -241,7 +241,7 @@ export function ServerEditor({
         <>
           <Button
             disabled={!!busy}
-            title={ssh ? "测试 SSH 登录。首次使用请先保存并打开连接，核对主机指纹。" : undefined}
+            title={ssh ? "测试 SSH 登录。首次连接会自动记录主机指纹，指纹变化会被拒绝。" : undefined}
             onClick={() => void submit(true)}
           >
             {busy.startsWith("测试") ? busy : "测试连接"}

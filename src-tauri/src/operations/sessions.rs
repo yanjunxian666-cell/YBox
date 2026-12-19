@@ -496,7 +496,10 @@ async fn ssh_command(
     option(&mut cmd, "NumberOfPasswordPrompts=1");
     option(
         &mut cmd,
-        if batch {
+        if test {
+            // 首次测试连接时自动记录新主机指纹；已记录指纹发生变化时仍会拒绝。
+            "StrictHostKeyChecking=accept-new"
+        } else if batch {
             "StrictHostKeyChecking=yes"
         } else {
             "StrictHostKeyChecking=ask"
@@ -637,8 +640,26 @@ async fn probe(server: &SshEndpoint, stored: &Stored) -> Result<String, String> 
         }
         _ => {}
     }
+    ensure_known_hosts_dir()?;
     let cmd = ssh_command(server, stored, Purpose::Probe).await?;
     probe_ssh(cmd, server.options.timeout).await
+}
+fn ensure_known_hosts_dir() -> Result<(), String> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    let Some(home) = home else {
+        return Ok(());
+    };
+    let dir = std::path::PathBuf::from(home).join(".ssh");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 SSH 配置目录失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
 }
 async fn probe_ssh(mut cmd: Command, seconds: u64) -> Result<String, String> {
     #[cfg(windows)]
@@ -658,7 +679,10 @@ async fn probe_ssh(mut cmd: Command, seconds: u64) -> Result<String, String> {
                 return Ok("SSH 身份验证成功（未启动转发）".into());
             }
             if line.contains("Host key verification failed") {
-                return Err("主机指纹未知或已更改，请先核对指纹并通过交互连接建立信任。".into());
+                return Err(
+                    "主机指纹校验失败：主机密钥已更改或无法记录，请核对 known_hosts 后重试。"
+                        .into(),
+                );
             }
             if !line.starts_with("debug") && !line.is_empty() {
                 last = line;
