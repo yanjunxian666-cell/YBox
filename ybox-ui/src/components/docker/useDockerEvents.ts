@@ -11,13 +11,14 @@ const eventQueryKeys: Record<string, string[]> = {
 };
 const allEventKeys = ["containers", "overview", "images", "networks", "volumes", "inspect", "stats", "disk-usage"];
 
-export function useDockerEvents(active: boolean) {
+export function useDockerEvents(active: boolean, epoch = 0) {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (!active) return;
     let alive = true;
     let timer: number | undefined;
     let unlisten: (() => void) | undefined;
+    let sessionId: string | null = null;
     const pending = new Set<string>();
     const flush = () => {
       timer = undefined;
@@ -43,12 +44,24 @@ export function useDockerEvents(active: boolean) {
         else stop();
       })
       .catch(() => undefined);
-    void dockerApi.startEvents().catch(() => undefined);
+    void dockerApi.startEvents()
+      .then((id) => {
+        if (!alive) {
+          void dockerApi.stopEvents(id).catch(() => undefined);
+          return;
+        }
+        sessionId = id;
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
       unlisten?.();
-      void dockerApi.stopEvents().catch(() => undefined);
+      if (sessionId) {
+        const current = sessionId;
+        sessionId = null;
+        void dockerApi.stopEvents(current).catch(() => undefined);
+      }
     };
-  }, [active, queryClient]);
+  }, [active, epoch, queryClient]);
 }

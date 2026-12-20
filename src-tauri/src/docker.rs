@@ -13,11 +13,12 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::time::timeout;
@@ -36,11 +37,34 @@ const MAX_PULL_SECONDS: u64 = 600;
 const CONNECTION_TTL: Duration = Duration::from_secs(10);
 const EVENT_FILTERS: &str = r#"{"type":["container","image","network","volume"]}"#;
 const LOG_READ_WAIT: Duration = Duration::from_secs(1);
+const WSL_ENGINE_PORT: u16 = 23750;
+
+fn docker_cli() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        // Docker Desktop ships both a POSIX shell wrapper named `docker` and `docker.exe`.
+        // Resolving the `.exe` explicitly avoids CreateProcessW picking the non-executable script.
+        if let Some(path) = std::env::var_os("PATH") {
+            for directory in std::env::split_paths(&path) {
+                let candidate = directory.join("docker.exe");
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        std::path::PathBuf::from("docker.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::PathBuf::from("docker")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DockerTransport {
     UnixSocket { path: String },
     NamedPipe { path: String },
+    Wsl { distro: String, port: u16 },
 }
 
 impl DockerTransport {
@@ -51,6 +75,7 @@ impl DockerTransport {
                 let name = path.strip_prefix(r"\\.\pipe\").unwrap_or(path);
                 format!("npipe:////./pipe/{name}")
             }
+            DockerTransport::Wsl { distro, .. } => format!("wsl://{distro}"),
         }
     }
 
@@ -58,6 +83,7 @@ impl DockerTransport {
         match self {
             DockerTransport::UnixSocket { .. } => "Unix Socket",
             DockerTransport::NamedPipe { .. } => "命名管道",
+            DockerTransport::Wsl { .. } => "WSL 虚拟环境",
         }
     }
 }
@@ -73,7 +99,7 @@ fn parse_transport(raw: &str) -> Result<DockerTransport, String> {
     if value.starts_with("tcp://") || value.starts_with("http://") || value.starts_with("https://")
     {
         return Err(
-            "暂不支持 TCP 远程 Docker 引擎，请使用本机 Docker Desktop 或命名管道/Unix Socket"
+            "暂不支持 TCP 远程 Docker 引擎，请使用 WSL 虚拟 Docker 环境或本机命名管道/Unix Socket"
                 .into(),
         );
     }
@@ -213,6 +239,7 @@ enum Socket {
     Pipe(tokio::net::windows::named_pipe::NamedPipeClient),
     #[cfg(unix)]
     Unix(tokio::net::UnixStream),
+    Tcp(tokio::net::TcpStream),
 }
 
 impl AsyncRead for Socket {
@@ -226,6 +253,7 @@ impl AsyncRead for Socket {
             Socket::Pipe(stream) => Pin::new(stream).poll_read(cx, buf),
             #[cfg(unix)]
             Socket::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
+            Socket::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -241,6 +269,7 @@ impl AsyncWrite for Socket {
             Socket::Pipe(stream) => Pin::new(stream).poll_write(cx, buf),
             #[cfg(unix)]
             Socket::Unix(stream) => Pin::new(stream).poll_write(cx, buf),
+            Socket::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -250,6 +279,7 @@ impl AsyncWrite for Socket {
             Socket::Pipe(stream) => Pin::new(stream).poll_flush(cx),
             #[cfg(unix)]
             Socket::Unix(stream) => Pin::new(stream).poll_flush(cx),
+            Socket::Tcp(stream) => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -259,6 +289,7 @@ impl AsyncWrite for Socket {
             Socket::Pipe(stream) => Pin::new(stream).poll_shutdown(cx),
             #[cfg(unix)]
             Socket::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
+            Socket::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }
@@ -284,6 +315,14 @@ async fn open_socket(transport: &DockerTransport) -> Result<Socket, String> {
         }
         #[cfg(not(unix))]
         DockerTransport::UnixSocket { .. } => Err("当前系统不支持 Unix Socket".into()),
+        DockerTransport::Wsl { port, .. } => timeout(
+            PING_TIMEOUT,
+            tokio::net::TcpStream::connect(("127.0.0.1", *port)),
+        )
+        .await
+        .map_err(|_| format!("连接 WSL 虚拟 Docker 引擎端口 {port} 超时"))?
+        .map(Socket::Tcp)
+        .map_err(|error| format!("无法连接 WSL 虚拟 Docker 引擎端口 {port}：{error}")),
     }
 }
 
@@ -467,11 +506,12 @@ impl DockerConnection {
 
     async fn open_stream(
         &self,
+        method: Method,
         path: &str,
         query: &[(&str, &str)],
         limit: Duration,
     ) -> Result<Incoming, String> {
-        let response = self.send(Method::GET, path, query, None, limit).await?;
+        let response = self.send(method, path, query, None, limit).await?;
         response.stream().await
     }
 }
@@ -539,6 +579,38 @@ async fn negotiate(transport: &DockerTransport) -> Result<DockerConnection, Stri
 pub struct DockerPreferences {
     #[serde(default)]
     endpoint: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    wsl_distro: Option<String>,
+}
+
+impl DockerPreferences {
+    fn effective_mode(&self) -> &'static str {
+        match self.mode.as_deref() {
+            Some("auto") => "auto",
+            Some("custom") => "custom",
+            Some("wsl") => "wsl",
+            _ => {
+                if self
+                    .endpoint
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    "custom"
+                } else {
+                    #[cfg(windows)]
+                    {
+                        "wsl"
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        "auto"
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn load_preferences(storage: &Storage) -> DockerPreferences {
@@ -550,13 +622,512 @@ fn load_preferences(storage: &Storage) -> DockerPreferences {
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
+fn wsl_program() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("wsl.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("wsl.exe"))
+}
+
+#[cfg(not(windows))]
+fn wsl_program() -> std::path::PathBuf {
+    PathBuf::from("wsl")
+}
+
+fn wsl_command() -> Command {
+    let mut command = Command::new(wsl_program());
+    command.env("WSL_UTF8", "1");
+    command
+}
+
+fn validate_distro_name(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty()
+        || value.len() > 128
+        || value.starts_with('-')
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err("WSL 发行版名称只能包含字母、数字、点、下划线和连字符".into());
+    }
+    Ok(value.to_owned())
+}
+
+fn is_docker_desktop_distro(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("docker-desktop")
+}
+
+fn decode_wsl_list(bytes: &[u8]) -> Vec<String> {
+    let text = if bytes.iter().take(64).any(|byte| *byte == 0) {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let mut names = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').split(['\r', '\n']) {
+        let name = line.replace('\0', "").trim().to_owned();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn tail_chars(value: &str, max: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= max {
+        value.to_owned()
+    } else {
+        chars[chars.len() - max..].iter().collect()
+    }
+}
+
+struct WslScriptOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn summarize_wsl_error(output: &WslScriptOutput) -> String {
+    let detail = if output.stderr.trim().is_empty() {
+        output.stdout.trim().to_owned()
+    } else if output.stdout.trim().is_empty() {
+        output.stderr.trim().to_owned()
+    } else {
+        format!("{}\n{}", output.stdout.trim(), output.stderr.trim())
+    };
+    let clipped = tail_chars(&detail, 1600);
+    if clipped.is_empty() {
+        "未返回错误详情".to_owned()
+    } else {
+        clipped
+    }
+}
+
+fn decode_wsl_bytes(bytes: &[u8]) -> String {
+    let text = if bytes.iter().take(64).any(|byte| *byte == 0) {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.replace('\0', "")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !(line.contains("localhost") && line.contains("WSL")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn run_wsl_script(
+    distro: &str,
+    script: &str,
+    limit: Duration,
+) -> Result<WslScriptOutput, String> {
+    #[cfg(windows)]
+    {
+        // wsl.exe rejoins arguments and executes them through a shell, so complex scripts
+        // are piped through stdin (`sh -s`) to avoid quoting and metacharacter mangling.
+        let mut command = wsl_command();
+        command.args(["-d", distro, "-u", "root", "--", "sh", "-s"]);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command.creation_flags(0x0800_0000);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("无法运行 wsl.exe：{error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(script.as_bytes())
+                .await
+                .map_err(|error| format!("写入 WSL 脚本失败：{error}"))?;
+            let _ = stdin.shutdown().await;
+        }
+        let output = timeout(limit, child.wait_with_output())
+            .await
+            .map_err(|_| format!("WSL 操作超时（{} 秒）", limit.as_secs()))?
+            .map_err(|error| format!("等待 WSL 命令失败：{error}"))?;
+        Ok(WslScriptOutput {
+            success: output.status.success(),
+            stdout: decode_wsl_bytes(&output.stdout),
+            stderr: decode_wsl_bytes(&output.stderr),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (distro, script, limit);
+        Err("WSL 虚拟 Docker 环境仅支持 Windows".into())
+    }
+}
+
+async fn list_wsl_distros_all() -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    {
+        let mut command = wsl_command();
+        command.args(["-l", "-q"]);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command.creation_flags(0x0800_0000);
+        let output = timeout(Duration::from_secs(10), command.output())
+            .await
+            .map_err(|_| "查询 WSL 发行版超时".to_string())?
+            .map_err(|error| format!("无法运行 wsl.exe：{error}"))?;
+        if !output.status.success() {
+            // wsl.exe exits non-zero when no distributions are installed.
+            return Ok(Vec::new());
+        }
+        Ok(decode_wsl_list(&output.stdout))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("WSL 虚拟 Docker 环境仅支持 Windows".into())
+    }
+}
+
+async fn resolve_wsl_distro(preferred: Option<&str>) -> Result<String, String> {
+    let all = list_wsl_distros_all().await?;
+    if let Some(preferred) = preferred.map(str::trim).filter(|value| !value.is_empty()) {
+        let wanted = validate_distro_name(preferred)?;
+        if let Some(found) = all.iter().find(|name| name.eq_ignore_ascii_case(&wanted)) {
+            return Ok(found.clone());
+        }
+        let available = all
+            .iter()
+            .filter(|name| !is_docker_desktop_distro(name))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(format!(
+            "未找到 WSL 发行版「{wanted}」{}",
+            if available.is_empty() {
+                String::new()
+            } else {
+                format!("，可用发行版：{available}")
+            }
+        ));
+    }
+    if all.is_empty() {
+        return Err("未检测到 WSL 发行版，请先执行 wsl --install -d Ubuntu 安装 Ubuntu".into());
+    }
+    if let Some(found) = all
+        .iter()
+        .find(|name| name.to_ascii_lowercase().starts_with("ubuntu"))
+    {
+        return Ok(found.clone());
+    }
+    let available = all
+        .iter()
+        .filter(|name| !is_docker_desktop_distro(name))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
+    Err(format!(
+        "未找到 Ubuntu WSL 发行版（已安装：{available}），请在连接设置中指定发行版或安装 Ubuntu"
+    ))
+}
+
+fn wsl_prepare_script(force_restart: bool) -> String {
+    let script = r#"set -e
+if [ ! -x /usr/bin/dockerd ] || [ ! -x /usr/bin/docker ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq docker.io
+fi
+CONF=/etc/systemd/system/docker.service.d/ybox.conf
+WANT='[Service]
+ExecStart=
+ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:__PORT__ --containerd=/run/containerd/containerd.sock'
+if [ -d /run/systemd/system ]; then
+  i=0
+  while [ "$i" -lt 10 ]; do
+    state=$(systemctl is-system-running 2>/dev/null || true)
+    case "$state" in running|degraded) break;; esac
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+if [ -d /run/systemd/system ] && systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded'; then
+  mkdir -p /etc/systemd/system/docker.service.d
+  need_restart=__FORCE__
+  if [ ! -f "$CONF" ] || ! grep -q "tcp://127.0.0.1:__PORT__" "$CONF" || ! grep -q "/usr/bin/dockerd" "$CONF"; then
+    printf '%s\n' "$WANT" > "$CONF"
+    need_restart=1
+  fi
+  systemctl daemon-reload
+  systemctl disable --now docker.socket >/dev/null 2>&1 || true
+  systemctl enable docker.service >/dev/null 2>&1 || true
+  if [ "$need_restart" = "1" ]; then
+    systemctl restart docker.service
+  else
+    systemctl start docker.service
+  fi
+  if ! systemctl is-active --quiet docker.service; then
+    systemctl --no-pager -l status docker.service >&2 || true
+    exit 1
+  fi
+else
+  if [ "__FORCE__" = "1" ]; then
+    pkill -x dockerd 2>/dev/null || true
+    sleep 1
+  fi
+  if ! pgrep -x containerd >/dev/null 2>&1 && [ -x /usr/bin/containerd ]; then
+    nohup /usr/bin/containerd >/var/log/ybox-containerd.log 2>&1 &
+    sleep 1
+  fi
+  if ! pgrep -x dockerd >/dev/null 2>&1; then
+    nohup /usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:__PORT__ --containerd=/run/containerd/containerd.sock >/var/log/ybox-dockerd.log 2>&1 &
+    sleep 2
+  fi
+fi
+echo YBOX_WSL_DOCKER_READY
+"#;
+    script
+        .replace("__PORT__", &WSL_ENGINE_PORT.to_string())
+        .replace("__FORCE__", if force_restart { "1" } else { "0" })
+}
+
+const WSL_STOP_SCRIPT: &str = r#"if systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded'; then
+  systemctl stop docker.service docker.socket >/dev/null 2>&1 || true
+fi
+pkill -x dockerd 2>/dev/null || true
+echo YBOX_WSL_DOCKER_STOPPED
+"#;
+
+async fn ensure_wsl_docker_engine(distro: &str, force_restart: bool) -> Result<(), String> {
+    let output = run_wsl_script(
+        distro,
+        &wsl_prepare_script(force_restart),
+        Duration::from_secs(600),
+    )
+    .await?;
+    if output.success && output.stdout.contains("YBOX_WSL_DOCKER_READY") {
+        Ok(())
+    } else {
+        Err(format!(
+            "初始化 WSL 虚拟 Docker 环境失败：{}",
+            summarize_wsl_error(&output)
+        ))
+    }
+}
+
+async fn wsl_connection(
+    state: &DockerState,
+    preferred: Option<&str>,
+) -> Result<DockerConnection, String> {
+    if state.wsl_stopped.load(AtomicOrdering::Acquire) {
+        return Err("WSL 虚拟 Docker 环境已手动停止，请在「连接设置」中启动".into());
+    }
+    let distro = resolve_wsl_distro(preferred).await?;
+    let transport = DockerTransport::Wsl {
+        distro: distro.clone(),
+        port: WSL_ENGINE_PORT,
+    };
+    if let Ok(mut connection) = negotiate(&transport).await {
+        connection.source = format!("WSL 虚拟环境（{distro}）");
+        return Ok(connection);
+    }
+    ensure_wsl_docker_engine(&distro, false).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match negotiate(&transport).await {
+            Ok(mut connection) => {
+                connection.source = format!("WSL 虚拟环境（{distro}）");
+                return Ok(connection);
+            }
+            Err(error) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!("WSL 虚拟 Docker 环境启动后仍无法连接：{error}"));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslDockerStatus {
+    wsl_available: bool,
+    distro: Option<String>,
+    running: bool,
+    server_version: Option<String>,
+    api_version: Option<String>,
+    endpoint: Option<String>,
+    error: Option<String>,
+}
+
+async fn wsl_status_for(preferred: Option<&str>, stopped_manually: bool) -> WslDockerStatus {
+    let distros = match list_wsl_distros_all().await {
+        Ok(distros) => distros,
+        Err(error) => {
+            return WslDockerStatus {
+                wsl_available: false,
+                distro: None,
+                running: false,
+                server_version: None,
+                api_version: None,
+                endpoint: None,
+                error: Some(error),
+            }
+        }
+    };
+    if distros.is_empty() {
+        return WslDockerStatus {
+            wsl_available: false,
+            distro: None,
+            running: false,
+            server_version: None,
+            api_version: None,
+            endpoint: None,
+            error: Some("未检测到 WSL 发行版，请先安装 WSL2 Ubuntu".into()),
+        };
+    }
+    let distro = match resolve_wsl_distro(preferred).await {
+        Ok(distro) => distro,
+        Err(error) => {
+            return WslDockerStatus {
+                wsl_available: true,
+                distro: None,
+                running: false,
+                server_version: None,
+                api_version: None,
+                endpoint: None,
+                error: Some(error),
+            }
+        }
+    };
+    let transport = DockerTransport::Wsl {
+        distro: distro.clone(),
+        port: WSL_ENGINE_PORT,
+    };
+    match negotiate(&transport).await {
+        Ok(connection) => WslDockerStatus {
+            wsl_available: true,
+            distro: Some(distro),
+            running: true,
+            server_version: (!connection.server_version.is_empty())
+                .then_some(connection.server_version),
+            api_version: connection.api_version,
+            endpoint: Some(transport.label()),
+            error: None,
+        },
+        Err(_) => WslDockerStatus {
+            wsl_available: true,
+            distro: Some(distro),
+            running: false,
+            server_version: None,
+            api_version: None,
+            endpoint: Some(transport.label()),
+            error: stopped_manually.then(|| "Docker 引擎已停止".to_owned()),
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn list_wsl_distros() -> Result<Vec<String>, String> {
+    let distros = list_wsl_distros_all().await?;
+    Ok(distros
+        .into_iter()
+        .filter(|name| !is_docker_desktop_distro(name))
+        .collect())
+}
+
+#[tauri::command]
+pub async fn get_wsl_docker_status(
+    storage: State<'_, Storage>,
+    state: State<'_, DockerState>,
+) -> Result<WslDockerStatus, String> {
+    let preferences = load_preferences(&storage);
+    Ok(wsl_status_for(
+        preferences.wsl_distro.as_deref(),
+        state.wsl_stopped.load(AtomicOrdering::Acquire),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn control_wsl_docker(
+    storage: State<'_, Storage>,
+    state: State<'_, DockerState>,
+    action: String,
+) -> Result<WslDockerStatus, String> {
+    let action = action.trim().to_ascii_lowercase();
+    let preferences = load_preferences(&storage);
+    let distro = resolve_wsl_distro(preferences.wsl_distro.as_deref()).await?;
+    match action.as_str() {
+        "prepare" | "start" => {
+            state.wsl_stopped.store(false, AtomicOrdering::Release);
+            ensure_wsl_docker_engine(&distro, false).await?;
+        }
+        "restart" => {
+            state.wsl_stopped.store(false, AtomicOrdering::Release);
+            ensure_wsl_docker_engine(&distro, true).await?;
+        }
+        "stop" => {
+            let output = run_wsl_script(&distro, WSL_STOP_SCRIPT, Duration::from_secs(60)).await?;
+            if !output.success {
+                return Err(format!(
+                    "停止 WSL Docker 引擎失败：{}",
+                    summarize_wsl_error(&output)
+                ));
+            }
+            state.wsl_stopped.store(true, AtomicOrdering::Release);
+        }
+        _ => return Err("不支持的环境操作".into()),
+    }
+    *state.connection.lock().await = None;
+    let transport = DockerTransport::Wsl {
+        distro: distro.clone(),
+        port: WSL_ENGINE_PORT,
+    };
+    if action == "stop" {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while negotiate(&transport).await.is_ok() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    } else {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if negotiate(&transport).await.is_ok() {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("WSL Docker 引擎启动后仍无法连接".into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    Ok(wsl_status_for(
+        Some(&distro),
+        action == "stop" || state.wsl_stopped.load(AtomicOrdering::Acquire),
+    )
+    .await)
+}
+
 #[derive(Default)]
 pub struct DockerState {
     connection: Mutex<Option<(DockerConnection, Instant)>>,
     logs: StdMutex<HashMap<String, Arc<LogSession>>>,
     pull: StdMutex<Option<CancellationToken>>,
     build: StdMutex<Option<CancellationToken>>,
-    events: StdMutex<Option<CancellationToken>>,
+    events: StdMutex<Option<(String, CancellationToken)>>,
+    wsl_stopped: AtomicBool,
 }
 
 fn begin_docker_task(
@@ -640,8 +1211,12 @@ async fn watch_events_once(
     token: &CancellationToken,
     backoff: &mut Duration,
 ) -> Result<(), String> {
+    if token.is_cancelled() {
+        return Ok(());
+    }
     let mut body = connection
         .open_stream(
+            Method::GET,
             "/events",
             &[("filters", EVENT_FILTERS)],
             STREAM_OPEN_TIMEOUT,
@@ -682,18 +1257,21 @@ async fn watch_events_once(
 }
 
 #[tauri::command]
-pub fn start_docker_events(app: AppHandle, state: State<'_, DockerState>) -> Result<(), String> {
-    let mut active = state.events.lock().map_err(|_| "Docker 事件状态异常")?;
-    if let Some(token) = active.as_ref() {
-        if !token.is_cancelled() {
-            return Ok(());
+pub fn start_docker_events(
+    app: AppHandle,
+    state: State<'_, DockerState>,
+) -> Result<String, String> {
+    let session_id = Uuid::new_v4().to_string();
+    let token = CancellationToken::new();
+    {
+        let mut active = state.events.lock().map_err(|_| "Docker 事件状态异常")?;
+        if let Some((_, previous)) = active.replace((session_id.clone(), token.clone())) {
+            previous.cancel();
         }
     }
-    let token = CancellationToken::new();
-    *active = Some(token.clone());
-    drop(active);
     let app_handle = app.clone();
-    tokio::spawn(async move {
+    // Sync commands run on the Tauri main thread without a Tokio reactor context.
+    tauri::async_runtime::spawn(async move {
         let mut backoff = Duration::from_secs(2);
         while !token.is_cancelled() {
             let connection = {
@@ -732,18 +1310,24 @@ pub fn start_docker_events(app: AppHandle, state: State<'_, DockerState>) -> Res
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
     });
-    Ok(())
+    Ok(session_id)
 }
 
 #[tauri::command]
-pub fn stop_docker_events(state: State<'_, DockerState>) -> Result<(), String> {
-    let removed = state
-        .events
-        .lock()
-        .map_err(|_| "Docker 事件状态异常")?
-        .take();
-    if let Some(token) = removed {
-        token.cancel();
+pub fn stop_docker_events(
+    state: State<'_, DockerState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let mut active = state.events.lock().map_err(|_| "Docker 事件状态异常")?;
+    let matches = match (session_id.as_deref(), active.as_ref()) {
+        (Some(requested), Some((current, _))) => requested == current,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if matches {
+        if let Some((_, token)) = active.take() {
+            token.cancel();
+        }
     }
     Ok(())
 }
@@ -773,23 +1357,43 @@ async fn docker_connection(
         }
     }
     let preferences = load_preferences(storage);
-    let candidates = endpoint_candidates(preferences.endpoint.as_deref());
+    let mode = preferences.effective_mode();
     let mut failures = Vec::new();
-    for (raw, source) in candidates {
-        let transport = match parse_transport(&raw) {
-            Ok(transport) => transport,
-            Err(error) => {
-                failures.push(format!("{}：{error}", raw.trim()));
-                continue;
-            }
-        };
-        match negotiate(&transport).await {
-            Ok(mut connection) => {
-                connection.source = source;
+    if matches!(mode, "wsl" | "auto") {
+        match wsl_connection(state, preferences.wsl_distro.as_deref()).await {
+            Ok(connection) => {
                 *cached = Some((connection.clone(), Instant::now()));
                 return Ok(connection);
             }
-            Err(error) => failures.push(format!("{}：{error}", transport.label())),
+            Err(error) => failures.push(format!("WSL 虚拟环境：{error}")),
+        }
+    }
+    if mode != "wsl" {
+        let custom = if mode == "custom" {
+            preferences.endpoint.as_deref()
+        } else {
+            None
+        };
+        if mode == "custom" && custom.is_none() {
+            failures.push("自定义模式：未配置 Docker 端点".into());
+        } else {
+            for (raw, source) in endpoint_candidates(custom) {
+                let transport = match parse_transport(&raw) {
+                    Ok(transport) => transport,
+                    Err(error) => {
+                        failures.push(format!("{}：{error}", raw.trim()));
+                        continue;
+                    }
+                };
+                match negotiate(&transport).await {
+                    Ok(mut connection) => {
+                        connection.source = source;
+                        *cached = Some((connection.clone(), Instant::now()));
+                        return Ok(connection);
+                    }
+                    Err(error) => failures.push(format!("{}：{error}", transport.label())),
+                }
+            }
         }
     }
     let detail = if failures.is_empty() {
@@ -797,9 +1401,12 @@ async fn docker_connection(
     } else {
         format!("已尝试：{}", failures.join("；"))
     };
-    Err(format!(
-        "无法连接 Docker 引擎，请确认 Docker Desktop 或 Docker 服务已启动。{detail}"
-    ))
+    let hint = if mode == "wsl" {
+        "请在「连接设置」中初始化并启动 WSL 虚拟 Docker 环境"
+    } else {
+        "请确认虚拟 Docker 环境或 Docker 服务已启动，或在「连接设置」中选择正确的模式"
+    };
+    Err(format!("无法连接 Docker 环境。{hint}。{detail}"))
 }
 
 #[tauri::command]
@@ -813,19 +1420,60 @@ pub async fn save_docker_preferences(
     state: State<'_, DockerState>,
     preferences: DockerPreferences,
 ) -> Result<DockerPreferences, String> {
+    let previous = load_preferences(&storage);
+    let mode = preferences
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase());
+    if let Some(mode) = mode.as_deref() {
+        if !matches!(mode, "wsl" | "auto" | "custom") {
+            return Err("不支持的 Docker 连接模式".into());
+        }
+    }
     let endpoint = preferences
         .endpoint
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    if let Some(endpoint) = endpoint.as_deref() {
-        parse_transport(endpoint)?;
-    }
-    let stored = DockerPreferences { endpoint };
+    let wsl_distro = preferences
+        .wsl_distro
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let effective = match mode.as_deref() {
+        Some(mode) => mode,
+        None if endpoint.is_some() => "custom",
+        None => "wsl",
+    };
+    let stored = if effective == "custom" {
+        let endpoint = endpoint.ok_or("自定义模式需要填写 Docker 端点")?;
+        parse_transport(&endpoint)?;
+        DockerPreferences {
+            endpoint: Some(endpoint),
+            mode: Some("custom".into()),
+            wsl_distro: None,
+        }
+    } else {
+        if let Some(distro) = wsl_distro.as_deref() {
+            validate_distro_name(distro)?;
+        }
+        DockerPreferences {
+            endpoint: None,
+            mode: Some(effective.to_owned()),
+            wsl_distro,
+        }
+    };
     let value = serde_json::to_value(&stored).map_err(|error| error.to_string())?;
     storage
         .set_setting(SETTINGS_KEY, &value)
         .map_err(|error| error.to_string())?;
     *state.connection.lock().await = None;
+    let same_wsl_environment = matches!(previous.effective_mode(), "wsl" | "auto")
+        && previous.effective_mode() == stored.effective_mode()
+        && previous.wsl_distro == stored.wsl_distro;
+    if !same_wsl_environment {
+        state.wsl_stopped.store(false, AtomicOrdering::Release);
+    }
     Ok(stored)
 }
 
@@ -1316,6 +1964,7 @@ pub async fn read_docker_logs(
         .unwrap_or(false);
     let body = connection
         .open_stream(
+            Method::GET,
             &format!("/containers/{container_id}/logs"),
             &[
                 ("follow", "false"),
@@ -1474,6 +2123,7 @@ pub async fn start_docker_logs_stream(
         .unwrap_or(false);
     let body = connection
         .open_stream(
+            Method::GET,
             &format!("/containers/{container_id}/logs"),
             &[
                 ("follow", "true"),
@@ -1952,9 +2602,10 @@ async fn pull_image_stream(
     let (from_image, tag) = split_image_reference(reference);
     let tag = tag.unwrap_or_else(|| "latest".to_owned());
     let query: Vec<(&str, &str)> = vec![("fromImage", &from_image), ("tag", &tag)];
-    let mut body = connection
-        .open_stream("/images/create", &query, STREAM_OPEN_TIMEOUT)
-        .await?;
+    let mut body = tokio::select! {
+        _ = token.cancelled() => return Err("已取消拉取镜像".to_string()),
+        result = connection.open_stream(Method::POST, "/images/create", &query, STREAM_OPEN_TIMEOUT) => result?,
+    };
     let mut pending: Vec<u8> = Vec::new();
     let mut last_status = String::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -2135,6 +2786,11 @@ fn validate_build_args(args: &[String]) -> Result<Vec<String>, String> {
     Ok(output)
 }
 
+fn is_wsl_proxy_warning(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("wsl:") && trimmed.contains("localhost") && trimmed.contains("WSL")
+}
+
 async fn read_build_pipe(
     mut reader: impl AsyncRead + Unpin,
     sender: mpsc::Sender<String>,
@@ -2142,6 +2798,7 @@ async fn read_build_pipe(
 ) {
     let mut buffer = [0u8; 4096];
     let mut sent = 0usize;
+    let mut pending = String::new();
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
@@ -2151,16 +2808,74 @@ async fn read_build_pipe(
                 }
                 let take = length.min(limit - sent);
                 sent += take;
-                let text = String::from_utf8_lossy(&buffer[..take]).into_owned();
-                if sender.send(text).await.is_err() {
-                    break;
+                pending.push_str(&String::from_utf8_lossy(&buffer[..take]));
+                while let Some(position) = pending.find('\n') {
+                    let line: String = pending.drain(..=position).collect();
+                    if is_wsl_proxy_warning(&line) {
+                        continue;
+                    }
+                    if sender.send(line).await.is_err() {
+                        return;
+                    }
                 }
+            }
+        }
+    }
+    if !pending.is_empty() && !is_wsl_proxy_warning(&pending) {
+        let _ = sender.send(pending).await;
+    }
+}
+
+enum DockerCli {
+    Local(PathBuf),
+    Wsl { distro: String },
+}
+
+impl DockerCli {
+    fn command(&self) -> Command {
+        match self {
+            DockerCli::Local(path) => Command::new(path),
+            DockerCli::Wsl { distro } => {
+                let mut command = wsl_command();
+                command.args(["-d", distro, "-u", "root", "--", "/usr/bin/docker"]);
+                command
             }
         }
     }
 }
 
-fn prepare_build_command(request: DockerBuildRequest) -> Result<Command, String> {
+async fn active_docker_cli(storage: &Storage, state: &DockerState) -> Result<DockerCli, String> {
+    let connection = docker_connection(storage, state).await?;
+    match connection.transport {
+        DockerTransport::Wsl { distro, .. } => Ok(DockerCli::Wsl { distro }),
+        _ => Ok(DockerCli::Local(docker_cli())),
+    }
+}
+
+fn windows_path_to_wsl(raw: &str) -> Result<String, String> {
+    let normalized = raw.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = normalized[3..].trim_start_matches('/');
+        return Ok(format!("/mnt/{drive}/{rest}"));
+    }
+    Err("WSL 构建仅支持本机盘符绝对路径（例如 C:\\project）".into())
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+struct PreparedBuild {
+    command: Command,
+    stdin_data: Option<String>,
+}
+
+fn prepare_build_command(
+    request: DockerBuildRequest,
+    cli: &DockerCli,
+) -> Result<PreparedBuild, String> {
     let context = validate_build_context(&request.context)?;
     let dockerfile = match request
         .dockerfile
@@ -2190,44 +2905,91 @@ fn prepare_build_command(request: DockerBuildRequest) -> Result<Command, String>
         None => None,
     };
     let build_args = validate_build_args(request.build_args.as_deref().unwrap_or(&[]))?;
-    let mut command = Command::new("docker");
-    command.arg("build");
-    if let Some(tag) = tag.as_deref() {
-        command.args(["--tag", tag]);
+    let build_context = match cli {
+        DockerCli::Wsl { .. } => windows_path_to_wsl(&context)?,
+        DockerCli::Local(_) => context.clone(),
+    };
+    let dockerfile_arg = match (dockerfile.as_deref(), cli) {
+        (Some(path), DockerCli::Wsl { .. }) => Some(windows_path_to_wsl(&path.to_string_lossy())?),
+        (Some(path), DockerCli::Local(_)) => Some(path.to_string_lossy().into_owned()),
+        (None, _) => None,
+    };
+    let mut args: Vec<String> = vec!["build".into()];
+    if let Some(tag) = tag {
+        args.push("--tag".into());
+        args.push(tag);
     }
-    if let Some(dockerfile) = dockerfile.as_deref() {
-        let dockerfile = dockerfile.to_string_lossy().into_owned();
-        command.args(["--file", &dockerfile]);
+    if let Some(dockerfile) = dockerfile_arg {
+        args.push("--file".into());
+        args.push(dockerfile);
     }
     if request.no_cache.unwrap_or(false) {
-        command.arg("--no-cache");
+        args.push("--no-cache".into());
     }
-    if let Some(target) = target.as_deref() {
-        command.args(["--target", target]);
+    if let Some(target) = target {
+        args.push("--target".into());
+        args.push(target);
     }
-    for arg in &build_args {
-        command.args(["--build-arg", arg]);
+    for arg in build_args {
+        args.push("--build-arg".into());
+        args.push(arg);
     }
-    command.arg(&context);
-    Ok(command)
+    args.push(build_context);
+    match cli {
+        DockerCli::Local(path) => {
+            let mut command = Command::new(path);
+            command.args(&args);
+            Ok(PreparedBuild {
+                command,
+                stdin_data: None,
+            })
+        }
+        DockerCli::Wsl { distro } => {
+            let quoted = args
+                .iter()
+                .map(|arg| shell_quote(arg))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let script = format!("exec /usr/bin/docker {quoted}\n");
+            let mut command = wsl_command();
+            command.args(["-d", distro, "-u", "root", "--", "sh", "-s"]);
+            Ok(PreparedBuild {
+                command,
+                stdin_data: Some(script),
+            })
+        }
+    }
 }
 
 async fn run_build_command(
     mut command: Command,
+    stdin_data: Option<String>,
     limit: Duration,
     app: Option<&AppHandle>,
     token: &CancellationToken,
 ) -> Result<DockerBuildResult, String> {
     command
-        .stdin(Stdio::null())
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     let mut child = command.spawn().map_err(|error| {
-        format!("无法运行 docker CLI：{error}。构建镜像需要本机安装 Docker CLI。")
+        format!(
+            "无法运行 docker CLI：{error}。构建镜像需要安装 Docker CLI 或可用的 WSL Ubuntu 环境。"
+        )
     })?;
+    if let (Some(mut stdin), Some(data)) = (child.stdin.take(), stdin_data) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(data.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
     let stdout = child.stdout.take().ok_or("无法读取 docker 输出")?;
     let stderr = child.stderr.take().ok_or("无法读取 docker 输出")?;
     let (sender, mut receiver) = mpsc::channel::<String>(64);
@@ -2311,12 +3073,21 @@ async fn run_build_command(
 #[tauri::command]
 pub async fn build_docker_image(
     app: AppHandle,
+    storage: State<'_, Storage>,
     state: State<'_, DockerState>,
     request: DockerBuildRequest,
 ) -> Result<DockerBuildResult, String> {
-    let command = prepare_build_command(request)?;
+    let cli = active_docker_cli(&storage, &state).await?;
+    let prepared = prepare_build_command(request, &cli)?;
     let token = begin_docker_task(&state.build, "镜像构建")?;
-    let result = run_build_command(command, Duration::from_secs(600), Some(&app), &token).await;
+    let result = run_build_command(
+        prepared.command,
+        prepared.stdin_data,
+        Duration::from_secs(600),
+        Some(&app),
+        &token,
+    )
+    .await;
     end_docker_task(&state.build);
     result
 }
@@ -2889,6 +3660,8 @@ fn validate_shell(raw: Option<&str>) -> Result<String, String> {
 #[tauri::command]
 pub async fn docker_terminal_open(
     terminals: State<'_, Terminals>,
+    storage: State<'_, Storage>,
+    state: State<'_, DockerState>,
     id: Uuid,
     container_id: String,
     shell: Option<String>,
@@ -2897,7 +3670,8 @@ pub async fn docker_terminal_open(
 ) -> Result<(), String> {
     validate_container_id(&container_id)?;
     let shell = validate_shell(shell.as_deref())?;
-    let mut command = Command::new("docker");
+    let cli = active_docker_cli(&storage, &state).await?;
+    let mut command = cli.command();
     command.args(["exec", "-i", "-t", &container_id, &shell]);
     crate::operations::terminal::open_command(&terminals, id, command, cols, rows).await
 }
@@ -3250,6 +4024,159 @@ mod tests {
     }
 
     #[test]
+    fn wsl_preferences_paths_and_distro_validation() {
+        let mut preferences = DockerPreferences::default();
+        assert_eq!(
+            preferences.effective_mode(),
+            if cfg!(windows) { "wsl" } else { "auto" }
+        );
+        preferences.endpoint = Some("npipe:////./pipe/docker_engine".into());
+        assert_eq!(preferences.effective_mode(), "custom");
+        preferences.mode = Some("auto".into());
+        assert_eq!(preferences.effective_mode(), "auto");
+        assert!(validate_distro_name("Ubuntu-22.04").is_ok());
+        assert!(validate_distro_name("Ubuntu_22.04").is_ok());
+        assert!(validate_distro_name("Ubuntu 22.04").is_err());
+        assert!(validate_distro_name("bad\nname").is_err());
+        assert!(validate_distro_name("-bad").is_err());
+        assert_eq!(
+            windows_path_to_wsl(r"C:\Users\demo\app").unwrap(),
+            "/mnt/c/Users/demo/app"
+        );
+        assert_eq!(
+            windows_path_to_wsl("D:/data/shop").unwrap(),
+            "/mnt/d/data/shop"
+        );
+        assert!(windows_path_to_wsl("relative/path").is_err());
+        assert!(windows_path_to_wsl(r"\\server\share").is_err());
+    }
+
+    #[test]
+    fn decodes_wsl_distro_list_encodings() {
+        let utf16: Vec<u8> = "Ubuntu-22.04\r\ndocker-desktop\r\n"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        assert_eq!(
+            decode_wsl_list(&utf16),
+            vec!["Ubuntu-22.04", "docker-desktop"]
+        );
+        assert_eq!(
+            decode_wsl_list(b"Ubuntu-22.04\ndocker-desktop\n"),
+            vec!["Ubuntu-22.04", "docker-desktop"]
+        );
+        assert_eq!(decode_wsl_list(b""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn wsl_prepare_script_targets_loopback_only() {
+        let script = wsl_prepare_script(false);
+        assert!(script.contains("tcp://127.0.0.1:23750"));
+        assert!(script.contains("apt-get install -y -qq docker.io"));
+        assert!(!script.contains("0.0.0.0:23750"));
+        assert!(!script.contains("__PORT__"));
+        assert!(!script.contains("__FORCE__"));
+        assert!(wsl_prepare_script(true).contains("need_restart=1"));
+    }
+
+    #[test]
+    fn wsl_build_script_quotes_paths_and_arguments() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("Dockerfile"), "FROM scratch\n").unwrap();
+        let prepared = prepare_build_command(
+            DockerBuildRequest {
+                context: directory.path().to_string_lossy().into_owned(),
+                dockerfile: Some("Dockerfile".into()),
+                tag: Some("demo:1".into()),
+                build_args: Some(vec!["A=1".into()]),
+                no_cache: Some(true),
+                target: None,
+            },
+            &DockerCli::Wsl {
+                distro: "Ubuntu-22.04".into(),
+            },
+        )
+        .unwrap();
+        let script = prepared
+            .stdin_data
+            .expect("wsl build should feed script via stdin");
+        assert!(script.starts_with("exec /usr/bin/docker 'build' "));
+        assert!(script.contains("'--tag' 'demo:1'"));
+        assert!(script.contains("'--build-arg' 'A=1'"));
+        assert!(script.contains("'--no-cache'"));
+        assert!(script.contains("'/mnt/"));
+        assert_eq!(shell_quote("a'b c"), "'a'\\''b c'");
+    }
+
+    #[test]
+    fn filters_wsl_localhost_proxy_warning() {
+        let warning = "wsl: 检测到 localhost 代理配置，但未镜像到 WSL。\nreal output";
+        let decoded = decode_wsl_bytes(warning.as_bytes());
+        assert_eq!(decoded, "real output");
+        let utf16: Vec<u8> = "wsl: localhost proxy warning for WSL\r\nready\r\n"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        assert_eq!(decode_wsl_bytes(&utf16), "ready");
+        assert!(is_wsl_proxy_warning(
+            "wsl: 检测到 localhost 代理配置，但未镜像到 WSL。"
+        ));
+        assert!(!is_wsl_proxy_warning("docker build output"));
+        assert!(!is_wsl_proxy_warning("wsl: other warning"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a configured WSL Ubuntu Docker environment"]
+    async fn smoke_wsl_engine_ping() {
+        let state = DockerState::default();
+        let connection = wsl_connection(&state, None).await.unwrap();
+        println!(
+            "wsl engine {} api {:?} transport {}",
+            connection.server_version, connection.api_version, connection.endpoint
+        );
+        assert!(matches!(connection.transport, DockerTransport::Wsl { .. }));
+        let info: Value = connection.get_json("/info", &[]).await.unwrap();
+        assert_eq!(info["OSType"], "linux");
+        let containers: Vec<RawContainer> = connection
+            .get_json("/containers/json", &[("all", "true"), ("limit", "10")])
+            .await
+            .unwrap();
+        println!("wsl containers {}", containers.len());
+    }
+
+    #[test]
+    fn resolves_executable_docker_cli_for_pty() {
+        let program = docker_cli();
+        if cfg!(windows) {
+            assert_eq!(
+                program.file_name().and_then(|name| name.to_str()),
+                Some("docker.exe")
+            );
+        } else {
+            assert_eq!(
+                program.file_name().and_then(|name| name.to_str()),
+                Some("docker")
+            );
+        }
+    }
+
+    #[test]
+    fn event_task_spawns_from_sync_command_context() {
+        // start_docker_events is a sync command running on the main thread without a Tokio reactor.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tauri::async_runtime::spawn(async move {
+                let _ = sender.send(());
+            });
+        })
+        .join()
+        .unwrap();
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("event task should spawn without an existing Tokio context");
+    }
+
+    #[test]
     fn summarizes_docker_events_and_skips_terminal_noise() {
         let event = json!({
             "Type": "container",
@@ -3341,6 +4268,7 @@ mod tests {
         ]);
         let result = run_build_command(
             command,
+            None,
             Duration::from_secs(20),
             None,
             &CancellationToken::new(),
@@ -3359,7 +4287,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
             cancel.cancel();
         });
-        let error = run_build_command(slow, Duration::from_secs(20), None, &token)
+        let error = run_build_command(slow, None, Duration::from_secs(20), None, &token)
             .await
             .unwrap_err();
         assert_eq!(error, "已取消构建镜像");
@@ -3426,6 +4354,7 @@ mod tests {
             println!("cpu {}%", summarize_stats(&stats).cpu_percent);
             let body = connection
                 .open_stream(
+                    Method::GET,
                     &format!("/containers/{}/logs", container.id),
                     &[
                         ("follow", "false"),
@@ -3442,6 +4371,7 @@ mod tests {
             println!("logs {} bytes", bytes.len());
             let mut stream = connection
                 .open_stream(
+                    Method::GET,
                     &format!("/containers/{}/logs", container.id),
                     &[
                         ("follow", "false"),
@@ -3482,17 +4412,21 @@ mod tests {
         .unwrap();
         let suffix = Uuid::new_v4().simple().to_string();
         let tag = format!("ybox-smoke-build:{suffix}");
-        let command = prepare_build_command(DockerBuildRequest {
-            context: directory.path().to_string_lossy().into_owned(),
-            dockerfile: Some("Dockerfile".into()),
-            tag: Some(tag.clone()),
-            build_args: Some(vec!["SMOKE=1".into()]),
-            no_cache: Some(true),
-            target: None,
-        })
+        let prepared = prepare_build_command(
+            DockerBuildRequest {
+                context: directory.path().to_string_lossy().into_owned(),
+                dockerfile: Some("Dockerfile".into()),
+                tag: Some(tag.clone()),
+                build_args: Some(vec!["SMOKE=1".into()]),
+                no_cache: Some(true),
+                target: None,
+            },
+            &DockerCli::Local(docker_cli()),
+        )
         .unwrap();
         let result = run_build_command(
-            command,
+            prepared.command,
+            prepared.stdin_data,
             Duration::from_secs(600),
             None,
             &CancellationToken::new(),

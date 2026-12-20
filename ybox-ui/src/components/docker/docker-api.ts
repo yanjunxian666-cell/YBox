@@ -155,9 +155,25 @@ export interface DockerOverview {
   networks: number;
 }
 
+export type DockerConnectionMode = "wsl" | "auto" | "custom";
+
 export interface DockerPreferences {
   endpoint: string | null;
+  mode?: DockerConnectionMode | null;
+  wslDistro?: string | null;
 }
+
+export interface WslDockerStatus {
+  wslAvailable: boolean;
+  distro: string | null;
+  running: boolean;
+  serverVersion: string | null;
+  apiVersion: string | null;
+  endpoint: string | null;
+  error: string | null;
+}
+
+export type WslDockerAction = "prepare" | "start" | "stop" | "restart";
 
 export interface DockerNetworkRequest {
   name: string;
@@ -219,8 +235,13 @@ export const dockerApi = {
   removeVolume: (name: string) => command<void>("remove_docker_volume", { name }),
   overview: () => command<DockerOverview>("get_docker_overview"),
   diskUsage: () => command<DockerDiskUsage>("get_docker_disk_usage"),
-  startEvents: () => command<void>("start_docker_events"),
-  stopEvents: () => command<void>("stop_docker_events"),
+  startEvents: () => command<string>("start_docker_events"),
+  stopEvents: (sessionId?: string | null) =>
+    command<void>("stop_docker_events", { sessionId: sessionId ?? null }),
+  listWslDistros: () => command<string[]>("list_wsl_distros"),
+  wslStatus: () => command<WslDockerStatus>("get_wsl_docker_status"),
+  controlWsl: (action: WslDockerAction) =>
+    command<WslDockerStatus>("control_wsl_docker", { action }),
   preferences: () => command<DockerPreferences>("get_docker_preferences"),
   savePreferences: (preferences: DockerPreferences) =>
     command<DockerPreferences>("save_docker_preferences", { preferences }),

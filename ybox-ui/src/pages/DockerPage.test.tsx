@@ -17,6 +17,7 @@ import {
   type DockerNetwork,
   type DockerOverview,
   type DockerVolume,
+  type WslDockerStatus,
 } from "../components/docker/docker-api";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
@@ -54,6 +55,9 @@ vi.mock("../components/docker/docker-api", () => ({
     diskUsage: vi.fn(),
     startEvents: vi.fn(),
     stopEvents: vi.fn(),
+    listWslDistros: vi.fn(),
+    wslStatus: vi.fn(),
+    controlWsl: vi.fn(),
     preferences: vi.fn(),
     savePreferences: vi.fn(),
     openTerminal: vi.fn(),
@@ -198,18 +202,18 @@ const volumesData: DockerVolume[] = [
 ];
 
 const overviewData: DockerOverview = {
-  endpoint: "npipe:////./pipe/dockerDesktopLinuxEngine",
-  source: "Docker 上下文 desktop-linux",
-  transport: "命名管道",
-  serverVersion: "29.10.2",
-  apiVersion: "1.57",
-  os: "Docker Desktop",
+  endpoint: "wsl://Ubuntu-22.04",
+  source: "WSL 虚拟环境（Ubuntu-22.04）",
+  transport: "WSL 虚拟环境",
+  serverVersion: "29.1.3",
+  apiVersion: "1.52",
+  os: "Ubuntu 22.04.5 LTS",
   osType: "linux",
   architecture: "x86_64",
   kernelVersion: "6.18.58.1-microsoft-standard-WSL2",
   storageDriver: "overlayfs",
   dockerRootDir: "/var/lib/docker",
-  name: "docker-desktop",
+  name: "Ubuntu-22.04",
   cpus: 20,
   memoryTotal: 33_543_778_304,
   containersTotal: 2,
@@ -219,6 +223,16 @@ const overviewData: DockerOverview = {
   images: 2,
   volumes: 1,
   networks: 2,
+};
+
+const wslStatusData: WslDockerStatus = {
+  wslAvailable: true,
+  distro: "Ubuntu-22.04",
+  running: true,
+  serverVersion: "29.1.3",
+  apiVersion: "1.52",
+  endpoint: "wsl://Ubuntu-22.04",
+  error: null,
 };
 
 const diskUsageData: DockerDiskUsage = {
@@ -263,11 +277,15 @@ beforeEach(() => {
   vi.mocked(dockerApi.removeVolume).mockResolvedValue(undefined);
   vi.mocked(dockerApi.overview).mockResolvedValue(overviewData);
   vi.mocked(dockerApi.diskUsage).mockResolvedValue(diskUsageData);
-  vi.mocked(dockerApi.startEvents).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.startEvents).mockResolvedValue("events-session-1");
   vi.mocked(dockerApi.stopEvents).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.stopEvents).mockClear();
   vi.mocked(listen).mockImplementation(async () => () => undefined);
-  vi.mocked(dockerApi.preferences).mockResolvedValue({ endpoint: null });
-  vi.mocked(dockerApi.savePreferences).mockResolvedValue({ endpoint: "npipe:////./pipe/docker_engine" });
+  vi.mocked(dockerApi.preferences).mockResolvedValue({ endpoint: null, mode: "wsl", wslDistro: null });
+  vi.mocked(dockerApi.savePreferences).mockResolvedValue({ endpoint: "npipe:////./pipe/docker_engine", mode: "custom", wslDistro: null });
+  vi.mocked(dockerApi.listWslDistros).mockResolvedValue(["Ubuntu-22.04"]);
+  vi.mocked(dockerApi.wslStatus).mockResolvedValue(wslStatusData);
+  vi.mocked(dockerApi.controlWsl).mockResolvedValue(wslStatusData);
   vi.mocked(dockerApi.openTerminal).mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -293,9 +311,9 @@ describe("DockerPage 概览与导航", () => {
     const user = userEvent.setup();
     renderPage();
     expect(await screen.findByText("引擎信息")).toBeInTheDocument();
-    expect(screen.getByText("29.10.2")).toBeInTheDocument();
-    expect(screen.getByText("1.57")).toBeInTheDocument();
-    expect(screen.getByText("npipe:////./pipe/dockerDesktopLinuxEngine")).toBeInTheDocument();
+    expect(screen.getByText("29.1.3")).toBeInTheDocument();
+    expect(screen.getByText("1.52")).toBeInTheDocument();
+    expect(screen.getByText("wsl://Ubuntu-22.04")).toBeInTheDocument();
     expect(screen.getByText(/20 核/)).toBeInTheDocument();
     expect(screen.getByText("运行中 / 共 2 · 已停止 1")).toBeInTheDocument();
     expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();
@@ -308,9 +326,9 @@ describe("DockerPage 概览与导航", () => {
 
   it("展示 Docker 不可用错误并支持重试", async () => {
     const user = userEvent.setup();
-    vi.mocked(dockerApi.overview).mockRejectedValueOnce(new Error("无法连接 Docker 引擎"));
+    vi.mocked(dockerApi.overview).mockRejectedValueOnce(new Error("无法连接 Docker 环境"));
     renderPage();
-    expect(await screen.findByRole("alert")).toHaveTextContent("无法连接 Docker 引擎");
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法连接虚拟 Docker 环境");
     expect(screen.getByText("Docker 未连接")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("引擎信息")).toBeInTheDocument();
@@ -344,7 +362,7 @@ describe("DockerPage 概览与导航", () => {
     renderPage();
     expect(await screen.findByText("引擎信息")).toBeInTheDocument();
     expect(await screen.findByText(/统计磁盘占用失败/)).toBeInTheDocument();
-    expect(screen.getByText("29.10.2")).toBeInTheDocument();
+    expect(screen.getByText("29.1.3")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();
   });
@@ -650,7 +668,41 @@ describe("DockerPage 日志视图与连接设置", () => {
     const endpoint = within(dialog).getByLabelText("Docker 端点");
     await user.type(endpoint, "npipe:////./pipe/docker_engine");
     await user.click(within(dialog).getByRole("button", { name: "保存设置" }));
-    await waitFor(() => expect(dockerApi.savePreferences).toHaveBeenCalledWith({ endpoint: "npipe:////./pipe/docker_engine" }));
+    await waitFor(() => expect(dockerApi.savePreferences).toHaveBeenCalledWith({
+      endpoint: "npipe:////./pipe/docker_engine",
+      mode: "custom",
+      wslDistro: null,
+    }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(dockerApi.startEvents).toHaveBeenCalledTimes(2));
+  });
+
+  it("WSL 虚拟环境支持初始化启动、重启与两步停止", async () => {
+    const user = userEvent.setup();
+    let running = false;
+    const currentStatus = () => running
+      ? wslStatusData
+      : { ...wslStatusData, running: false, serverVersion: null, apiVersion: null };
+    vi.mocked(dockerApi.wslStatus).mockImplementation(async () => currentStatus());
+    vi.mocked(dockerApi.controlWsl).mockImplementation(async (action) => {
+      running = action !== "stop";
+      return currentStatus();
+    });
+    renderPage("overview");
+    await screen.findByText("引擎信息");
+    await user.click(screen.getByRole("button", { name: "连接设置" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("虚拟 Docker 环境（WSL）")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("WSL 发行版")).toHaveValue("");
+    expect(within(dialog).getByRole("option", { name: "Ubuntu-22.04" })).toBeInTheDocument();
+
+    await user.click(await within(dialog).findByRole("button", { name: "初始化并启动" }));
+    await waitFor(() => expect(dockerApi.controlWsl).toHaveBeenCalledWith("prepare"));
+    await user.click(await within(dialog).findByRole("button", { name: "重启引擎" }));
+    await waitFor(() => expect(dockerApi.controlWsl).toHaveBeenCalledWith("restart"));
+    await user.click(within(dialog).getByRole("button", { name: "停止引擎" }));
+    const confirm = within(dialog).getByRole("button", { name: "确认停止引擎" });
+    await user.click(confirm);
+    await waitFor(() => expect(dockerApi.controlWsl).toHaveBeenCalledWith("stop"));
   });
 });

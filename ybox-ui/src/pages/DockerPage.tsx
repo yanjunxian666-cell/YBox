@@ -39,6 +39,7 @@ export function DockerPage({
   const queryClient = useQueryClient();
   const [localView, setLocalView] = useState<DockerView>("overview");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
   const active = view ?? localView;
   const setActive = (next: DockerView) => {
     if (onViewChange) onViewChange(next);
@@ -63,7 +64,7 @@ export function DockerPage({
         title: `${overview.data.endpoint} · ${overview.data.source}`,
       }
       : { tone: "bg-muted-foreground/50", text: "正在检测 Docker…", title: undefined };
-  useDockerEvents(native && visible);
+  useDockerEvents(native && visible, connectionEpoch);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -71,7 +72,7 @@ export function DockerPage({
         <h1 className="flex items-center gap-2 text-sm font-semibold">
           <Boxes className="size-4 text-muted-foreground" />Docker容器管理
         </h1>
-        <span className="text-[11px] text-muted-foreground">通过 Docker Engine API 管理本机容器、镜像、网络与数据卷</span>
+        <span className="text-[11px] text-muted-foreground">通过 WSL 虚拟 Docker 环境管理容器、镜像、网络与数据卷</span>
         <div className="ml-auto flex items-center gap-2">
           {native && (
             <span role="status" title={connectionStatus.title} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -134,7 +135,11 @@ export function DockerPage({
         </div>
       )}
 
-      <DockerSettingsModal open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <DockerSettingsModal
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        onSaved={() => setConnectionEpoch((value) => value + 1)}
+      />
     </div>
   );
 }

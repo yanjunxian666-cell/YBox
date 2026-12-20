@@ -1,9 +1,33 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { HomePage, type WorkbenchTarget } from "./HomePage";
+import type { RecentTable, SqlHistoryEntry } from "../types/domain";
+import { HomePage, type HomeConnection, type WorkbenchTarget } from "./HomePage";
 
-const target: WorkbenchTarget = {
+const sqlConnection: HomeConnection = {
+  kind: "sql",
+  id: "mysql-1",
+  name: "MySQL",
+  address: "127.0.0.1:3306",
+  tone: "mysql",
+  connected: false,
+  engine: "MySQL",
+  database: "库 shop",
+};
+
+const redisConnection: HomeConnection = {
+  kind: "redis",
+  id: "redis-1",
+  name: "Redis",
+  address: "127.0.0.1:6379",
+  tone: "redis",
+  connected: true,
+  engine: "Redis",
+  readonly: true,
+  database: "DB 0",
+};
+
+const legacyTarget: WorkbenchTarget = {
   kind: "sql",
   id: "mysql-1",
   name: "MySQL",
@@ -12,40 +36,168 @@ const target: WorkbenchTarget = {
   connected: false,
 };
 
+const recentTables: RecentTable[] = [
+  {
+    connection_id: "mysql-1",
+    connection_name: "MySQL",
+    database: "shop",
+    schema: "",
+    table: "orders",
+    visited_at: new Date().toISOString(),
+  },
+];
+
+const recentSql: SqlHistoryEntry[] = [
+  {
+    id: "h1",
+    connection_id: "mysql-1",
+    connection_name: "MySQL",
+    database: "shop",
+    sql: "SELECT * FROM orders LIMIT 10",
+    status: "success",
+    duration_ms: 12,
+    favorite: false,
+    executed_at: new Date().toISOString(),
+  },
+];
+
+function renderHome(overrides: Partial<Parameters<typeof HomePage>[0]> = {}) {
+  const props: Parameters<typeof HomePage>[0] = {
+    connections: [sqlConnection, redisConnection],
+    target: sqlConnection,
+    recentTables,
+    recentSql,
+    onConnect: vi.fn(),
+    onEdit: vi.fn(),
+    onNewConnection: vi.fn(),
+    onSelect: vi.fn(),
+    onOpenRecentTable: vi.fn(),
+    onOpenRecentSql: vi.fn(),
+    ...overrides,
+  };
+  const view = render(<HomePage {...props} />);
+  return { ...view, props };
+}
+
 describe("HomePage", () => {
-  it("展示数据库工作台与选中的连接卡片", () => {
-    render(<HomePage target={target} onConnect={vi.fn()} onEdit={vi.fn()} onNewConnection={vi.fn()} />);
+  it("展示工作台统计、连接卡片、最近活动与快速新建入口", () => {
+    renderHome();
 
     expect(screen.getByRole("heading", { name: "数据库工作台" })).toBeInTheDocument();
-    expect(screen.getByText("选择左侧连接，开始浏览和管理数据")).toBeInTheDocument();
-    expect(screen.getByText("MySQL")).toBeInTheDocument();
+    expect(screen.getByText(/选择左侧或下方连接开始浏览和管理数据/)).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "连接总数" })).getByText("2")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "连接总数" })).getByText("1 SQL · 1 Redis")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "已连接" })).getByText("1")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "最近访问的表" })).getByText("1")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "最近 SQL" })).getByText("1")).toBeInTheDocument();
+
     expect(screen.getByText("127.0.0.1:3306")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "连接" })).toBeInTheDocument();
+    expect(screen.getByText("127.0.0.1:6379")).toBeInTheDocument();
+    expect(screen.getByText("库 shop")).toBeInTheDocument();
+    expect(screen.getByText("DB 0")).toBeInTheDocument();
+    expect(screen.getByText("当前")).toBeInTheDocument();
+    expect(screen.getAllByText("只读")).toHaveLength(1);
+    expect(screen.getAllByText("已连接").length).toBeGreaterThanOrEqual(2);
+
+    expect(screen.getByRole("button", { name: "新建 MySQL 连接" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建 PostgreSQL 连接" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建 SQLite 连接" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开连接类型选择" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开最近表 orders" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /打开最近 SQL SELECT \* FROM orders/ })).toBeInTheDocument();
   });
 
-  it("点击连接、编辑与新建按钮时触发对应回调", async () => {
+  it("点击连接、打开、编辑、选择、快速新建与最近活动触发对应回调", async () => {
+    const user = userEvent.setup();
+    const { props } = renderHome();
+    const onConnect = props.onConnect as ReturnType<typeof vi.fn>;
+    const onEdit = props.onEdit as ReturnType<typeof vi.fn>;
+    const onNewConnection = props.onNewConnection as ReturnType<typeof vi.fn>;
+    const onSelect = props.onSelect as ReturnType<typeof vi.fn>;
+    const onOpenRecentTable = props.onOpenRecentTable as ReturnType<typeof vi.fn>;
+    const onOpenRecentSql = props.onOpenRecentSql as ReturnType<typeof vi.fn>;
+
+    await user.click(screen.getByRole("button", { name: "选择连接 MySQL" }));
+    expect(onSelect).toHaveBeenCalledWith(sqlConnection);
+    await user.click(screen.getByRole("button", { name: "连接 MySQL" }));
+    expect(onConnect).toHaveBeenCalledWith(sqlConnection);
+    await user.click(screen.getByRole("button", { name: "打开 Redis" }));
+    expect(onConnect).toHaveBeenCalledWith(redisConnection);
+    await user.click(screen.getByRole("button", { name: "编辑连接 Redis" }));
+    expect(onEdit).toHaveBeenCalledWith(redisConnection);
+
+    await user.click(screen.getByRole("button", { name: "新建 MySQL 连接" }));
+    expect(onNewConnection).toHaveBeenLastCalledWith("mysql");
+    await user.click(screen.getByRole("button", { name: "新建 PostgreSQL 连接" }));
+    expect(onNewConnection).toHaveBeenLastCalledWith("postgres");
+    await user.click(screen.getByRole("button", { name: "打开连接类型选择" }));
+    expect(onNewConnection).toHaveBeenCalledTimes(3);
+    expect(onNewConnection.mock.calls.at(-1)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "新建连接" }));
+    expect(onNewConnection).toHaveBeenCalledTimes(4);
+
+    await user.click(screen.getByRole("button", { name: "打开最近表 orders" }));
+    expect(onOpenRecentTable).toHaveBeenCalledWith(recentTables[0]);
+    await user.click(screen.getByRole("button", { name: /打开最近 SQL SELECT \* FROM orders/ }));
+    expect(onOpenRecentSql).toHaveBeenCalledWith(recentSql[0]);
+  });
+
+  it("连接中时禁用对应卡片按钮并展示加载文案", () => {
+    renderHome({ connectingId: "sql:mysql-1" });
+
+    const connectButton = screen.getByRole("button", { name: "连接 MySQL" });
+    expect(connectButton).toBeDisabled();
+    expect(connectButton).toHaveTextContent("连接中…");
+    expect(screen.getByRole("button", { name: "打开 Redis" })).toBeEnabled();
+  });
+
+  it("未传入连接列表时回退为单张目标连接卡片", async () => {
     const user = userEvent.setup();
     const onConnect = vi.fn();
     const onEdit = vi.fn();
-    const onNewConnection = vi.fn();
-    render(<HomePage target={target} onConnect={onConnect} onEdit={onEdit} onNewConnection={onNewConnection} />);
+    render(
+      <HomePage
+        target={legacyTarget}
+        connecting
+        onConnect={onConnect}
+        onEdit={onEdit}
+        onNewConnection={vi.fn()}
+      />,
+    );
 
-    await user.click(screen.getByRole("button", { name: "连接" }));
-    expect(onConnect).toHaveBeenCalledWith(target);
-    await user.click(screen.getByRole("button", { name: "编辑连接" }));
-    expect(onEdit).toHaveBeenCalledWith(target);
-    await user.click(screen.getByRole("button", { name: "新建连接" }));
-    expect(onNewConnection).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("127.0.0.1:3306")).toBeInTheDocument();
+    const connectButton = screen.getByRole("button", { name: "连接 MySQL" });
+    expect(connectButton).toBeDisabled();
+    expect(connectButton).toHaveTextContent("连接中…");
+    expect(screen.getByRole("button", { name: "编辑连接 MySQL" })).toBeEnabled();
+    expect(screen.getByText(/连接数据库并打开表后/)).toBeInTheDocument();
+    expect(screen.getByText(/还没有执行记录/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "编辑连接 MySQL" }));
+    expect(onEdit).toHaveBeenCalledWith(legacyTarget);
+    expect(onConnect).not.toHaveBeenCalled();
   });
 
-  it("没有连接时展示空状态并可新建连接", async () => {
+  it("没有连接时展示引导空状态并可快速新建", async () => {
     const user = userEvent.setup();
     const onNewConnection = vi.fn();
-    render(<HomePage onConnect={vi.fn()} onEdit={vi.fn()} onNewConnection={onNewConnection} />);
+    render(
+      <HomePage
+        connections={[]}
+        onConnect={vi.fn()}
+        onEdit={vi.fn()}
+        onNewConnection={onNewConnection}
+      />,
+    );
 
-    expect(screen.getByText(/还没有保存的连接/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "编辑连接" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "数据库工作台" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "还没有保存的连接" })).toBeInTheDocument();
+    expect(screen.getByText(/选择一个数据库引擎创建第一个连接/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "我的连接" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "新建 PostgreSQL 连接" }));
+    expect(onNewConnection).toHaveBeenLastCalledWith("postgres");
     await user.click(screen.getByRole("button", { name: "新建连接" }));
-    expect(onNewConnection).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onNewConnection).toHaveBeenLastCalledWith());
   });
 });

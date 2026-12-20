@@ -5,7 +5,7 @@ import { Database } from "lucide-react";
 import { api, isTauri } from "../../services/tauri";
 import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "../../stores/workspace";
 import { useRedisUi } from "../../stores/redis";
-import type { DatabaseType, SavedConnection, SessionInfo, WorkspaceSnapshot } from "../../types/domain";
+import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "../../types/domain";
 import { useTheme } from "../../hooks/useTheme";
 import { toast } from "sonner";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
@@ -26,7 +26,7 @@ import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
 import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "../redis/redis-api";
 import { RedisDialog } from "../redis/RedisDialog";
 import { RedisPage } from "../../pages/RedisPage";
-import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
+import { HomePage, type HomeConnection, type WorkbenchTarget } from "../../pages/HomePage";
 import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
 import { TestingPage, type TestingView } from "../../pages/TestingPage";
 import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
@@ -138,6 +138,18 @@ export function AppShell() {
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const hasWorkspaceTabs = tabs.some(isWorkspaceTab);
   const workbenchShown = section === "home" || !hasWorkspaceTabs || workbenchFocus;
+  const { data: recentTables = [] } = useQuery({
+    queryKey: ["recentTables"],
+    queryFn: api.listRecentTables,
+    enabled: isTauri() && workbenchShown,
+    staleTime: 15_000,
+  });
+  const { data: recentSql = [] } = useQuery({
+    queryKey: ["sqlHistory", "home"],
+    queryFn: () => api.listSqlHistory(6),
+    enabled: isTauri() && workbenchShown,
+    staleTime: 15_000,
+  });
   const databaseActive = section === "database" && hasWorkspaceTabs && !workbenchFocus;
   const databaseReady = Boolean(database && sessions.some((session) =>
     session.connection_id === activeConnectionId && session.connected_databases.includes(database),
@@ -349,6 +361,44 @@ export function AppShell() {
       throw reason;
     }
   }, [openSql, queryClient, rememberSession, selectSection]);
+
+  const openRecentTable = useCallback(async (recent: RecentTable) => {
+    const item = connections.find((entry) => entry.id === recent.connection_id);
+    if (!item) {
+      toast.error("最近访问的连接已不存在");
+      return;
+    }
+    try {
+      const session = await openDatabaseSession(item.id, recent.database);
+      const workspace = useWorkspace.getState();
+      workspace.setConnection(item.id, getActiveDatabase(session), recent.schema ?? "");
+      setSelectedConnection({ kind: "sql", id: item.id });
+      setWorkbenchFocus(false);
+      selectSection("database");
+      openData(recent.table, recent.schema);
+    } catch (reason) {
+      toast.error("无法打开最近访问的表", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [connections, openData, openDatabaseSession, selectSection]);
+
+  const openRecentSql = useCallback(async (entry: SqlHistoryEntry) => {
+    const item = connections.find((candidate) => candidate.id === entry.connection_id);
+    if (!item) {
+      toast.error("该 SQL 对应的连接已不存在");
+      return;
+    }
+    try {
+      const session = await openDatabaseSession(item.id, entry.database);
+      const workspace = useWorkspace.getState();
+      workspace.setConnection(item.id, getActiveDatabase(session), "");
+      setSelectedConnection({ kind: "sql", id: item.id });
+      setWorkbenchFocus(false);
+      selectSection("database");
+      openSql(entry.sql);
+    } catch (reason) {
+      toast.error("无法打开历史 SQL", { description: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }, [connections, openDatabaseSession, openSql, selectSection]);
 
   const selectSqlDatabase = useCallback(async (connectionId: string, targetDatabase: string) => {
     const session = await openDatabaseSession(connectionId, targetDatabase);
@@ -660,6 +710,31 @@ export function AppShell() {
     };
   })();
 
+  const homeConnections: HomeConnection[] = [
+    ...connections.map((item) => ({
+      kind: "sql" as const,
+      id: item.id,
+      name: item.name,
+      address: sqlAddress(item),
+      tone: item.database_type as ConnectionTone,
+      connected: sessions.some((session) => session.connection_id === item.id),
+      engine: { mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite" }[item.database_type],
+      readonly: item.readonly,
+      database: item.database_type !== "sqlite" && item.database ? `库 ${item.database}` : undefined,
+    })),
+    ...redisProfiles.map((profile) => ({
+      kind: "redis" as const,
+      id: profile.id,
+      name: profile.name,
+      address: `${profile.host}:${profile.port}`,
+      tone: "redis" as const,
+      connected: redisSession?.profile.id === profile.id,
+      engine: "Redis",
+      readonly: profile.readonly,
+      database: `DB ${profile.database}`,
+    })),
+  ];
+
   const selectConnection = useCallback((next: ConnectionSelection) => {
     setSelectedConnection(next);
     if (section === "database") setWorkbenchFocus(true);
@@ -768,10 +843,17 @@ export function AppShell() {
   const workbench = (
     <HomePage
       target={workbenchTarget}
+      connections={homeConnections}
       connecting={Boolean(workbenchTarget && connectingTarget === `${workbenchTarget.kind}:${workbenchTarget.id}`)}
+      connectingId={connectingTarget}
+      recentTables={recentTables}
+      recentSql={recentSql}
       onConnect={connectWorkbench}
       onEdit={editWorkbench}
-      onNewConnection={() => openNewConnection()}
+      onNewConnection={openNewConnection}
+      onSelect={(next) => selectConnection({ kind: next.kind, id: next.id })}
+      onOpenRecentTable={openRecentTable}
+      onOpenRecentSql={openRecentSql}
     />
   );
 

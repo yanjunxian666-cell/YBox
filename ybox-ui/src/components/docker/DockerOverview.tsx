@@ -34,7 +34,7 @@ export function DockerOverview({
     return (
       <div className="h-full overflow-y-auto">
         <p role="status" className="mx-auto flex w-full max-w-[1180px] items-center gap-2 p-6 text-xs text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />正在连接 Docker 引擎…
+          <LoaderCircle className="size-4 animate-spin" />正在连接虚拟 Docker 环境…
         </p>
       </div>
     );
@@ -46,9 +46,9 @@ export function DockerOverview({
         <div className="mx-auto w-full max-w-[1180px] p-4">
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
             <div className="min-w-0">
-              <p className="font-medium">无法连接 Docker 引擎</p>
+              <p className="font-medium">无法连接虚拟 Docker 环境</p>
               <p className="mt-1 break-words">{overview.error ? errorText(overview.error) : "尚未获取到 Docker 引擎信息"}</p>
-              <p className="mt-1 text-muted-foreground">请确认 Docker Desktop 或 Docker 服务正在运行，也可以手动指定命名管道或 Unix Socket 端点。</p>
+              <p className="mt-1 text-muted-foreground">请在「连接设置」中初始化并启动 WSL 虚拟 Docker 环境，或配置自定义 Docker 端点。</p>
             </div>
             <div className="flex items-center gap-2">
               <Button variant="secondary" size="sm" onClick={() => void overview.refetch()}>

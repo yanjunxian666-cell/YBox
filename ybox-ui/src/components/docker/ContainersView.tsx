@@ -152,7 +152,7 @@ export function ContainersView({ visible }: { visible: boolean }) {
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
             <div className="min-w-0">
               <p className="break-words">无法读取 Docker 容器：{errorText(containers.error)}</p>
-              <p className="mt-1 text-muted-foreground">请确认已安装并启动 Docker Desktop 或 Docker Engine，或在连接设置中选择正确的 Docker 端点。</p>
+              <p className="mt-1 text-muted-foreground">请确认 WSL Ubuntu 可用，并在「连接设置」中初始化或启动虚拟 Docker 环境，或选择正确的自定义端点。</p>
             </div>
             <Button variant="secondary" size="sm" onClick={() => void containers.refetch()}>重试</Button>
           </div>

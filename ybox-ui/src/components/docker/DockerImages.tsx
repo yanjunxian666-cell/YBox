@@ -31,11 +31,12 @@ function PullImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
       const message = errorText(reason);
       setCancelling(false);
       if (message.includes("已取消")) {
-        setProgress("");
+        setProgress("已取消拉取镜像");
         setError(null);
         toast.info("已取消拉取镜像");
         return;
       }
+      setProgress("");
       setError(message);
       toast.error("拉取镜像失败", { description: message });
     },
