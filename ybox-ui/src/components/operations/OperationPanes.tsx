@@ -36,7 +36,7 @@ export function DockerWorkspace() {
             </tbody>
           </table>
         </div>
-      ) : <EmptyMessage>{containers.isFetching ? "正在读取容器…" : containers.isSuccess ? "当前 Docker 环境没有容器" : "在桌面应用中使用系统 Docker CLI 读取容器"}</EmptyMessage>}
+      ) : <EmptyMessage>{containers.isFetching ? "正在读取容器…" : containers.isSuccess ? "当前 Docker 环境没有容器" : "在桌面应用中通过 Docker Engine API 读取容器"}</EmptyMessage>}
       {selectedId && (
         <Modal open onOpenChange={(open) => { if (!open) setSelectedId(null); }} title="容器日志" description="最近 200 行" className="max-w-[780px]">
           <pre className="max-h-96 overflow-auto rounded bg-panel-subtle p-3 text-[11px] leading-5">{logs.isFetching ? "读取中…" : logs.isError ? String(logs.error) : logs.data || "没有日志"}</pre>

@@ -20,8 +20,15 @@ const sectionViews: Record<string, readonly string[]> = {
   toolbox: ["qrcode", "speed", "ports", "address"],
   testing: ["request", "inspect", "test", "cases"],
   operations: ["servers", "docker", "deploy", "monitor", "certificates", "tunnels"],
+  docker: ["overview", "containers", "images", "networks", "volumes", "logs"],
   settings: ["appearance", "desktop", "database", "assistant", "about"],
 };
+const dockerContainerActions = {
+  "ops.docker_start": { action: "start", verb: "启动", confirmText: "启动容器" },
+  "ops.docker_stop": { action: "stop", verb: "停止", confirmText: "停止容器" },
+  "ops.docker_restart": { action: "restart", verb: "重启", confirmText: "重启容器" },
+  "ops.docker_remove": { action: "remove", verb: "删除", confirmText: "删除容器" },
+} as const;
 const accents: readonly Accent[] = ["neutral", "slate", "indigo", "blue", "teal", "green", "amber", "orange", "red", "pink", "purple"];
 const pageSizes = [25, 50, 100, 200, 500];
 const editorSizes = [12, 13, 14, 15, 16];
@@ -85,6 +92,12 @@ function pick<T extends string | number>(value: unknown, name: string, allowed: 
 function controlFree(value: string, name: string) {
   if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`${name} 不能包含控制字符`);
   return value;
+}
+
+function dockerContainerId(value: unknown) {
+  const id = controlFree(text(value, "container_id", 64), "container_id");
+  if (!/^[a-fA-F0-9]{12,64}$/.test(id)) throw new Error("container_id 需要 12-64 位十六进制字符");
+  return id;
 }
 
 function settingsSnapshot() {
@@ -484,6 +497,46 @@ export function createAgentControl(deps: AgentControlDeps): AgentControl {
         confirmText: "启动转发",
       };
     }
+    if (action in dockerContainerActions) {
+      const spec = dockerContainerActions[action as keyof typeof dockerContainerActions];
+      const containerId = dockerContainerId(args.container_id);
+      return {
+        title: `${spec.verb} Docker 容器`,
+        message: action === "ops.docker_remove"
+          ? `Agent 请求删除 Docker 容器 ${containerId}，删除后容器及其可写层将被移除且无法恢复，是否继续？`
+          : `Agent 请求${spec.verb} Docker 容器 ${containerId}，是否继续？`,
+        detail: `容器 ID：${containerId}`,
+        confirmText: spec.confirmText,
+      };
+    }
+    if (action === "ops.docker_pull") {
+      const reference = controlFree(text(args.reference, "reference", 256), "reference");
+      return {
+        title: "确认拉取 Docker 镜像",
+        message: `Agent 请求从镜像仓库拉取 ${reference} 到本机 Docker 引擎。`,
+        detail: reference,
+        confirmText: "拉取镜像",
+      };
+    }
+    if (action === "ops.docker_remove_image") {
+      const image = controlFree(text(args.image, "image", 256), "image");
+      return {
+        title: "确认删除 Docker 镜像",
+        message: `Agent 请求删除 Docker 镜像 ${image}，删除后可能无法恢复。`,
+        detail: image,
+        confirmText: "删除镜像",
+      };
+    }
+    if (action === "ops.docker_build") {
+      const context = controlFree(text(args.context, "context", 4096), "context");
+      const tag = optionalText(args.tag, "tag", 256);
+      return {
+        title: "确认构建 Docker 镜像",
+        message: `Agent 请求使用本地目录构建镜像${tag ? `（标签 ${tag}）` : ""}，构建会执行目录中的 Dockerfile。`,
+        detail: `上下文：${context}${tag ? `\n标签：${tag}` : ""}`,
+        confirmText: "构建镜像",
+      };
+    }
     if (action === "testing.cases.run") {
       let entry;
       try {
@@ -696,11 +749,61 @@ export function createAgentControl(deps: AgentControlDeps): AgentControl {
         return { servers: savedServers() };
       case "ops.docker":
         return { containers: await invoke("list_docker_containers") };
+      case "ops.docker_overview":
+        return invoke("get_docker_overview");
+      case "ops.docker_inspect": {
+        const containerId = dockerContainerId(args.container_id);
+        return invoke("inspect_docker_container", { containerId });
+      }
+      case "ops.docker_stats": {
+        const containerId = dockerContainerId(args.container_id);
+        return invoke("docker_container_stats", { containerId });
+      }
       case "ops.docker_logs": {
-        const containerId = controlFree(text(args.container_id, "container_id", 256), "container_id");
-        const logs = await invoke<string>("read_docker_logs", { containerId });
+        const containerId = dockerContainerId(args.container_id);
+        const tail = args.tail === undefined ? null : integer(args.tail, "tail", 10, 2000);
+        const logs = await invoke<string>("read_docker_logs", { containerId, tail });
         return { container_id: containerId, logs: logs.slice(0, 4000), truncated: logs.length > 4000 };
       }
+      case "ops.docker_start":
+      case "ops.docker_stop":
+      case "ops.docker_restart":
+      case "ops.docker_remove": {
+        const containerId = dockerContainerId(args.container_id);
+        const spec = dockerContainerActions[action as keyof typeof dockerContainerActions];
+        await invoke("docker_container_action", { containerId, action: spec.action });
+        return { container_id: containerId, action: spec.action };
+      }
+      case "ops.docker_images":
+        return { images: await invoke("list_docker_images") };
+      case "ops.docker_pull": {
+        const reference = controlFree(text(args.reference, "reference", 256), "reference");
+        const result = await invoke<string>("pull_docker_image", { reference });
+        return { reference, result };
+      }
+      case "ops.docker_remove_image": {
+        const image = controlFree(text(args.image, "image", 256), "image");
+        await invoke("remove_docker_image", { image });
+        return { removed: image };
+      }
+      case "ops.docker_build": {
+        const context = controlFree(text(args.context, "context", 4096), "context");
+        const dockerfile = optionalText(args.dockerfile, "dockerfile", 512);
+        const tag = optionalText(args.tag, "tag", 256);
+        const target = optionalText(args.target, "target", 128);
+        if (args.build_args !== undefined && (!Array.isArray(args.build_args) || args.build_args.length > 50 || !args.build_args.every((item) => typeof item === "string"))) {
+          throw new Error("build_args 需要最多 50 个字符串");
+        }
+        const buildArgs = (args.build_args as string[] | undefined)?.map((item) => controlFree(item, "build_args")) ?? [];
+        const result = await invoke<{ success: boolean; output: string }>("build_docker_image", {
+          request: { context, dockerfile, tag, target, buildArgs, noCache: args.no_cache === true },
+        });
+        return { success: result.success, output: result.output.slice(-3000) };
+      }
+      case "ops.docker_networks":
+        return { networks: await invoke("list_docker_networks") };
+      case "ops.docker_volumes":
+        return { volumes: await invoke("list_docker_volumes") };
       case "ops.website": {
         const url = controlFree(text(args.url, "url", 2048), "url");
         return invoke("check_website", { url, allowPrivate: false });

@@ -283,4 +283,42 @@ describe("createAgentControl", () => {
     });
     expect(control.getTarget?.()).toMatchObject({ id: "r1", database: "DB 2", dialect: "redis", connectedAt: "rt" });
   });
+
+  it("runs read-only Docker tools and confirms container and image mutations", async () => {
+    const { control } = setup();
+    const id = "a1b2c3d4e5f6a1b2c3d4e5f6";
+    vi.mocked(invoke).mockResolvedValueOnce([{ id }]);
+    expect(await control.run("ops.docker", {})).toEqual({ containers: [{ id }] });
+    expect(invoke).toHaveBeenLastCalledWith("list_docker_containers");
+
+    expect(await control.confirmationFor?.("ops.docker_inspect", { container_id: id })).toBeNull();
+    vi.mocked(invoke).mockResolvedValueOnce({ id });
+    expect(await control.run("ops.docker_inspect", { container_id: id })).toEqual({ id });
+    expect(invoke).toHaveBeenLastCalledWith("inspect_docker_container", { containerId: id });
+
+    vi.mocked(invoke).mockResolvedValueOnce("ok");
+    await control.run("ops.docker_logs", { container_id: id, tail: 100 });
+    expect(invoke).toHaveBeenLastCalledWith("read_docker_logs", { containerId: id, tail: 100 });
+    await expect(control.run("ops.docker_inspect", { container_id: "bad" })).rejects.toThrow("container_id");
+    await expect(control.run("ops.docker_stats", { container_id: "a1b2c3d4e5f6;rm" })).rejects.toThrow("container_id");
+
+    expect(await control.confirmationFor?.("ops.docker_start", { container_id: id })).toMatchObject({ title: "启动 Docker 容器", confirmText: "启动容器" });
+    expect(await control.confirmationFor?.("ops.docker_stop", { container_id: id })).toMatchObject({ title: "停止 Docker 容器", confirmText: "停止容器" });
+    expect(await control.confirmationFor?.("ops.docker_restart", { container_id: id })).toMatchObject({ title: "重启 Docker 容器" });
+    expect(await control.confirmationFor?.("ops.docker_remove", { container_id: id })).toMatchObject({ title: "删除 Docker 容器", confirmText: "删除容器" });
+    expect(await control.confirmationFor?.("ops.docker_pull", { reference: "nginx:latest" })).toMatchObject({ title: "确认拉取 Docker 镜像" });
+    expect(await control.confirmationFor?.("ops.docker_remove_image", { image: "nginx:latest" })).toMatchObject({ title: "确认删除 Docker 镜像" });
+    expect(await control.confirmationFor?.("ops.docker_build", { context: "C:\\app", tag: "demo:1" })).toMatchObject({ title: "确认构建 Docker 镜像" });
+
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    expect(await control.run("ops.docker_stop", { container_id: id })).toEqual({ container_id: id, action: "stop" });
+    expect(invoke).toHaveBeenLastCalledWith("docker_container_action", { containerId: id, action: "stop" });
+
+    vi.mocked(invoke).mockResolvedValueOnce({ success: true, output: "x".repeat(5000) });
+    const built = await control.run("ops.docker_build", { context: "C:\\app", tag: "demo:1", build_args: ["A=1"], no_cache: true });
+    expect(invoke).toHaveBeenLastCalledWith("build_docker_image", {
+      request: { context: "C:\\app", dockerfile: undefined, tag: "demo:1", target: undefined, buildArgs: ["A=1"], noCache: true },
+    });
+    expect(built).toEqual({ success: true, output: "x".repeat(3000) });
+  });
 });

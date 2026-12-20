@@ -123,6 +123,18 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 
 `security.rs` 使用 keyring 服务名 `com.ybox.desktop`，以连接 ID 作为账号标识。密码不会出现在 `connections` 表中，也不会出现在 `SavedConnection` 返回值中。Linux 使用 Secret Service；无可用桌面密钥环时，相关操作会返回错误。
 
+### 3.7 Docker 模块
+
+`src-tauri/src/docker.rs` 通过 Docker Engine API（HTTP/1.1，使用 `hyper` 与 `hyper-util` 的 `TokioIo`）管理本机 Docker，不通过解析大量 CLI 文本构建功能：
+
+- **连接管理**（`endpoint_candidates` / `parse_transport` / `negotiate`）：读取 `docker_preferences`（`ybox.db` 中保存的可选自定义端点），依次尝试自定义端点、`DOCKER_HOST`、Docker 上下文（`config.json` 的 `currentContext` 与 `contexts/meta/*/meta.json` 的 `Endpoints.docker.Host`）以及平台默认端点（Windows 命名管道 `\\.\pipe\docker_engine`、`\\.\pipe\dockerDesktopLinuxEngine`；macOS/Linux `/var/run/docker.sock`、`$XDG_RUNTIME_DIR/docker.sock`、`~/.docker/run/docker.sock`）。每个候选端点调用 `/_ping` 并读取 `Api-Version`（缺失时回退 `GET /version`），后续请求统一带 `/v{api_version}` 前缀；解析结果与版本缓存于 `DockerState`（带 10 秒 TTL，过期后先用缓存端点重新协商，失败则重新探测全部候选端点；保存连接设置后立即失效）。仅允许本机命名管道与 Unix Socket，`tcp://`、`http://`、`https://` 明确拒绝。
+- **容器**（`list_docker_containers`、`inspect_docker_container`、`docker_container_action`、`docker_container_stats`）：`GET /containers/json` 映射为原有 `DockerContainer` 结构（合并端口、网络、挂载摘要并计算相对创建时间）；`GET /containers/{id}/json` 汇总基础信息、端口、挂载、网络、健康状态与脱敏后的环境变量（键名命中 `PASSWORD/PASSWD/SECRET/TOKEN/API_KEY/ACCESS_KEY/PRIVATE/CREDENTIAL/AUTH/COOKIE/SESSION/SIGNATURE`、`KEY` 或 `_KEY` 后缀时值替换为 `••••••••`）；启动/停止/重启使用 `POST /containers/{id}/start|stop|restart`（停止与重启 `t=10`，304 视为成功），删除使用 `DELETE /containers/{id}`（运行中容器由引擎返回 409 错误）；`GET /containers/{id}/stats?stream=false` 按 Docker CLI 公式计算 CPU 百分比、扣除缓存后的内存用量与百分比、网络收发、块设备读写与进程数。
+- **日志流**：`read_docker_logs` 用于简单读取；`start_docker_logs_stream` / `read_docker_logs_stream` / `stop_docker_logs_stream` 维护最多 12 个日志会话，后台任务使用 `DockerLogDecoder` 解码 Docker 多路复用帧（非 TTY）或增量 UTF-8（TTY），缓冲上限 512 KiB 并标记截断。`LogSession` 使用 `tokio::sync::Notify` 实现长轮询：`read_docker_logs_stream` 在有新文本、流结束或取消时立即返回，否则最多等待 1 秒后返回心跳空块，前端按返回节奏继续读取（暂停时前端停止调用、后端继续缓冲）。`DockerState.logs` 以互斥表保存会话，停止或慢读清理空闲会话。
+- **事件流**：`start_docker_events` / `stop_docker_events` 由 `DockerState.events` 的 `CancellationToken` 控制唯一后台任务，订阅 `GET /events?filters={"type":["container","image","network","volume"]}`，按行解析事件并经 `summarize_docker_event` 过滤终端 exec/attach/resize 等噪声后通过 `docker-event` 事件推送 `{type, action, id, name}`；连接失败或流中断时指数退避重连（2 秒至 30 秒）并通过 `docker-events-status` 上报状态。
+- **镜像、网络与卷**：镜像列表/删除/拉取通过 `/images/json`、`DELETE /images/{name}`、`POST /images/create`（流式 JSON 进度通过 `docker-pull-progress` 事件上报，600 秒超时，未写标签时默认 `latest`）；拉取与构建分别由 `DockerState.pull` / `DockerState.build` 的 `CancellationToken` 保证同一时间只运行一个任务，`cancel_docker_pull_image` 与 `cancel_docker_build_image` 通过 `tokio::select!` 中止对应任务。`build_docker_image` 校验绝对目录上下文、相对 Dockerfile、镜像标签、目标阶段与 `KEY=VALUE` 构成参数后调用本机 `docker build`；`run_build_command` 并发读取 stdout/stderr 到有界缓冲（256 KiB），按约 120 ms 节流通过 `docker-build-progress` 事件推送实时输出，支持取消与 600 秒超时杀进程。网络列表/创建/删除对应 `/networks`、`/networks/create`（校验名称、驱动白名单、CIDR 子网）与 `DELETE /networks/{id}`；卷列表/创建/删除对应 `/volumes`、`/volumes/create` 与 `DELETE /volumes/{name}`。`get_docker_overview` 并行请求 `/info`、`/networks`、`/volumes` 生成快速概览；`get_docker_disk_usage` 单独请求 `/system/df`（30 秒超时）统计磁盘占用，互不阻塞。
+- **容器终端**：`docker_terminal_open` 校验容器 ID 与 Shell 命令后，通过 `operations/terminal.rs` 的 `open_command` 在现有 `Terminals` 状态中用 portable-pty 启动 `docker exec -i -t <容器> <Shell>`，前端复用 `terminal_read/input/resize/close` 与 xterm 渲染。
+- 所有 ID、名称、镜像引用与 Shell 参数均在进入 API 路径或命令行前校验，拒绝控制字符、`..`、前导 `-` 与不允许的字符；单测覆盖端点解析、名称/参数校验、容器映射、inspect 脱敏、统计计算、日志解码与网络/卷/磁盘汇总；标记 `#[ignore]` 的冒烟测试需本机 Docker 引擎，可验证命名管道、日志流分帧、统计、临时卷/网络创建删除与镜像构建。
+
 ## 4. 前端模块
 
 ### 4.1 应用壳
@@ -205,7 +217,7 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - `prepare_chat` 在后端注入系统提示并校验消息数量（32 条以内，含系统消息）、角色交替与 120 KB 体积上限；普通对话不带任何本地数据，Agent 模式使用独立的工具提示。
 - `list_ai_models` 使用已保存密钥或输入的 API Key 请求 OpenAI 兼容的 `GET {base_url}/models`（兼容 Base URL 已带 `/v1` 或 `/chat/completions` 的情况），校验 HTTPS/本机 HTTP、响应大小（沿用 HTTP 响应上限）并过滤非法条目、去重排序后最多返回 500 个模型。AI 面板输入区使用双栏模型选择器：左侧支持搜索、刷新、选择获取到的模型和手动输入模型 ID，右侧展示当前模型信息、Base URL 以及「思考强度」分段选择（默认 / low / medium / high）；选择模型或强度时菜单保持打开并即时更新勾选状态，结果通过 `save_ai_config` 保存到现有配置并保留已保存密钥。`reasoning_effort` 仅在非默认时随 Chat Completions 请求发送，切换模型不会清空当前对话。
 - Agent 工具循环在 `agent.ts` 中执行：模型每轮返回一个 JSON 指令，支持 `app`（应用操控）、`tables`、`columns`、`sql`、`redis`（只读命令）、`system`（Windows 固定只读诊断，由 `operations::agent_diagnostic` 执行）和 `finish`。解析支持 Markdown 代码块、前后说明文字和工具名大小写归一化。最多执行 12 步，每轮向模型提供 `context`（当前页面、子视图和活动目标摘要）与 `remaining_steps`；SQL 结果每次最多回传 20 行，空白等价重复 SQL 会被拦截，连续重复的只读应用操作和表/列查询也会被拦截；工具结果超过 3000 字符时以合法 JSON 包装截断（`truncated/total_chars/preview`），步骤累计超过 32 KB 时优先压缩较早结果，动作摘要和面板执行记录也分别限制为 300/600 字符，避免上下文和界面过长；非 SQL 工具执行通过 AbortSignal 竞速，点击停止可立即结束等待；工具错误作为步骤结果回传模型修正，数据库会话断开或重连、用户拒绝确认时直接终止。
-- `app` 工具由 `components/assistant/agent-control.ts` 实现，支持 `state`、`navigate`（切换主页面与运维/测试/工具箱/设置的子视图）、`connections.*`（列出/连接/断开/删除 SQL 与 Redis、切换数据库或 Redis DB、新建数据库）、`workspace.*`（列出/打开/激活/关闭标签、打开键详情、切换当前 Schema）、`settings.get/update`（仅允许外观、编辑器、格式化、分页/超时等 UI 偏好，禁止修改 AI SQL 确认开关、新连接默认只读与凭据）、`http.send`（后端 SSRF 校验、默认禁止内网）、`toolbox.qr` / `toolbox.speed`（受控二维码配置与测速启动/停止/节点选择）、`testing.cases.list/run`（读取并运行已保存用例）、`ops.*`（服务器列表、Docker 容器与日志、网页与证书检查、SSH 隧道列表/启动/停止、打开 SSH 终端或 SFTP 会话）、`ip.lookup` 和 `redis.command`（写命令需确认，只读连接仍由后端拒绝）。`getTarget` 在每步解析当前活动标签与缓存会话，连接或切换目标后 SQL/Redis 工具自动跟随；`getContext` 提供当前页面、子视图和目标摘要。连接、切换数据库、打开标签等动作会返回新的目标或标签信息，减少额外状态查询步骤；删除 SQL 连接时会关闭该连接遗留的标签页。
+- `app` 工具由 `components/assistant/agent-control.ts` 实现，支持 `state`、`navigate`（切换主页面与运维/测试/工具箱/设置的子视图）、`connections.*`（列出/连接/断开/删除 SQL 与 Redis、切换数据库或 Redis DB、新建数据库）、`workspace.*`（列出/打开/激活/关闭标签、打开键详情、切换当前 Schema）、`settings.get/update`（仅允许外观、编辑器、格式化、分页/超时等 UI 偏好，禁止修改 AI SQL 确认开关、新连接默认只读与凭据）、`http.send`（后端 SSRF 校验、默认禁止内网）、`toolbox.qr` / `toolbox.speed`（受控二维码配置与测速启动/停止/节点选择）、`testing.cases.list/run`（读取并运行已保存用例）、`ops.*`（服务器列表、Docker 容器/详情/统计/日志/概览/镜像/网络/卷查询与容器启停/删除、镜像拉取/删除/构建（写操作需确认）、网页与证书检查、SSH 隧道列表/启动/停止、打开 SSH 终端或 SFTP 会话）、`ip.lookup` 和 `redis.command`（写命令需确认，只读连接仍由后端拒绝）。`getTarget` 在每步解析当前活动标签与缓存会话，连接或切换目标后 SQL/Redis 工具自动跟随；`getContext` 提供当前页面、子视图和目标摘要。连接、切换数据库、打开标签等动作会返回新的目标或标签信息，减少额外状态查询步骤；删除 SQL 连接时会关闭该连接遗留的标签页。
 - `runAgent` 调用 `execute_sql` 时携带 `agent_session`（连接时间），后端要求会话未变化、单条 SQL 且拒绝 Dangerous/Unknown；只读连接仍由后端拒绝写入。
 - Agent 执行 SQL 前通过 `AgentRun.confirmSql` 回调按「AI SQL 二次确认」偏好请求确认；面板弹出确认框，用户拒绝会以 `SqlRejected` 终止当前任务，结构变更始终确认。新建/删除连接、非安全 HTTP 方法与测试用例、Redis 写命令、打开 SSH 会话和启动 SSH 隧道通过 `AgentRun.confirmAction` 请求通用确认，拒绝会以 `ActionRejected` 终止任务。
 - `ChatRequests` 以请求 ID 保存 `CancellationToken`。前端每轮模型调用生成请求 ID，点击「停止后续操作」时调用 `cancel_ai_chat` 触发取消，`send_ai_chat` 通过 `tokio::select!` 中断在途请求；前端同时取消当前 SQL 查询。
@@ -233,6 +245,18 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - **多环境与 Cookie Jar**：`environments.ts` 定义 `EnvironmentState`（`activeId` 与最多 20 个环境，每个环境最多 50 个变量），`readEnvironments` / `normalizeEnvironmentState` 容错读取并保留已存储的超限变量不再静默截断，`exportEnvironments` / `parseEnvironments` 严格校验导入导出文件；`TestingPage` 与 `CasesWorkspace` 保存环境变量时校验不超过 50 项，`TestingPage` 以 `environmentRef` 保存最新状态并在 `execute` 中按环境变量解析草稿。`cookies.ts` 维护 `StoredCookie`（域名、路径、过期时间、Secure、HttpOnly、hostOnly），`applySetCookies` 解析 `Set-Cookie` 的 `Domain` / `Path` / `Max-Age` / `Expires` / `Secure` / `HttpOnly` 并拒绝跨域、单标签域名、非法 IP、常见多级公共后缀（如 `co.uk`）与共享托管后缀（如 `github.io`）Domain；`cookieHeaderFor` 按 host-only/域匹配、路径前缀、过期与 Secure 策略生成 Cookie 头；`mergeCookies` 将 Jar Cookie 合并进请求且不覆盖显式同名 Cookie；`collectSetCookies` 在响应后更新 Jar 并持久化。目标压测与 Agent 运行用例在构造请求时同样通过 `mergeCookies` 携带 Jar Cookie；目标压测不写回响应 Cookie，Agent 运行用例会收集 `Set-Cookie` 更新 Jar。
 - **变量提取与数据驱动**：`extractions.ts` 定义 `Extraction`（JSON 路径 / 正则 / 响应头）与 `applyExtractions`，`ExtractionEditor.tsx` 提供编辑；`runSavedCases` 在用例响应后应用提取，顺序运行写回当前环境（非数据驱动），提取结果写入 `CaseResult.extractions`。`data-driven.ts` 提供 RFC 风格 CSV 解析（支持引号、转义与换行、BOM）与 JSON 对象数组 / `{ rows }` 解析，限制 200 行、50 列并校验变量名，单次运行总数（用例数 × 数据行数）限制为 2000；数据驱动运行时 `runSavedCases` 对每行数据以 `{ ...当前环境变量, ...row }` 执行当前筛选用例，结果记录 `caseId`、`dataRow` 与脱敏后的 `data`（`maskDataRow` 对凭据类变量替换为 `••••••••`），报告 `dataRows` 记录数据行数；界面、HTML 与 JSON 导出（`sanitizeReport` 兼容旧报告）均对敏感变量值脱敏。
 
+### 4.11 Docker 容器管理
+
+`pages/DockerPage.tsx` 通过顶部 `概览 / 容器 / 镜像 / 网络 / 卷 / 日志` 子视图组织，视图切换由 `AppShell.tsx` 的 `dockerView` 状态承载并支持 Agent `navigate` 的 `docker` 子视图；组件位于 `components/docker/`：
+
+- `docker-api.ts` 汇集全部 Docker IPC 类型与 `dockerApi` 调用；`utils.ts` 提供容器名称/状态、时间与错误格式化。
+- `DockerPage.tsx` 顶部显示连接状态（共享 `["docker", "overview"]` 查询并每 15 秒复核）；`DockerOverview.tsx` 展示概览卡片、引擎信息与独立的磁盘占用查询（加载与失败状态单独展示、可重试）；`ContainersView.tsx` 维护容器列表筛选、操作与删除确认，并切换到 `ContainerDetail.tsx`。详情页包含概览（inspect 数据与脱敏环境变量）、日志（复用 `ContainerLogs.tsx`）、监控（`docker_container_stats` 每 2.5 秒轮询，仅运行中容器启用）与终端（`DockerTerminal.tsx` 保持挂载、通过 `docker_terminal_open` 与 `terminal_*` 会话交互，支持 Shell 修改、字体缩放、复制与断开）。
+- `ContainerLogs.tsx` 使用 `startLogs/readLogs/stopLogs` 轮询日志流（约 320 ms 间隔），支持 200/500/1000 行切换、搜索与匹配行高亮、仅显示匹配、暂停/继续（暂停时后端继续缓冲）、自动滚动、复制、导出 `.log` 与重新读取；日志弹窗、详情页与独立日志视图复用该组件。
+- `DockerImages.tsx` 提供镜像列表、搜索、拉取（监听 `docker-pull-progress` 事件显示进度，可取消）、构建（使用 `@tauri-apps/plugin-dialog` 选择上下文目录，监听 `docker-build-progress` 实时追加输出，可取消）与删除；`DockerNetworks.tsx`、`DockerVolumes.tsx` 提供列表、搜索、新建与删除确认；`DockerSettingsModal.tsx` 读取 `get_docker_preferences`、展示概览中的当前连接并保存自定义端点（自动检测或命名管道/Unix Socket）。
+- `useDockerEvents.ts` 在 Docker 页面可见时启动事件订阅，监听 `docker-event` 并按类型防抖（约 280 ms）失效对应查询前缀（容器事件刷新 containers/overview/inspect/stats；镜像事件刷新 images/overview/disk-usage；网络与卷事件刷新各自列表及关联查询），避免对 `system/df` 等慢查询做无差别刷新；页面隐藏或卸载时停止事件流。
+- `DockerTerminal.tsx` 由 `ContainerDetail.tsx` 通过 `React.lazy` + `Suspense` 按需加载，xterm 相关 JS/CSS 从主包拆分；日志行使用 `content-visibility: auto` 降低长日志重绘开销，后端长轮询让前端无需固定间隔轮询 IPC。
+- 页面顶部 **刷新** 通过 `useIsFetching` 显示活动状态并失效 `["docker"]` 查询前缀；各列表在页面不可见时停止轮询与事件订阅。
+
 ## 5. 数据与安全边界
 
 - CSP 在 `tauri.conf.json` 中配置，前端不依赖远程脚本。
@@ -241,7 +265,7 @@ AI 面板位于 `components/assistant/`，通过 `assistant.rs` 的 `send_ai_cha
 - 前端确认提示用于降低误操作风险，真正的只读限制仍在后端执行。
 - 表名、字段名等标识符通过数据库对应引用方式处理；行值写入使用 SQLx 绑定参数。
 - `http_tools.rs` 的 API 请求默认允许访问本机与内网（可在请求设置中取消勾选以拦截），仍阻止组播、链路本地等保留地址；运维的网页/证书检查默认禁止访问本机、内网和保留地址，只有用户显式允许时才可访问内网。两者都会固定已验证地址、禁止重定向以防 DNS 重绑定。
-- `operations.rs` 的 SSH/SFTP/Docker/诊断命令只接受经过校验的参数和固定脚本，拒绝选项注入、控制字符和通配符。
+- `operations.rs` 的 SSH/SFTP/诊断命令与 `docker.rs` 的 Docker 命令只接受经过校验的参数和固定脚本，拒绝选项注入、控制字符、路径穿越与通配符；Docker 仅连接本机命名管道/Unix Socket，inspect 返回前会脱敏敏感环境变量，Agent 对容器启停/删除与镜像写操作需用户确认。
 - 数据导出在 Rust 内累积结果，设有 100,000 行上限，不是面向超大数据集的流式架构。
 - AI 请求只在用户主动发送时发生，外发范围：普通对话为对话文本与节选的最近上下文；Agent 模式还包括工具返回结果，例如当前页面/连接/标签/偏好摘要（不含密码与 API Key）、表名、字段、SQL 语句、SQL 结果（每次最多 20 行）、HTTP/运维/工具箱查询结果和本机只读诊断结果。执行记录不会发送给 AI 服务。
 - 当前没有遥测、自动更新或云同步代码。

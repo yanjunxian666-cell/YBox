@@ -30,7 +30,7 @@ import { HomePage, type WorkbenchTarget } from "../../pages/HomePage";
 import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
 import { TestingPage, type TestingView } from "../../pages/TestingPage";
 import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
-import { DockerPage } from "../../pages/DockerPage";
+import { DockerPage, type DockerView } from "../../pages/DockerPage";
 import { AssistantPanel } from "../assistant";
 import { createAgentControl } from "../assistant/agent-control";
 import type { QrConfig } from "../toolbox/QrCodeTool";
@@ -110,11 +110,12 @@ export function AppShell() {
   const speedSequence = useRef(0);
   const [testingView, setTestingView] = useState<TestingView>("request");
   const [operationsTab, setOperationsTab] = useState<OperationsTab>("servers");
+  const [dockerView, setDockerView] = useState<DockerView>("overview");
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
   const sectionRef = useRef(section);
   sectionRef.current = section;
-  const viewsRef = useRef({ toolbox: toolboxTool, testing: testingView, operations: operationsTab, settings: settingsCategory });
-  viewsRef.current = { toolbox: toolboxTool, testing: testingView, operations: operationsTab, settings: settingsCategory };
+  const viewsRef = useRef({ toolbox: toolboxTool, testing: testingView, operations: operationsTab, docker: dockerView, settings: settingsCategory });
+  viewsRef.current = { toolbox: toolboxTool, testing: testingView, operations: operationsTab, docker: dockerView, settings: settingsCategory };
   const [selectedConnection, setSelectedConnection] = useState<ConnectionSelection | null>(null);
   const [workbenchFocus, setWorkbenchFocus] = useState(false);
   const [connectingTarget, setConnectingTarget] = useState<string | null>(null);
@@ -210,6 +211,7 @@ export function AppShell() {
     if (target === "toolbox") setToolboxTool(view as ToolId);
     else if (target === "testing") setTestingView(view as TestingView);
     else if (target === "operations") setOperationsTab(view as OperationsTab);
+    else if (target === "docker") setDockerView(view as DockerView);
     else if (target === "settings") setSettingsCategory(view as SettingsCategory);
   }, [selectSection]);
 
@@ -876,7 +878,7 @@ export function AppShell() {
               <TestingPage visible={section === "testing"} view={testingView} onViewChange={setTestingView} />
             </SuitePane>}
             {visited.has("docker") && <SuitePane visible={section === "docker"} framed={!frameVisible} label="Docker容器管理">
-              <DockerPage visible={section === "docker"} />
+              <DockerPage visible={section === "docker"} view={dockerView} onViewChange={setDockerView} />
             </SuitePane>}
             {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱">
               <ToolboxPage

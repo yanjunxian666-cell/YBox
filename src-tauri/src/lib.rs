@@ -2,6 +2,7 @@ mod assistant;
 mod commands;
 mod db;
 mod desktop;
+mod docker;
 mod error;
 mod http_tools;
 mod ip_info;
@@ -39,6 +40,7 @@ pub fn run() {
             app.manage(desktop::DesktopState::default());
             app.manage(operations::TunnelManager::default());
             app.manage(operations::terminal::Terminals::default());
+            app.manage(docker::DockerState::default());
             app.manage(assistant::ChatRequests::default());
             app.manage(speed_test::SpeedTests::default());
             app.manage(network_live::Diagnostics::default());
@@ -153,10 +155,33 @@ pub fn run() {
             operations::sessions::forget_server_secret,
             operations::open_remote_session,
             operations::upload_site_file,
-            operations::list_docker_containers,
-            operations::read_docker_logs,
-            operations::docker_container_action,
-            operations::inspect_docker_container,
+            docker::get_docker_preferences,
+            docker::save_docker_preferences,
+            docker::list_docker_containers,
+            docker::read_docker_logs,
+            docker::docker_container_action,
+            docker::inspect_docker_container,
+            docker::docker_container_stats,
+            docker::start_docker_logs_stream,
+            docker::read_docker_logs_stream,
+            docker::stop_docker_logs_stream,
+            docker::list_docker_images,
+            docker::remove_docker_image,
+            docker::pull_docker_image,
+            docker::cancel_docker_pull_image,
+            docker::build_docker_image,
+            docker::cancel_docker_build_image,
+            docker::list_docker_networks,
+            docker::create_docker_network,
+            docker::remove_docker_network,
+            docker::list_docker_volumes,
+            docker::create_docker_volume,
+            docker::remove_docker_volume,
+            docker::get_docker_overview,
+            docker::get_docker_disk_usage,
+            docker::start_docker_events,
+            docker::stop_docker_events,
+            docker::docker_terminal_open,
             operations::check_website,
             operations::inspect_certificate,
             operations::start_ssh_tunnel,

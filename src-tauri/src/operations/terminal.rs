@@ -188,6 +188,25 @@ pub async fn terminal_logs() -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) async fn open_command(
+    state: &Terminals,
+    id: Uuid,
+    command: tokio::process::Command,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let session = state.reserve(id)?;
+    let client = tokio::task::spawn_blocking(move || spawn(command, size(cols, rows), None))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("启动内置终端失败：{error}"))?;
+    if session.client.set(client).is_err() {
+        state.close(id);
+        return Err("终端已启动".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn terminal_open(
     state: State<'_, Terminals>,
