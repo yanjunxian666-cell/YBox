@@ -842,6 +842,8 @@ export function AppShell() {
 
   const workbench = (
     <HomePage
+      onNavigate={section === "home" ? navigate : undefined}
+      resumeTitle={isWorkspaceTab(activeTab) ? activeTab?.title : undefined}
       target={workbenchTarget}
       connections={homeConnections}
       connecting={Boolean(workbenchTarget && connectingTarget === `${workbenchTarget.kind}:${workbenchTarget.id}`)}

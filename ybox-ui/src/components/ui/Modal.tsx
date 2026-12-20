@@ -12,6 +12,7 @@ export function Modal({
   footer,
   className,
   blurBackdrop = true,
+  showClose = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -21,6 +22,7 @@ export function Modal({
   footer?: ReactNode;
   className?: string;
   blurBackdrop?: boolean;
+  showClose?: boolean;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -37,11 +39,13 @@ export function Modal({
               <Dialog.Title className="text-[15px] font-semibold tracking-tight">{title}</Dialog.Title>
               {description && <Dialog.Description className="mt-1 text-xs leading-5 text-muted-foreground">{description}</Dialog.Description>}
             </div>
-            <Dialog.Close asChild>
-              <button className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="关闭">
-                <X className="h-4 w-4" />
-              </button>
-            </Dialog.Close>
+            {showClose && (
+              <Dialog.Close asChild>
+                <button className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="关闭">
+                  <X className="h-4 w-4" />
+                </button>
+              </Dialog.Close>
+            )}
           </div>
           <div className="max-h-[calc(88vh-130px)] overflow-y-auto p-6">{children}</div>
           {footer && <div className="flex items-center justify-end gap-2 border-t border-border bg-panel-subtle/80 px-6 py-3.5">{footer}</div>}

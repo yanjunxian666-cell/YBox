@@ -324,6 +324,21 @@ describe("DockerPage 概览与导航", () => {
     expect(dockerApi.list).toHaveBeenCalled();
   });
 
+  it("连接虚拟 Docker 环境时以加载弹窗提示", async () => {
+    let resolveOverview!: (value: DockerOverview) => void;
+    vi.mocked(dockerApi.overview).mockImplementationOnce(
+      () => new Promise<DockerOverview>((resolve) => { resolveOverview = resolve; }),
+    );
+    renderPage();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("正在连接虚拟 Docker 环境…")).toBeInTheDocument();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("正在自动启动或连接 WSL 虚拟 Docker 环境");
+    expect(within(dialog).queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
+    await act(async () => { resolveOverview(overviewData); });
+    expect(await screen.findByText("引擎信息")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
   it("展示 Docker 不可用错误并支持重试", async () => {
     const user = userEvent.setup();
     vi.mocked(dockerApi.overview).mockRejectedValueOnce(new Error("无法连接 Docker 环境"));

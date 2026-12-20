@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Boxes, Database, Layers, LoaderCircle, Network, RefreshCw, Server, Settings } from "lucide-react";
 import { Button } from "../ui/Button";
+import { Modal } from "../ui/Modal";
 import { formatBytes } from "../../lib/utils";
 import { dockerApi, type DockerView } from "./docker-api";
 import { errorText } from "./utils";
@@ -32,11 +33,22 @@ export function DockerOverview({
 
   if (overview.isLoading) {
     return (
-      <div className="h-full overflow-y-auto">
-        <p role="status" className="mx-auto flex w-full max-w-[1180px] items-center gap-2 p-6 text-xs text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />正在连接虚拟 Docker 环境…
+      <Modal
+        open
+        onOpenChange={() => undefined}
+        title="连接虚拟 Docker 环境"
+        description="正在检测 WSL Ubuntu 中的 Docker Engine，首次初始化或启动可能需要稍等片刻。"
+        className="max-w-md"
+        showClose={false}
+      >
+        <p role="status" className="flex items-center gap-3 rounded-xl border border-border bg-panel-subtle px-4 py-3.5 text-xs text-muted-foreground">
+          <LoaderCircle className="size-5 shrink-0 animate-spin text-primary" />
+          <span className="min-w-0 space-y-1">
+            <span className="block text-sm font-medium text-foreground">正在连接虚拟 Docker 环境…</span>
+            <span className="block">正在自动启动或连接 WSL 虚拟 Docker 环境，请稍候。</span>
+          </span>
         </p>
-      </div>
+      </Modal>
     );
   }
 

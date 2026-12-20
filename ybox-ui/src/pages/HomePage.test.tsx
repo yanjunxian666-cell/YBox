@@ -80,8 +80,69 @@ function renderHome(overrides: Partial<Parameters<typeof HomePage>[0]> = {}) {
 }
 
 describe("HomePage", () => {
+  it("首页无连接也可进入常用工具", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    renderHome({ connections: [], target: undefined, onNavigate });
+    expect(screen.queryByRole("button", { name: /继续工作/ })).not.toBeInTheDocument();
+    for (const [name, section, view] of [
+      ["API 请求", "testing", "request"],
+      ["服务器", "operations", "servers"],
+      ["Docker 容器", "docker", "containers"],
+      ["网络测速", "toolbox", "speed"],
+    ]) {
+      await user.click(screen.getByRole("button", { name }));
+      expect(onNavigate).toHaveBeenLastCalledWith(section, view);
+    }
+  });
+
+  it("首页可以返回打开的工作区", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    renderHome({ onNavigate, resumeTitle: "orders" });
+    await user.click(screen.getByRole("button", { name: /继续工作.*orders/ }));
+    expect(onNavigate).toHaveBeenCalledWith("database");
+  });
+
+  it("组合搜索库名和端口，支持筛选在线连接、重置与 Esc 清空", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    const search = screen.getByRole("textbox", { name: "搜索连接" });
+    const scope = screen.getByRole("combobox", { name: "筛选连接" });
+    await user.type(search, "SHOP 3306");
+    expect(screen.getByRole("button", { name: "选择连接 MySQL" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "选择连接 Redis" })).toBeNull();
+    await user.selectOptions(scope, "online");
+    await user.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(search).toHaveValue("");
+    expect(scope).toHaveValue("all");
+    await user.selectOptions(scope, "online");
+    await user.type(search, "xyz{Escape}");
+    expect(screen.getByRole("button", { name: "选择连接 Redis" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "选择连接 MySQL" })).toBeNull();
+  });
+
+  it("最近活动按时间倒序，排除失效连接并可按类型筛选", async () => {
+    const user = userEvent.setup();
+    renderHome({
+      recentTables: [
+        { ...recentTables[0], visited_at: "2025-01-01T00:00:00Z" },
+        { ...recentTables[0], connection_id: "deleted", table: "removed" },
+      ],
+      recentSql: [{ ...recentSql[0], status: "error", executed_at: "2025-01-02T00:00:00Z" }],
+    });
+    const panel = within(screen.getByRole("region", { name: "最近活动" }));
+    const rows = panel.getAllByRole("button");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("执行失败");
+    expect(rows[1]).toHaveAccessibleName("打开最近表 orders");
+    await user.selectOptions(panel.getByRole("combobox"), "table");
+    expect(panel.getByRole("button")).toHaveAccessibleName("打开最近表 orders");
+  });
+
   it("展示工作台统计、连接卡片、最近活动与快速新建入口", () => {
     renderHome();
+    expect(screen.queryByRole("navigation", { name: "常用工具" })).toBeNull();
 
     expect(screen.getByRole("heading", { name: "数据库工作台" })).toBeInTheDocument();
     expect(screen.getByText(/选择左侧或下方连接开始浏览和管理数据/)).toBeInTheDocument();
