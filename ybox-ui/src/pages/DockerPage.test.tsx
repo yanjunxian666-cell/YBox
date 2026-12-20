@@ -90,6 +90,10 @@ const inspectData: DockerInspect = {
   name: "web",
   image: "nginx:latest",
   imageId: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  composeProject: "backend",
+  composeService: "web",
+  composeWorkingDir: "C:\\projects\\backend",
+  composeConfigFiles: "C:\\projects\\backend\\docker-compose.yml",
   created: "2026-12-19T10:00:00Z",
   platform: "linux",
   command: "nginx -g daemon off;",
@@ -383,6 +387,169 @@ describe("DockerPage 概览与导航", () => {
   });
 });
 
+describe("DockerPage 项目环境", () => {
+  const composeContainers: DockerContainer[] = [
+    {
+      ...containers[0],
+      id: "c1b2c3d4e5f6a1b2c3d4e5f6",
+      names: "backend-web-1",
+      image: "nginx:latest",
+      imageId: "sha256:d7651a0bea498cc758e97b83fd83bfd43971169f4a5ef8009ccda1cec48813e7",
+      state: "running",
+      status: "Up 2 hours",
+      composeProject: "backend",
+      composeService: "web",
+      composeWorkingDir: "C:\\projects\\backend",
+      composeConfigFiles: "C:\\projects\\backend\\docker-compose.yml",
+    },
+    {
+      ...containers[1],
+      id: "c2b2c3d4e5f6b1b2c3d4e5f6",
+      names: "backend-db-1",
+      image: "redis:7-alpine",
+      imageId: "sha256:redis-image",
+      state: "exited",
+      status: "Exited (0) 5 minutes ago",
+      composeProject: "backend",
+      composeService: "db",
+      composeWorkingDir: "C:\\projects\\backend",
+      composeConfigFiles: "C:\\projects\\backend\\docker-compose.yml",
+    },
+  ];
+  const composeImages: DockerImage[] = [
+    ...imagesData,
+    {
+      id: "sha256:redis-image",
+      repoTags: ["redis:7-alpine"],
+      repoDigests: [],
+      size: 50_000_000,
+      created: 1_797_000_000,
+      containers: 1,
+      dangling: false,
+    },
+  ];
+  const composeVolumes: DockerVolume[] = [
+    ...volumesData,
+    {
+      name: "backend_db_data",
+      driver: "local",
+      mountpoint: "/var/lib/docker/volumes/backend_db_data/_data",
+      createdAt: "2026-12-19T10:00:00Z",
+      scope: "local",
+      size: 2048,
+      refCount: 1,
+      inUse: true,
+      composeProject: "backend",
+    },
+  ];
+  const composeNetworks: DockerNetwork[] = [
+    ...networksData,
+    {
+      id: "batch000000000000000000000000000000000000000000000000000000000000",
+      name: "backend_default",
+      driver: "bridge",
+      scope: "local",
+      internal: false,
+      attachable: false,
+      ipv6: false,
+      subnet: "172.20.0.0/16",
+      gateway: "172.20.0.1",
+      created: "2026-12-19T10:00:00Z",
+      containerCount: 2,
+      containers: ["backend-web-1", "backend-db-1"],
+      composeProject: "backend",
+    },
+  ];
+
+  it("自动识别 Compose 项目并展示容器、镜像、数据卷与网络，支持批量操作和项目日志", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.list).mockResolvedValue(composeContainers);
+    vi.mocked(dockerApi.images).mockResolvedValue(composeImages);
+    vi.mocked(dockerApi.volumes).mockResolvedValue(composeVolumes);
+    vi.mocked(dockerApi.networks).mockResolvedValue(composeNetworks);
+    renderPage("projects");
+
+    const project = await screen.findByRole("region", { name: "项目 backend" });
+    expect(within(project).getByText("部分运行")).toBeInTheDocument();
+    expect(within(project).getByText("1/2 个容器运行中 · 2 个服务")).toBeInTheDocument();
+    expect(within(project).getByTitle("C:\\projects\\backend")).toBeInTheDocument();
+    expect(within(project).getByTitle("C:\\projects\\backend\\docker-compose.yml")).toBeInTheDocument();
+    expect(within(project).getByText("backend-web-1")).toBeInTheDocument();
+    expect(within(project).getByText("backend-db-1")).toBeInTheDocument();
+    expect(screen.getByText("Compose 项目").parentElement).toHaveTextContent("1");
+
+    const resources = within(project).getByRole("group", { name: "backend 的项目资源" });
+    expect(within(resources).getByText("nginx:latest")).toBeInTheDocument();
+    expect(within(resources).getByText("redis:7-alpine")).toBeInTheDocument();
+    expect(within(resources).getByText("backend_db_data")).toBeInTheDocument();
+    expect(within(resources).getByText("backend_default")).toBeInTheDocument();
+
+    await user.click(within(project).getByRole("button", { name: "启动 backend 的全部容器" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(composeContainers[1].id, "start"));
+    expect(toast.success).toHaveBeenCalledWith("项目 backend 已启动 1 个容器");
+
+    await user.click(within(project).getByRole("button", { name: "停止 backend 的全部容器" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(composeContainers[0].id, "stop"));
+    expect(toast.success).toHaveBeenCalledWith("项目 backend 已停止 1 个容器");
+
+    await user.click(within(project).getByRole("button", { name: "停止 backend-web-1" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledTimes(3));
+
+    await user.click(within(project).getByRole("button", { name: "查看 backend-web-1 日志" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("项目日志 · backend")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("选择项目日志容器")).toHaveValue(composeContainers[0].id);
+    expect(await within(dialog).findByText(/line one started/)).toBeInTheDocument();
+    expect(dockerApi.startLogs).toHaveBeenCalledWith(composeContainers[0].id, 200);
+
+    await user.click(within(dialog).getAllByRole("button", { name: "关闭" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "容器" }));
+    expect(await screen.findByText("backend / web")).toBeInTheDocument();
+  });
+
+  it("项目卡片可直接打开容器详情，并在资源同步期间显示加载状态", async () => {
+    const user = userEvent.setup();
+    let resolveImages!: (value: DockerImage[]) => void;
+    vi.mocked(dockerApi.list).mockResolvedValue(composeContainers);
+    vi.mocked(dockerApi.images).mockImplementationOnce(
+      () => new Promise<DockerImage[]>((resolve) => { resolveImages = resolve; }),
+    );
+    vi.mocked(dockerApi.volumes).mockResolvedValue(composeVolumes);
+    vi.mocked(dockerApi.networks).mockResolvedValue(composeNetworks);
+    renderPage("projects");
+
+    const project = await screen.findByRole("region", { name: "项目 backend" });
+    expect(within(project).getAllByText("正在同步…")).toHaveLength(3);
+    await act(async () => { resolveImages(composeImages); });
+    const resources = within(project).getByRole("group", { name: "backend 的项目资源" });
+    expect(await within(resources).findByText("nginx:latest")).toBeInTheDocument();
+
+    await user.click(within(project).getByRole("button", { name: "查看 backend-web-1 详情" }));
+    expect(await screen.findByText("nginx -g daemon off;")).toBeInTheDocument();
+    expect(screen.getByText("Compose 项目")).toBeInTheDocument();
+    expect(screen.getByText("Compose 服务")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "返回容器" })).toBeInTheDocument();
+  });
+
+  it("没有 Compose 项目时展示提示与未分组容器，并支持搜索与折叠", async () => {
+    const user = userEvent.setup();
+    renderPage("projects");
+    expect(await screen.findByText(/未检测到 Docker Compose 项目/)).toBeInTheDocument();
+    const standalone = screen.getByRole("region", { name: "项目 未分组容器" });
+    expect(within(standalone).getByText("web")).toBeInTheDocument();
+    expect(within(standalone).getByText("redis-cache")).toBeInTheDocument();
+    expect(screen.getByText("Compose 项目").parentElement).toHaveTextContent("0");
+
+    await user.click(within(standalone).getByRole("button", { name: "折叠项目 未分组容器" }));
+    expect(within(standalone).queryByText("web")).not.toBeInTheDocument();
+    expect(within(standalone).getByRole("button", { name: "展开项目 未分组容器" })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("搜索项目"), "no-such-project");
+    expect(screen.getByText("没有匹配的项目或容器，请调整搜索条件")).toBeInTheDocument();
+  });
+});
+
 describe("DockerPage 容器管理", () => {
   it("展示容器列表、统计与筛选搜索", async () => {
     const user = userEvent.setup();
@@ -442,6 +609,8 @@ describe("DockerPage 容器管理", () => {
 
     await user.click(screen.getByRole("button", { name: "查看 web 详情" }));
     expect(await screen.findByText("nginx -g daemon off;")).toBeInTheDocument();
+    expect(screen.getByText("Compose 项目")).toBeInTheDocument();
+    expect(screen.getByText("backend")).toBeInTheDocument();
     expect(screen.getByText("0.0.0.0:8080 → 80/tcp")).toBeInTheDocument();
     expect(screen.getByText("443/tcp（未映射到宿主机）")).toBeInTheDocument();
     expect(screen.getByText(/bind \/data → \/usr\/share\/nginx\/html（只读）/)).toBeInTheDocument();

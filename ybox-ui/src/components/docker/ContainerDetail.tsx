@@ -51,6 +51,14 @@ function InspectDetails({ inspect }: { inspect: DockerInspect }) {
     ["重启次数", String(inspect.restartCount)],
     ["重启策略", inspect.restartPolicy || "—"],
   ];
+  const composeRows: Array<[string, string]> = [];
+  if (inspect.composeProject) {
+    composeRows.push(["Compose 项目", inspect.composeProject]);
+    if (inspect.composeService) composeRows.push(["Compose 服务", inspect.composeService]);
+    if (inspect.composeWorkingDir) composeRows.push(["项目工作目录", inspect.composeWorkingDir]);
+    if (inspect.composeConfigFiles) composeRows.push(["Compose 文件", inspect.composeConfigFiles]);
+    rows.splice(2, 0, ...composeRows);
+  }
   return (
     <div className="space-y-4 text-xs">
       <section>

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Container, Database, FileText, Layers, LayoutDashboard, Network, RefreshCw, Settings } from "lucide-react";
+import { Boxes, Container, Database, FileText, FolderGit2, Layers, LayoutDashboard, Network, RefreshCw, Settings } from "lucide-react";
 import { Button } from "../components/ui/Button";
 import { cn } from "../lib/utils";
 import { isTauri } from "../services/tauri";
@@ -9,6 +9,7 @@ import { DockerImages } from "../components/docker/DockerImages";
 import { DockerLogsView } from "../components/docker/DockerLogsView";
 import { DockerNetworks } from "../components/docker/DockerNetworks";
 import { DockerOverview } from "../components/docker/DockerOverview";
+import { DockerProjects } from "../components/docker/DockerProjects";
 import { DockerSettingsModal } from "../components/docker/DockerSettingsModal";
 import { DockerVolumes } from "../components/docker/DockerVolumes";
 import { useDockerEvents } from "../components/docker/useDockerEvents";
@@ -19,6 +20,7 @@ export type { DockerView } from "../components/docker/docker-api";
 
 const views: Array<{ id: DockerView; label: string; icon: typeof Boxes }> = [
   { id: "overview", label: "概览", icon: LayoutDashboard },
+  { id: "projects", label: "项目", icon: FolderGit2 },
   { id: "containers", label: "容器", icon: Container },
   { id: "images", label: "镜像", icon: Layers },
   { id: "networks", label: "网络", icon: Network },
@@ -40,11 +42,17 @@ export function DockerPage({
   const [localView, setLocalView] = useState<DockerView>("overview");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
+  const [focusedContainerId, setFocusedContainerId] = useState<string | null>(null);
   const active = view ?? localView;
-  const setActive = (next: DockerView) => {
+  const setActive = useCallback((next: DockerView) => {
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
-  };
+  }, [onViewChange]);
+  const openContainerDetail = useCallback((containerId: string) => {
+    setFocusedContainerId(containerId);
+    setActive("containers");
+  }, [setActive]);
+  const clearContainerFocus = useCallback(() => setFocusedContainerId(null), []);
   const fetching = useIsFetching({ queryKey: ["docker"] }) > 0;
   const overview = useQuery({
     queryKey: ["docker", "overview"],
@@ -72,7 +80,7 @@ export function DockerPage({
         <h1 className="flex items-center gap-2 text-sm font-semibold">
           <Boxes className="size-4 text-muted-foreground" />Docker容器管理
         </h1>
-        <span className="text-[11px] text-muted-foreground">通过 WSL 虚拟 Docker 环境管理容器、镜像、网络与数据卷</span>
+        <span className="text-[11px] text-muted-foreground">通过 WSL 虚拟 Docker 环境管理项目环境、容器、镜像、网络与数据卷</span>
         <div className="ml-auto flex items-center gap-2">
           {native && (
             <span role="status" title={connectionStatus.title} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -127,7 +135,10 @@ export function DockerPage({
           {active === "overview" && (
             <DockerOverview visible={visible} onNavigate={setActive} onOpenSettings={() => setSettingsOpen(true)} />
           )}
-          {active === "containers" && <ContainersView visible={visible} />}
+          {active === "projects" && <DockerProjects visible={visible} onOpenContainer={openContainerDetail} />}
+          {active === "containers" && (
+            <ContainersView visible={visible} focusContainerId={focusedContainerId} onFocusHandled={clearContainerFocus} />
+          )}
           {active === "images" && <DockerImages visible={visible} />}
           {active === "networks" && <DockerNetworks visible={visible} />}
           {active === "volumes" && <DockerVolumes visible={visible} />}

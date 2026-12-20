@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, FileText, Info, LoaderCircle, Play, RefreshCw, RotateCw, Search, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,7 +19,15 @@ const actionLabels: Record<DockerAction, string> = {
   remove: "已删除",
 };
 
-export function ContainersView({ visible }: { visible: boolean }) {
+export function ContainersView({
+  visible,
+  focusContainerId,
+  onFocusHandled,
+}: {
+  visible: boolean;
+  focusContainerId?: string | null;
+  onFocusHandled?: () => void;
+}) {
   const native = isTauri();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<"all" | "running" | "stopped">("all");
@@ -27,6 +35,12 @@ export function ContainersView({ visible }: { visible: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [logsFor, setLogsFor] = useState<DockerContainer | null>(null);
   const [removeFor, setRemoveFor] = useState<DockerContainer | null>(null);
+
+  useEffect(() => {
+    if (!focusContainerId) return;
+    setSelectedId(focusContainerId);
+    onFocusHandled?.();
+  }, [focusContainerId, onFocusHandled]);
 
   const containers = useQuery({
     queryKey: ["docker", "containers"],
@@ -62,8 +76,16 @@ export function ContainersView({ visible }: { visible: boolean }) {
       if (filter === "running" && !active) return false;
       if (filter === "stopped" && active) return false;
       if (!query) return true;
-      return [item.names, item.image, item.ports, item.status, item.id, item.state ?? ""]
-        .some((value) => (value ?? "").toLowerCase().includes(query));
+      return [
+        item.names,
+        item.image,
+        item.ports,
+        item.status,
+        item.id,
+        item.state ?? "",
+        item.composeProject ?? "",
+        item.composeService ?? "",
+      ].some((value) => (value ?? "").toLowerCase().includes(query));
     });
   }, [list, filter, keyword]);
 
@@ -203,6 +225,11 @@ export function ContainersView({ visible }: { visible: boolean }) {
                           </button>
                         </div>
                         <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">{container.id.slice(0, 12)}</p>
+                        {container.composeProject && (
+                          <p className="mt-1 inline-flex max-w-full items-center truncate rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title={`Compose 项目：${container.composeProject}`}>
+                            {container.composeProject}{container.composeService ? ` / ${container.composeService}` : ""}
+                          </p>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 font-mono break-all">{container.image}</td>
                       <td className="px-3 py-2.5">

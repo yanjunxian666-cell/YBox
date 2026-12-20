@@ -56,6 +56,8 @@ describe("createAgentControl", () => {
     expect(deps.navigate).toHaveBeenCalledWith("toolbox", "speed");
     await control.run("navigate", { section: "docker" });
     expect(deps.navigate).toHaveBeenCalledWith("docker", undefined);
+    await control.run("navigate", { section: "docker", view: "projects" });
+    expect(deps.navigate).toHaveBeenCalledWith("docker", "projects");
     await expect(control.run("navigate", { section: "docker", view: "bad" })).rejects.toThrow("view");
     await expect(control.run("navigate", { section: "unknown" })).rejects.toThrow("section");
     await expect(control.run("navigate", { section: "services" })).rejects.toThrow("section");

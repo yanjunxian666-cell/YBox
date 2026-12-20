@@ -37,11 +37,11 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 | 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
 | 运维 | 内置终端与服务器编辑器、SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
 | API 测试 | 请求编辑、多种授权方式、cURL 导入、JSON 语法高亮响应、Set-Cookies 与性能视图、抓包调试、Cookie Jar、多环境变量、应用内请求记录、本地测试用例、断言、变量提取、数据驱动与压测 |
-| Docker 容器管理 | 基于 WSL Ubuntu 的虚拟 Docker 环境（只需安装 WSL2 Ubuntu，无需 Docker Desktop）：默认自动检测 Ubuntu 发行版并在其中准备 Docker Engine（首次连接通过 apt 安装 docker.io，配置并启动 dockerd，仅监听 WSL 回环地址）；连接设置支持 WSL 虚拟环境（默认）/ 自动（WSL 或 Docker Desktop）/ 自定义端点，可查看环境状态并初始化/启动、重启、停止引擎（停止后不会自动重启）；页面头部实时连接状态、概览（引擎信息、容器/镜像/网络/卷统计，磁盘占用单独异步统计）、容器列表（最近 200 个，10 秒兜底刷新并监听 Docker Events 即时刷新）与详情（端口映射、挂载、网络、脱敏环境变量）、启动/停止/重启/删除（删除前确认）、实时日志流（后端长轮询等待新日志，支持搜索、仅显示匹配、暂停/继续、自动滚动、复制、导出、重新读取）、资源统计（CPU、内存、网络、块 I/O、进程）、容器终端（WSL 内 docker exec，xterm 按需懒加载）、镜像（列表、可取消的拉取进度、WSL 内可取消且实时输出的构建、删除）、网络（查看、新建驱动/子网/内部网络、删除）、数据卷（查看、新建、删除），连接缓存按 TTL 自动复核；AI Agent 可通过受控工具查询与操作 Docker 资源 |
+| Docker 容器管理 | 基于 WSL Ubuntu 的虚拟 Docker 环境（只需安装 WSL2 Ubuntu，无需 Docker Desktop）：默认自动检测 Ubuntu 发行版并在其中准备 Docker Engine（首次连接通过 apt 安装 docker.io，配置并启动 dockerd，仅监听 WSL 回环地址）；连接设置支持 WSL 虚拟环境（默认）/ 自动（WSL 或 Docker Desktop）/ 自定义端点，可查看环境状态并初始化/启动、重启、停止引擎（停止后不会自动重启）；页面头部实时连接状态、概览（引擎信息、容器/镜像/网络/卷统计，磁盘占用单独异步统计）、项目环境（按 Docker Compose 标签自动识别项目，聚合展示项目容器/镜像/数据卷/网络，支持项目级启动/停止/重启与项目日志，未分组容器单独展示）、容器列表（最近 200 个，10 秒兜底刷新并监听 Docker Events 即时刷新）与详情（Compose 项目信息、端口映射、挂载、网络、脱敏环境变量）、启动/停止/重启/删除（删除前确认）、实时日志流（后端长轮询等待新日志，支持搜索、仅显示匹配、暂停/继续、自动滚动、复制、导出、重新读取）、资源统计（CPU、内存、网络、块 I/O、进程）、容器终端（WSL 内 docker exec，xterm 按需懒加载）、镜像（列表、可取消的拉取进度、WSL 内可取消且实时输出的构建、删除）、网络（查看、新建驱动/子网/内部网络、删除）、数据卷（查看、新建、删除），连接缓存按 TTL 自动复核；AI Agent 可通过受控工具查询与操作 Docker 资源 |
 | 工具箱 | 二维码生成（PNG/SVG）、网络测速（Windows 支持 代理出口识别、持续 Ping、路由追踪、多 DNS 对比和网络质量分级；支持多地区下载优选、自定义 HTTPS 节点、IPv4/IPv6、三轮中位数、负载延迟和签约带宽对比；腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线、阶段进度与失败阶段重试、当前出口识别与本地测速历史趋势/导出；支持从本机检测目标域名/IP/URL（保留路径与查询参数，仅接受 http/https）的 DNS 记录（A/AAAA/CNAME/MX/TXT、TTL、CNAME 链、自定义 DNS 服务器）、ICMP Ping（抖动与实际 IP）、TCP 80/443 与多自定义公网端口（最多 8 个，非 80/443 端口同时用于 HTTP/HTTPS 与 TLS 探测）、HTTP/HTTPS 详情（状态、HTTP 版本、页面标题、响应头、分阶段耗时、多次采样、重定向与 TLS 证书协议/加密套件/SAN 匹配/证书链）、双栈 IPv4/IPv6 对比，可配置超时/HTTP 方法/IP 协议、Host 头/SNI、采样次数与检测项开关并取消检测，检测中显示阶段进度，给出诊断建议与上次检测对比，检测历史与趋势可查看/重测/导出 JSON 或 Markdown，所有探测直连目标不经过系统代理）、清除端口占用（实时筛选监听端口与结束进程）、地址生成器（美国/中国/日本/英国/加拿大/澳大利亚/德国/法国/意大利/西班牙/韩国/新加坡/巴西格式，本机随机生成） |
 | AI 与桌面设置 | OpenAI 兼容对话、Agent 应用操控（页面导航、连接管理、工作区标签、偏好设置、SQL/Redis、HTTP、Docker、运维与工具箱）与本机诊断、AI SQL 二次确认、SQL 编辑器与格式化偏好、可选配色、顶部或侧边导航、系统托盘和 Windows 登录启动 |
 
-> **验证范围：** 仓库附带 SQLite 示例库，可用于验证主要流程。MySQL 8.0.45 已在开发环境完成连接、数据库枚举、对象树、表结构和只读 SQL 冒烟测试；写入操作、不同 MySQL 版本与 SSL 组合仍需在目标环境验证。PostgreSQL 代码路径已经实现，但尚未连接真实服务器回归。Docker 容器管理已在 Windows + WSL2 Ubuntu 22.04 实机完成：YBox 自动在 Ubuntu 中安装并启动 Docker Engine 29.1.3（API 1.52），验证了环境停止/启动/重启、WSL 内镜像构建与拉取、容器日志、交互式终端输入与 Docker Events 自动刷新；Docker Desktop 命名管道作为自动/自定义模式回退保留，macOS/Linux Unix Socket 未在目标环境完成实机回归。
+> **验证范围：** 仓库附带 SQLite 示例库，可用于验证主要流程。MySQL 8.0.45 已在开发环境完成连接、数据库枚举、对象树、表结构和只读 SQL 冒烟测试；写入操作、不同 MySQL 版本与 SSL 组合仍需在目标环境验证。PostgreSQL 代码路径已经实现，但尚未连接真实服务器回归。Docker 容器管理已在 Windows + WSL2 Ubuntu 22.04 实机完成：YBox 自动在 Ubuntu 中安装并启动 Docker Engine 29.1.3（API 1.52），验证了环境停止/启动/重启、WSL 内镜像构建与拉取、容器日志、交互式终端输入、Docker Events 自动刷新以及 Compose 标签项目识别；Docker Desktop 命名管道作为自动/自定义模式回退保留，macOS/Linux Unix Socket 未在目标环境完成实机回归。
 
 数据库连接向导将其他驱动和接入方式标为规划中。独立的 SSH、SFTP 和本地转发请打开「运维」。面板的本机工具要求见 [用户指南](docs/USER_GUIDE.md)。
 
@@ -110,7 +110,7 @@ YBox/
 │       │   ├── RedisPage.tsx                # Redis 标签页工作区（命令、键值与结果）
 │       │   ├── OperationsPage.tsx           # 运维入口与操作区
 │       │   ├── TestingPage.tsx              # API 请求、记录、用例和本地基准入口
-│       │   ├── DockerPage.tsx               # Docker 容器管理：概览、容器、镜像、网络、卷与日志
+│       │   ├── DockerPage.tsx               # Docker 容器管理：概览、项目、容器、镜像、网络、卷与日志
 │       │   ├── ToolboxPage.tsx              # 工具箱：二维码、网络测速、清除端口与地址生成器标签页
 │       │   └── SettingsPage.tsx             # 外观、查询偏好、AI 和桌面设置
 │       ├── components/
@@ -129,7 +129,7 @@ YBox/
 │       │   ├── operations/                  # 运维操作面板与 IPC 封装
 │       │   ├── testing/                     # HTTP 请求编辑、响应、记录、断言和基准结果
 │       │   ├── toolbox/                     # 本地二维码、网络测速、清除端口与地址生成器界面
-│       │   ├── docker/                      # Docker 概览、容器详情/日志/监控/终端、镜像、网络、卷与连接设置
+│       │   ├── docker/                      # Docker 概览、项目环境、容器详情/日志/监控/终端、镜像、网络、卷与连接设置
 │       │   ├── common/                      # 通用结果表和错误边界
 │       │   └── ui/                          # 按钮、输入框、对话框等基础组件
 │       ├── services/tauri.ts                # 数据库与工作区 IPC 客户端，统一处理调用错误
@@ -161,7 +161,7 @@ YBox/
 | 修改 API 测试界面和请求 | `TestingPage.tsx` 组织面板，`components/testing/` 管理请求和用例，`http_tools.rs` 在桌面端发出请求。 |
 | 调整 AI 对话或 Agent 执行 | `AssistantPanel.tsx` 管理对话状态，`components/assistant/agent.ts` 执行工具循环，`agent-control.ts` 实现应用操控动作，`assistant.rs` 组装系统提示并转发请求。 |
 | 调整设置页分类、搜索或偏好 | `SettingsPage.tsx` 管理分类导航与设置项，`AssistantSettings.tsx` 管理 AI 配置，`workspace.ts` 与 `desktop.rs` 保存偏好。 |
-| 修改 Docker 容器管理 | `DockerPage.tsx` 组织概览、容器、镜像、网络、卷与日志视图，`components/docker/` 管理交互，`src-tauri/src/docker.rs` 管理 WSL 虚拟 Docker 环境并通过 Docker Engine API 执行操作，终端与镜像构建在 WSL 内执行（自动/自定义模式使用本机 Docker CLI）。 |
+| 修改 Docker 容器管理 | `DockerPage.tsx` 组织概览、项目、容器、镜像、网络、卷与日志视图，`components/docker/` 管理交互（`DockerProjects.tsx` 按 Compose 标签自动聚合并展示项目环境），`src-tauri/src/docker.rs` 管理 WSL 虚拟 Docker 环境、映射 Compose 标签并通过 Docker Engine API 执行操作，终端与镜像构建在 WSL 内执行（自动/自定义模式使用本机 Docker CLI）。 |
 
 ## Windows 环境要求
 
@@ -301,7 +301,7 @@ npm run icons              # 重新生成 Tauri 图标
 - 数据浏览的初始每页记录数和 SQL 执行超时已接入设置偏好；当前已打开页面中的手动每页条数选择仍优先生效，SQL 结果表仍按每页 100 行展示。
 - ER 图主要依据真实外键生成；没有外键的业务关联不会自动推断。
 - 建表对话框暂不支持外键、联合索引和复合主键的可视化定义；这些结构可通过 SQL 或后续增强能力处理。
-- Docker 模块默认在 Windows 的 WSL2 Ubuntu 发行版（自动选择名称以 Ubuntu 开头或连接设置中指定，推荐启用 systemd）中运行真实 Docker Engine：首次连接会通过 apt 安装 docker.io（需要网络），配置 dockerd 监听 Unix Socket 与 WSL 回环 `127.0.0.1:23750`；未启用 systemd 时回退为后台直接启动 dockerd。停止引擎会停止其中所有容器，手动停止后不会自动重启，需在连接设置中重新初始化/启动。暂不支持 Docker Compose、Swarm、Kubernetes、镜像推送、私有仓库登录界面或多发行版并行管理；自动/自定义模式可回退到本机 Docker Desktop 命名管道或 Unix Socket，TCP 远程引擎当前直接拒绝。
+- Docker 模块默认在 Windows 的 WSL2 Ubuntu 发行版（自动选择名称以 Ubuntu 开头或连接设置中指定，推荐启用 systemd）中运行真实 Docker Engine：首次连接会通过 apt 安装 docker.io（需要网络），配置 dockerd 监听 Unix Socket 与 WSL 回环 `127.0.0.1:23750`；未启用 systemd 时回退为后台直接启动 dockerd。停止引擎会停止其中所有容器，手动停止后不会自动重启，需在连接设置中重新初始化/启动。支持自动识别 Docker Compose 项目环境并按项目展示与管理其容器（依赖 Compose 写入的容器/数据卷/网络标签；暂不支持在应用内创建、编辑或执行 Compose 文件/`docker compose` 命令），暂不支持 Swarm、Kubernetes、镜像推送、私有仓库登录界面或多发行版并行管理；自动/自定义模式可回退到本机 Docker Desktop 命名管道或 Unix Socket，TCP 远程引擎当前直接拒绝。
 - 尚未包含迁移管理、备份调度、扩展插件体系或云端同步。
 
 ## 路线图

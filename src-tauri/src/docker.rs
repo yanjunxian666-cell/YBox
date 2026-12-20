@@ -1510,12 +1510,27 @@ fn relative_time(created: i64, now: i64) -> String {
     }
 }
 
+const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+
+fn label_text(labels: &HashMap<String, String>, key: &str) -> Option<String> {
+    labels
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn compose_project_from_labels(labels: &HashMap<String, String>) -> Option<String> {
+    label_text(labels, COMPOSE_PROJECT_LABEL)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerContainer {
     id: String,
     names: String,
     image: String,
+    image_id: String,
     status: String,
     ports: String,
     state: String,
@@ -1525,7 +1540,10 @@ pub struct DockerContainer {
     size: String,
     networks: String,
     mounts: String,
-    labels: String,
+    compose_project: Option<String>,
+    compose_service: Option<String>,
+    compose_working_dir: Option<String>,
+    compose_config_files: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1537,6 +1555,8 @@ struct RawContainer {
     names: Vec<String>,
     #[serde(default)]
     image: String,
+    #[serde(default, rename = "ImageID")]
+    image_id: String,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -1551,6 +1571,8 @@ struct RawContainer {
     mounts: Vec<RawMount>,
     #[serde(default)]
     network_settings: Option<RawNetworkSettings>,
+    #[serde(default)]
+    labels: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -1657,10 +1679,15 @@ fn map_container(raw: RawContainer, now: i64) -> DockerContainer {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let compose_project = compose_project_from_labels(&raw.labels);
+    let compose_service = label_text(&raw.labels, "com.docker.compose.service");
+    let compose_working_dir = label_text(&raw.labels, "com.docker.compose.project.working_dir");
+    let compose_config_files = label_text(&raw.labels, "com.docker.compose.project.config_files");
     DockerContainer {
         id: raw.id,
         names,
         image: raw.image,
+        image_id: raw.image_id,
         status: raw.status,
         ports: ports.join(", "),
         state: raw.state,
@@ -1672,7 +1699,10 @@ fn map_container(raw: RawContainer, now: i64) -> DockerContainer {
         size: String::new(),
         networks: networks.join(", "),
         mounts,
-        labels: String::new(),
+        compose_project,
+        compose_service,
+        compose_working_dir,
+        compose_config_files,
     }
 }
 
@@ -1845,6 +1875,10 @@ fn summarize_docker_inspect(value: &Value) -> Value {
         "name": text(&["Name"]).unwrap_or_default().trim_start_matches('/').to_owned(),
         "image": text(&["Config", "Image"]).unwrap_or_default(),
         "imageId": text(&["Image"]).unwrap_or_default(),
+        "composeProject": text(&["Config", "Labels", "com.docker.compose.project"]).unwrap_or_default(),
+        "composeService": text(&["Config", "Labels", "com.docker.compose.service"]).unwrap_or_default(),
+        "composeWorkingDir": text(&["Config", "Labels", "com.docker.compose.project.working_dir"]).unwrap_or_default(),
+        "composeConfigFiles": text(&["Config", "Labels", "com.docker.compose.project.config_files"]).unwrap_or_default(),
         "created": text(&["Created"]).unwrap_or_default(),
         "platform": text(&["Platform"]).unwrap_or_default(),
         "command": command,
@@ -3115,6 +3149,8 @@ struct RawNetwork {
     created: String,
     #[serde(default)]
     containers: Option<HashMap<String, RawNetworkEndpoint>>,
+    #[serde(default)]
+    labels: HashMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -3157,9 +3193,11 @@ pub struct DockerNetwork {
     created: String,
     container_count: usize,
     containers: Vec<String>,
+    compose_project: Option<String>,
 }
 
 fn map_network(raw: RawNetwork) -> DockerNetwork {
+    let compose_project = compose_project_from_labels(&raw.labels);
     let mut subnets = Vec::new();
     let mut gateways = Vec::new();
     if let Some(configs) = raw.ipam.and_then(|ipam| ipam.config) {
@@ -3199,6 +3237,7 @@ fn map_network(raw: RawNetwork) -> DockerNetwork {
         created: raw.created,
         container_count,
         containers,
+        compose_project,
     }
 }
 
@@ -3339,6 +3378,8 @@ struct RawVolume {
     scope: String,
     #[serde(default)]
     usage_data: Option<RawVolumeUsage>,
+    #[serde(default)]
+    labels: HashMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -3361,6 +3402,24 @@ pub struct DockerVolume {
     size: Option<i64>,
     ref_count: Option<i64>,
     in_use: bool,
+    compose_project: Option<String>,
+}
+
+fn map_volume(volume: RawVolume) -> DockerVolume {
+    let compose_project = compose_project_from_labels(&volume.labels);
+    let size = volume.usage_data.as_ref().and_then(|usage| usage.size);
+    let ref_count = volume.usage_data.as_ref().and_then(|usage| usage.ref_count);
+    DockerVolume {
+        name: volume.name,
+        driver: volume.driver,
+        mountpoint: volume.mountpoint,
+        created_at: volume.created_at,
+        scope: volume.scope,
+        size,
+        ref_count,
+        in_use: ref_count.map(|count| count > 0).unwrap_or(false),
+        compose_project,
+    }
 }
 
 #[tauri::command]
@@ -3374,20 +3433,7 @@ pub async fn list_docker_volumes(
         .volumes
         .unwrap_or_default()
         .into_iter()
-        .map(|volume| {
-            let size = volume.usage_data.as_ref().and_then(|usage| usage.size);
-            let ref_count = volume.usage_data.as_ref().and_then(|usage| usage.ref_count);
-            DockerVolume {
-                name: volume.name,
-                driver: volume.driver,
-                mountpoint: volume.mountpoint,
-                created_at: volume.created_at,
-                scope: volume.scope,
-                size,
-                ref_count,
-                in_use: ref_count.map(|count| count > 0).unwrap_or(false),
-            }
-        })
+        .map(map_volume)
         .collect();
     volumes.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(volumes)
@@ -3784,6 +3830,7 @@ mod tests {
             id: "c26388064d09a850e6598bebf72e99320544267b721a9e0905d08c43d8004f5a".into(),
             names: vec!["/web".into()],
             image: "nginx".into(),
+            image_id: "sha256:image".into(),
             command: "nginx -g 'daemon off;'".into(),
             created: 1_700_000_000,
             ports: vec![
@@ -3811,14 +3858,40 @@ mod tests {
             network_settings: Some(RawNetworkSettings {
                 networks: Some(HashMap::from([("bridge".into(), json!({}))])),
             }),
+            labels: HashMap::from([
+                (
+                    "com.docker.compose.project".into(),
+                    "backend".into(),
+                ),
+                ("com.docker.compose.service".into(), "web".into()),
+                (
+                    "com.docker.compose.project.working_dir".into(),
+                    r"C:\projects\backend".into(),
+                ),
+                (
+                    "com.docker.compose.project.config_files".into(),
+                    r"C:\projects\backend\docker-compose.yml".into(),
+                ),
+            ]),
         };
         let container = map_container(raw, 1_700_000_000 + 7_200);
         assert_eq!(container.names, "web");
+        assert_eq!(container.image_id, "sha256:image");
         assert_eq!(container.ports, "0.0.0.0:8080->80/tcp, 443/tcp");
         assert_eq!(container.networks, "bridge");
         assert_eq!(container.mounts, "bind /data:/usr/share/nginx/html");
         assert_eq!(container.running_for, "2 小时前");
         assert_eq!(container.state, "running");
+        assert_eq!(container.compose_project.as_deref(), Some("backend"));
+        assert_eq!(container.compose_service.as_deref(), Some("web"));
+        assert_eq!(
+            container.compose_working_dir.as_deref(),
+            Some(r"C:\projects\backend")
+        );
+        assert_eq!(
+            container.compose_config_files.as_deref(),
+            Some(r"C:\projects\backend\docker-compose.yml")
+        );
     }
 
     #[test]
@@ -3841,6 +3914,12 @@ mod tests {
             "Config": {
                 "Image": "nginx:latest",
                 "Cmd": ["nginx", "-g", "daemon off;"],
+                "Labels": {
+                    "com.docker.compose.project": "backend",
+                    "com.docker.compose.service": "web",
+                    "com.docker.compose.project.working_dir": "/srv/backend",
+                    "com.docker.compose.project.config_files": "/srv/backend/docker-compose.yml"
+                },
                 "Env": [
                     "NODE_ENV=production",
                     "SECRET_TOKEN=should-not-leak",
@@ -3871,6 +3950,10 @@ mod tests {
         assert_eq!(summary["name"], "web");
         assert_eq!(summary["image"], "nginx:latest");
         assert_eq!(summary["imageId"], "sha256:image");
+        assert_eq!(summary["composeProject"], "backend");
+        assert_eq!(summary["composeService"], "web");
+        assert_eq!(summary["composeWorkingDir"], "/srv/backend");
+        assert_eq!(summary["composeConfigFiles"], "/srv/backend/docker-compose.yml");
         assert_eq!(summary["status"], "running");
         assert_eq!(summary["health"], "healthy");
         assert_eq!(summary["running"], true);
@@ -3982,7 +4065,8 @@ mod tests {
             "EnableIPv6": false,
             "IPAM": { "Config": [{ "Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1" }] },
             "Created": "2026-12-19T10:00:00Z",
-            "Containers": { "abc": { "Name": "web", "IPv4Address": "172.30.0.2/16" } }
+            "Containers": { "abc": { "Name": "web", "IPv4Address": "172.30.0.2/16" } },
+            "Labels": { "com.docker.compose.project": "backend" }
         }))
         .unwrap();
         let mapped = map_network(network);
@@ -3991,6 +4075,7 @@ mod tests {
         assert_eq!(mapped.gateway, "172.30.0.1");
         assert_eq!(mapped.container_count, 1);
         assert_eq!(mapped.containers, vec!["web"]);
+        assert_eq!(mapped.compose_project.as_deref(), Some("backend"));
 
         let list: RawVolumeList = serde_json::from_value(json!({
             "Volumes": [{
@@ -3999,14 +4084,23 @@ mod tests {
                 "Mountpoint": "/var/lib/docker/volumes/pgdata/_data",
                 "CreatedAt": "2026-12-19T10:00:00Z",
                 "Scope": "local",
-                "UsageData": { "Size": 1234, "RefCount": 2 }
+                "UsageData": { "Size": 1234, "RefCount": 2 },
+                "Labels": { "com.docker.compose.project": "backend" }
             }],
             "Warnings": null
         }))
         .unwrap();
-        let volumes = list.volumes.unwrap();
+        let volumes: Vec<DockerVolume> = list
+            .volumes
+            .unwrap()
+            .into_iter()
+            .map(map_volume)
+            .collect();
         assert_eq!(volumes[0].name, "pgdata");
-        assert_eq!(volumes[0].usage_data.as_ref().unwrap().ref_count, Some(2));
+        assert_eq!(volumes[0].size, Some(1234));
+        assert_eq!(volumes[0].ref_count, Some(2));
+        assert!(volumes[0].in_use);
+        assert_eq!(volumes[0].compose_project.as_deref(), Some("backend"));
 
         let disk: RawDiskUsage = serde_json::from_value(json!({
             "Images": [{ "Size": 100 }, { "Size": 50 }],

@@ -5,6 +5,7 @@ export interface DockerContainer {
   id: string;
   names: string;
   image: string;
+  imageId?: string;
   status: string;
   ports: string;
   state?: string;
@@ -14,7 +15,10 @@ export interface DockerContainer {
   size?: string;
   networks?: string;
   mounts?: string;
-  labels?: string;
+  composeProject?: string | null;
+  composeService?: string | null;
+  composeWorkingDir?: string | null;
+  composeConfigFiles?: string | null;
 }
 
 export interface DockerInspectPort {
@@ -47,6 +51,10 @@ export interface DockerInspect {
   name: string;
   image: string;
   imageId?: string;
+  composeProject?: string | null;
+  composeService?: string | null;
+  composeWorkingDir?: string | null;
+  composeConfigFiles?: string | null;
   created: string;
   platform: string;
   command: string;
@@ -64,7 +72,7 @@ export interface DockerInspect {
   environment?: DockerEnvVar[];
 }
 
-export type DockerView = "overview" | "containers" | "images" | "networks" | "volumes" | "logs";
+export type DockerView = "overview" | "projects" | "containers" | "images" | "networks" | "volumes" | "logs";
 
 export type DockerAction = "start" | "stop" | "restart" | "remove";
 
@@ -110,6 +118,7 @@ export interface DockerNetwork {
   created: string;
   containerCount: number;
   containers: string[];
+  composeProject?: string | null;
 }
 
 export interface DockerVolume {
@@ -121,6 +130,7 @@ export interface DockerVolume {
   size?: number | null;
   refCount?: number | null;
   inUse: boolean;
+  composeProject?: string | null;
 }
 
 export interface DockerDiskUsage {

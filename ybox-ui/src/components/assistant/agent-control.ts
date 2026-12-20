@@ -20,7 +20,7 @@ const sectionViews: Record<string, readonly string[]> = {
   toolbox: ["qrcode", "speed", "ports", "address"],
   testing: ["request", "inspect", "test", "cases"],
   operations: ["servers", "docker", "deploy", "monitor", "certificates", "tunnels"],
-  docker: ["overview", "containers", "images", "networks", "volumes", "logs"],
+  docker: ["overview", "projects", "containers", "images", "networks", "volumes", "logs"],
   settings: ["appearance", "desktop", "database", "assistant", "about"],
 };
 const dockerContainerActions = {
