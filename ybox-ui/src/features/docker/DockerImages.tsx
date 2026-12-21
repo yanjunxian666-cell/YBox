@@ -50,6 +50,7 @@ function PullImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
       toast.error("拉取镜像失败", { description: message });
     },
   });
+  const { reset: resetPull } = pull;
 
   useEffect(() => {
     if (!open) return;
@@ -59,7 +60,7 @@ function PullImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
     setProgress("");
     setError(null);
     setCancelling(false);
-    pull.reset();
+    resetPull();
     void listen<{ reference: string; status: string }>("docker-pull-progress", (event) => {
       if (alive) setProgress(event.payload.status);
     })
@@ -73,8 +74,7 @@ function PullImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
       unlisten?.();
     };
     // Reset the dialog only when it opens or closes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, resetPull]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -188,6 +188,7 @@ function BuildImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       toast.error("镜像构建失败", { description: message });
     },
   });
+  const { reset: resetBuild } = build;
 
   useEffect(() => {
     if (!open) return;
@@ -201,10 +202,9 @@ function BuildImageDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     setLiveOutput("");
     setError(null);
     setCancelling(false);
-    build.reset();
+    resetBuild();
     // Reset the dialog only when it opens or closes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, resetBuild]);
 
   useEffect(() => {
     if (!open) return;

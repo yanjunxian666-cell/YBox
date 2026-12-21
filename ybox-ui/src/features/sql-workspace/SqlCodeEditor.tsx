@@ -5,6 +5,7 @@ import "monaco-editor/min/vs/editor/editor.main.css";
 import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution";
 import { useEffect, useMemo, useRef } from "react";
 import { useWorkspace } from "@/stores/workspace";
+import type { TableMetadata } from "@/types/domain";
 
 loader.config({ monaco });
 
@@ -69,6 +70,7 @@ interface SqlCodeEditorProps {
   onRun: () => void;
   onFormat: () => void;
   onMountEditor: (editor: monaco.editor.IStandaloneCodeEditor) => void;
+  completionTables?: TableMetadata[];
   placeholder?: string;
   theme?: "light" | "dark";
 }
@@ -80,6 +82,7 @@ export function SqlCodeEditor({
   onRun,
   onFormat,
   onMountEditor,
+  completionTables = [],
   placeholder = "输入 SQL…",
   theme = "light",
 }: SqlCodeEditorProps) {
@@ -138,6 +141,68 @@ export function SqlCodeEditor({
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runRef.current());
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF, () => formatRef.current());
   };
+
+  useEffect(() => {
+    const disposable = monaco.languages.registerCompletionItemProvider("sql", {
+      provideCompletionItems(model, position) {
+        if (model !== editorRef.current?.getModel()) return;
+        const word = model.getWordUntilPosition(position);
+        const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+        const beforeCursor = model.getValueInRange({
+          startLineNumber: position.lineNumber,
+          startColumn: 1,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        });
+        const afterFrom = /\b(?:FROM|JOIN|INTO|UPDATE)\s+[\w`".]*$/i.test(beforeCursor);
+        const dotMatch = /([\w]+)\.\w*$/.exec(beforeCursor);
+        const tableName = dotMatch?.[1];
+        const keywords = [
+          "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+          "CREATE", "TABLE", "ALTER", "DROP", "INDEX", "VIEW", "JOIN", "LEFT JOIN", "INNER JOIN",
+          "RIGHT JOIN", "FULL JOIN", "ON", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET",
+          "AS", "AND", "OR", "NOT", "NULL", "IS NULL", "IS NOT NULL", "IN", "LIKE", "BETWEEN",
+          "COUNT", "SUM", "AVG", "MIN", "MAX", "DISTINCT", "UNION ALL", "RETURNING", "WITH",
+          "EXPLAIN",
+        ];
+        const suggestions: monaco.languages.CompletionItem[] = keywords.map((keyword) => ({
+          label: keyword,
+          kind: monaco.languages.CompletionItemKind.Keyword,
+          insertText: keyword,
+          range,
+        }));
+
+        if (!afterFrom && !tableName) {
+          for (const table of completionTables) {
+            suggestions.push({
+              label: table.name,
+              kind: monaco.languages.CompletionItemKind.Struct,
+              detail: `${table.columns.length} 字段`,
+              insertText: table.name.includes(" ") ? `"${table.name}"` : table.name,
+              range,
+            });
+          }
+        }
+        if (tableName) {
+          const table = completionTables.find((candidate) => candidate.name === tableName);
+          if (table) {
+            suggestions.length = 0;
+            for (const column of table.columns) {
+              suggestions.push({
+                label: column.name,
+                kind: column.primary_key ? monaco.languages.CompletionItemKind.Keyword : monaco.languages.CompletionItemKind.Field,
+                detail: `${column.data_type}${column.nullable ? " · NULL" : ""}`,
+                insertText: column.name.includes(" ") ? `"${column.name}"` : column.name,
+                range,
+              });
+            }
+          }
+        }
+        return { suggestions };
+      },
+    });
+    return () => disposable.dispose();
+  }, [completionTables]);
 
   return (
     <Editor

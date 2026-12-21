@@ -37,7 +37,7 @@ it("keeps PostgreSQL dollar-quoted strings and function bodies together", () => 
   expect(splitSqlStatements("SELECT $tag$unfinished; SELECT 2", "postgres")).toEqual(["SELECT $tag$unfinished; SELECT 2"]);
 });
 
-it("flushes the last draft on a database switch or disconnect without overwriting another draft", () => {
+it("flushes the last draft on a database switch or disconnect without overwriting another draft", async () => {
   const primaryKey = "ybox.sql-draft.fixture.primary.tab.query";
   const analyticsKey = "ybox.sql-draft.fixture.analytics.tab.query";
   localStorage.setItem(primaryKey, "SELECT 1");
@@ -52,19 +52,21 @@ it("flushes the last draft on a database switch or disconnect without overwritin
   );
 
   const editor = render(workspace("primary"));
-  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 1");
-  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "SELECT 10" } });
+  const textbox = await screen.findByRole("textbox", { name: "SQL" });
+  expect(textbox).toHaveValue("SELECT 1");
+  fireEvent.change(textbox, { target: { value: "SELECT 10" } });
   editor.rerender(workspace("analytics"));
 
   expect(localStorage.getItem(primaryKey)).toBe("SELECT 10");
-  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 2");
-  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "" } });
+  const analytics = await screen.findByRole("textbox", { name: "SQL" });
+  expect(analytics).toHaveValue("SELECT 2");
+  fireEvent.change(analytics, { target: { value: "" } });
   editor.unmount();
 
   expect(localStorage.getItem(analyticsKey)).toBe("");
 });
 
-it("keeps the draft across schema changes and falls back to legacy schema-scoped drafts", () => {
+it("keeps the draft across schema changes and falls back to legacy schema-scoped drafts", async () => {
   const legacyKey = "ybox.sql-draft.fixture.primary.public.tab.query";
   const storageKey = "ybox.sql-draft.fixture.primary.tab.query";
   localStorage.setItem(legacyKey, "SELECT legacy");
@@ -75,10 +77,11 @@ it("keeps the draft across schema changes and falls back to legacy schema-scoped
     </QueryClientProvider>
   );
   const view = render(workspace("public"));
-  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT legacy");
-  fireEvent.change(screen.getByRole("textbox", { name: "SQL" }), { target: { value: "SELECT edited" } });
+  const textbox = await screen.findByRole("textbox", { name: "SQL" });
+  expect(textbox).toHaveValue("SELECT legacy");
+  fireEvent.change(textbox, { target: { value: "SELECT edited" } });
   view.rerender(workspace("app"));
-  expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT edited");
+  expect(await screen.findByRole("textbox", { name: "SQL" })).toHaveValue("SELECT edited");
   view.unmount();
   expect(localStorage.getItem(storageKey)).toBe("SELECT edited");
 });

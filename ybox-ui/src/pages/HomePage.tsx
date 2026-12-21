@@ -178,10 +178,11 @@ export function HomePage({
   return (
     <div className="@container h-full overflow-y-auto bg-panel">
       <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-5 py-5 @min-[820px]:px-7 @min-[820px]:py-6">
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        <header className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-[22px] font-bold tracking-tight">{onNavigate ? "工作台" : "数据库工作台"}</h1>
             {!onNavigate && <p className="mt-1 text-xs text-muted-foreground">选择左侧或下方连接开始浏览和管理数据。</p>}
+            {onNavigate && <p className="mt-1 text-xs text-muted-foreground">连接数据库、管理服务器、调试接口与使用 AI 助手</p>}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {onNavigate && resumeTitle && (
@@ -197,7 +198,7 @@ export function HomePage({
         </header>
 
         {onNavigate && (
-          <nav aria-label="常用工具" className="grid grid-cols-2 gap-2.5 @min-[680px]:grid-cols-3 @min-[980px]:grid-cols-5">
+          <nav aria-label="常用工具" className="grid grid-cols-2 gap-2.5 @min-[560px]:grid-cols-3 @min-[960px]:grid-cols-5">
             {shortcuts.filter((item) => item.id !== "assistant" || onOpenAssistant).map((item) => {
               const { id, label, hint, icon: Icon, color } = item;
               return (
@@ -205,13 +206,13 @@ export function HomePage({
                 if (id === "assistant") onOpenAssistant?.();
                 else onNavigate(item.section, item.view);
               }}
-                className="group flex min-w-0 items-center gap-2.5 rounded-xl border border-border bg-panel px-3 py-3 text-left transition-colors hover:border-border-strong hover:bg-panel-subtle focus-visible:outline-primary">
-                <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg", color)}><Icon size={18} /></span>
+                className="group relative flex min-w-0 items-center gap-2.5 rounded-xl border border-border bg-panel px-3 py-3 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:border-border-strong hover:shadow-sm focus-visible:outline-2 focus-visible:outline-primary">
+                <span className={cn("grid size-9 shrink-0 place-items-center rounded-xl", color)}><Icon size={18} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-semibold">{label}</span>
-                  <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{hint}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-muted-foreground" title={hint}>{hint}</span>
                 </span>
-                <ArrowUpRight size={14} className="hidden shrink-0 text-muted-foreground group-hover:text-primary @min-[830px]:block" />
+                <ArrowUpRight size={14} className="absolute top-2.5 right-2.5 shrink-0 text-muted-foreground/45 transition-colors group-hover:text-primary" />
               </button>
               );
             })}
@@ -243,14 +244,19 @@ export function HomePage({
           </section>
         ) : (
           <>
-            <section aria-label="工作台统计" className="grid grid-cols-2 gap-y-3 rounded-xl bg-panel-subtle py-3 @min-[660px]:grid-cols-4">
+            <section aria-label="工作台统计" className="grid grid-cols-2 gap-2.5 @min-[720px]:grid-cols-4">
               {stats.map(({ label, value, note, icon: Icon }) => (
-                <div key={label} role="group" aria-label={label} className="flex min-w-0 items-center gap-2 px-4 even:border-l even:border-border @min-[660px]:not-first:border-l @min-[660px]:border-border">
-                  <Icon size={15} className={label === "已连接" && value ? "text-success" : "text-muted-foreground"} />
-                  <div className="min-w-0">
-                    <p className="text-xs text-muted-foreground">{label}</p>
-                    <div className="flex items-baseline gap-2">
-                      <strong className="text-xl font-semibold tabular-nums">{value}</strong>
+                <div key={label} role="group" aria-label={label} className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-panel px-3.5 py-3 shadow-xs">
+                  <span className={cn(
+                    "grid size-9 shrink-0 place-items-center rounded-lg",
+                    label === "已连接" && value ? "bg-success-soft text-success" : "bg-panel-subtle text-muted-foreground",
+                  )}>
+                    <Icon size={16} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] text-muted-foreground">{label}</p>
+                    <div className="mt-0.5 flex items-baseline gap-2">
+                      <strong className="text-xl font-semibold leading-6 tabular-nums">{value}</strong>
                       {note && <span className="truncate text-[11px] text-muted-foreground" title={note}>{note}</span>}
                     </div>
                   </div>
@@ -260,8 +266,8 @@ export function HomePage({
 
             <div className="grid items-start gap-4 @min-[760px]:grid-cols-[minmax(0,1.6fr)_minmax(290px,1fr)]">
               <div className="flex min-w-0 flex-col gap-4">
-                <section aria-label="我的连接" className="min-w-0 rounded-xl border border-border bg-panel">
-                  <div className="flex flex-wrap items-center gap-2 p-3.5">
+                <section aria-label="我的连接" className="min-w-0 overflow-hidden rounded-xl border border-border bg-panel shadow-xs">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-border p-3.5">
                     <h2 className="mr-auto text-sm font-semibold">我的连接</h2>
                     <div className="relative min-w-32 flex-1 @min-[760px]:max-w-[230px]">
                       <Search size={14} className="pointer-events-none absolute top-2 left-2.5 text-muted-foreground" />
@@ -278,7 +284,7 @@ export function HomePage({
                       <option value="redis">Redis</option>
                     </Select>
                   </div>
-                  <div className="max-h-[380px] divide-y divide-border overflow-y-auto border-t border-border">
+                  <div className="max-h-[380px] divide-y divide-border overflow-y-auto">
                     {filtered.map(item => {
                       const selected = target?.kind === item.kind && target.id === item.id;
                       const busy = busyFor(item);
@@ -320,7 +326,7 @@ export function HomePage({
                   </div>
                 </section>
 
-                <section className="@container rounded-xl border border-border bg-panel p-4">
+                <section className="@container rounded-xl border border-border bg-panel p-4 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="grid size-7 place-items-center rounded-lg bg-primary-soft text-primary">
@@ -348,7 +354,7 @@ export function HomePage({
                         type="button"
                         aria-label={`新建 ${item.label} 连接`}
                         onClick={() => onNewConnection(item.type)}
-                        className="group flex items-center gap-2 rounded-lg border border-border bg-panel px-2.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-muted/40"
+                        className="group flex items-center gap-2 rounded-xl border border-border bg-panel-subtle/40 px-2.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-panel-subtle"
                       >
                         <ConnectionIcon type={item.tone} size="md" />
                         <span className="min-w-0 flex-1">
@@ -362,7 +368,7 @@ export function HomePage({
                 </section>
               </div>
 
-              <section aria-label="最近活动" className="min-w-0 rounded-xl border border-border bg-panel">
+              <section aria-label="最近活动" className="min-w-0 overflow-hidden rounded-xl border border-border bg-panel shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3.5">
                   <h2 className="flex items-center gap-2 text-sm font-semibold"><History size={15} />最近活动</h2>
                   <Select aria-label="筛选最近活动" value={activity} onChange={e => setActivity(e.target.value)} className="h-7.5 w-24 text-xs">
@@ -398,10 +404,15 @@ export function HomePage({
                       </button>
                     );
                   })}
-                  {!activities.length && <div className="space-y-2 p-4 text-xs leading-5 text-muted-foreground">
-                    {activity !== "sql" && <p>连接数据库并打开表后，最近访问会显示在这里。</p>}
-                    {activity !== "table" && <p>还没有执行记录，在 SQL 工作区查询后会显示在这里。</p>}
-                  </div>}
+                  {!activities.length && (
+                    <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-xs leading-5 text-muted-foreground">
+                      <span className="mb-1 grid size-10 place-items-center rounded-xl bg-panel-subtle text-muted-foreground">
+                        <History size={18} />
+                      </span>
+                      {activity !== "sql" && <p>连接数据库并打开表后，最近访问会显示在这里。</p>}
+                      {activity !== "table" && <p>还没有执行记录，在 SQL 工作区查询后会显示在这里。</p>}
+                    </div>
+                  )}
                 </div>
               </section>
             </div>

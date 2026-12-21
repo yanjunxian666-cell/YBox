@@ -121,6 +121,8 @@ export function DockerSettingsModal({
       toast.error("保存 Docker 连接设置失败", { description: message });
     },
   });
+  const { reset: resetSave } = save;
+  const { reset: resetControl } = control;
 
   useEffect(() => {
     if (!open) {
@@ -129,8 +131,8 @@ export function DockerSettingsModal({
     }
     setError(null);
     setConfirmStop(false);
-    save.reset();
-    control.reset();
+    resetSave();
+    resetControl();
     const data = preferences.data;
     if (data && syncedPreferences.current !== data) {
       syncedPreferences.current = data;
@@ -142,8 +144,7 @@ export function DockerSettingsModal({
       setWslDistro(data.wslDistro ?? "");
     }
     // Sync the form once per dialog opening; later query refetches must not overwrite edits.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preferences.data]);
+  }, [open, preferences.data, resetSave, resetControl]);
 
   const submit = () => {
     if (mode === "custom" && !endpoint.trim()) {

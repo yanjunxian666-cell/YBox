@@ -18,20 +18,16 @@ import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
 import { Welcome } from "./Welcome";
-import { OverviewPage } from "@/pages/OverviewPage";
-import { SettingsPage, type SettingsCategory } from "@/pages/SettingsPage";
-import { DataBrowserPage } from "@/pages/DataBrowserPage";
+import type { SettingsCategory } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
 import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "@/features/redis/redis-api";
 import { RedisDialog } from "@/features/redis/RedisDialog";
-import { RedisPage } from "@/pages/RedisPage";
-import { HomePage, type HomeConnection, type WorkbenchTarget } from "@/pages/HomePage";
-import { OperationsPage, type OperationsTab } from "@/pages/OperationsPage";
-import { TestingPage, type TestingView } from "@/pages/TestingPage";
-import { ToolboxPage, type ToolId } from "@/pages/ToolboxPage";
-import { DockerPage, type DockerView } from "@/pages/DockerPage";
-import { AssistantPanel } from "@/features/assistant";
+import type { HomeConnection, WorkbenchTarget } from "@/pages/HomePage";
+import type { OperationsTab } from "@/pages/OperationsPage";
+import type { TestingView } from "@/pages/TestingPage";
+import type { ToolId } from "@/pages/ToolboxPage";
+import type { DockerView } from "@/pages/DockerPage";
 import { createAgentControl } from "@/features/assistant/agent-control";
 import type { QrConfig } from "@/features/toolbox/qrcode/QrCodeTool";
 import type { SpeedTestCommand } from "@/features/toolbox/speed-test/SpeedTestTool";
@@ -46,6 +42,16 @@ type WorkspaceSection = SuiteSection;
 
 const SqlWorkspaceTab = lazy(async () => ({ default: (await import("./SqlWorkspaceTab")).SqlWorkspaceTab }));
 const ErDiagram = lazy(async () => ({ default: (await import("@/features/er-diagram")).ErDiagram }));
+const OverviewPage = lazy(async () => ({ default: (await import("@/pages/OverviewPage")).OverviewPage }));
+const SettingsPage = lazy(async () => ({ default: (await import("@/pages/SettingsPage")).SettingsPage }));
+const DataBrowserPage = lazy(async () => ({ default: (await import("@/pages/DataBrowserPage")).DataBrowserPage }));
+const RedisPage = lazy(async () => ({ default: (await import("@/pages/RedisPage")).RedisPage }));
+const HomePage = lazy(async () => ({ default: (await import("@/pages/HomePage")).HomePage }));
+const OperationsPage = lazy(async () => ({ default: (await import("@/pages/OperationsPage")).OperationsPage }));
+const TestingPage = lazy(async () => ({ default: (await import("@/pages/TestingPage")).TestingPage }));
+const ToolboxPage = lazy(async () => ({ default: (await import("@/pages/ToolboxPage")).ToolboxPage }));
+const DockerPage = lazy(async () => ({ default: (await import("@/pages/DockerPage")).DockerPage }));
+const AssistantPanel = lazy(async () => ({ default: (await import("@/features/assistant")).AssistantPanel }));
 
 const paneLayouts = {
   sidebar: { id: "workspace-sidebar", label: "调整连接侧栏宽度", initial: 232, min: 196, max: 460 },
@@ -126,6 +132,7 @@ export function AppShell() {
   const redisAllowed = useRedisPermission(section === "database").data === true;
   const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set(["home"]));
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantLoaded, setAssistantLoaded] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
   const [frameWidth, setFrameWidth] = useState(1180);
   const [switchingScope, setSwitchingScope] = useState(false);
@@ -136,6 +143,10 @@ export function AppShell() {
   const connection = connections.find((item) => item.id === activeConnectionId);
   const agentSession = sessions.find((item) => item.connection_id === activeConnectionId && item.connected_databases.includes(database));
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const connectionsRef = useRef(connections);
+  connectionsRef.current = connections;
+  const redisSessionIdRef = useRef(redisSession?.profile.id);
+  redisSessionIdRef.current = redisSession?.profile.id;
   const hasWorkspaceTabs = tabs.some(isWorkspaceTab);
   const workbenchShown = section === "home" || !hasWorkspaceTabs || workbenchFocus;
   const { data: recentTables = [] } = useQuery({
@@ -507,18 +518,20 @@ export function AppShell() {
   }, [activeTabId]);
 
   useEffect(() => {
-    if (!activeTab) return;
-    if (activeTab.kind === "redis") {
-      if (redisSession && activeTab.connectionId === redisSession.profile.id) {
-        setSelectedConnection({ kind: "redis", id: redisSession.profile.id });
+    const workspaceTabs = useWorkspace.getState().tabs;
+    const tab = workspaceTabs.find((entry) => entry.id === activeTabId) ?? workspaceTabs[0];
+    if (!tab) return;
+    if (tab.kind === "redis") {
+      const profileId = redisSessionIdRef.current;
+      if (profileId && tab.connectionId === profileId) {
+        setSelectedConnection({ kind: "redis", id: profileId });
       }
       return;
     }
-    if (activeTab.connectionId && connections.some((item) => item.id === activeTab.connectionId)) {
-      setSelectedConnection({ kind: "sql", id: activeTab.connectionId });
+    if (tab.connectionId && connectionsRef.current.some((item) => item.id === tab.connectionId)) {
+      setSelectedConnection({ kind: "sql", id: tab.connectionId });
     }
     // 仅在活动标签变化时同步选中项，避免覆盖用户刚点击的未连接项。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTabId]);
 
   useEffect(() => {
@@ -841,7 +854,8 @@ export function AppShell() {
   };
 
   const workbench = (
-    <HomePage
+    <Suspense fallback={<div role="status" className="grid h-full place-items-center text-xs text-muted-foreground">正在加载工作台…</div>}>
+      <HomePage
       onNavigate={section === "home" ? navigate : undefined}
       resumeTitle={isWorkspaceTab(activeTab) ? activeTab?.title : undefined}
       target={workbenchTarget}
@@ -856,8 +870,9 @@ export function AppShell() {
       onSelect={(next) => selectConnection({ kind: next.kind, id: next.id })}
       onOpenRecentTable={openRecentTable}
       onOpenRecentSql={openRecentSql}
-      onOpenAssistant={() => setAssistantOpen(true)}
+      onOpenAssistant={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
     />
+    </Suspense>
   );
 
   const activeIsRedis = activeTab?.kind === "redis";
@@ -869,7 +884,10 @@ export function AppShell() {
         section={section}
         onChange={selectSection}
         assistantOpen={assistantOpen}
-        onToggleAssistant={() => setAssistantOpen((open) => !open)}
+        onToggleAssistant={() => {
+          if (!assistantOpen) setAssistantLoaded(true);
+          setAssistantOpen((open) => !open);
+        }}
         collapsed={state.navigationCollapsed}
         onToggleCollapsed={() => state.setNavigationCollapsed(!state.navigationCollapsed)}
       />
@@ -986,12 +1004,21 @@ export function AppShell() {
             style={{ width: `var(--preview-width, ${paneWidth("assistant")}px)` }}
             className="min-h-0 shrink-0 overflow-hidden bg-panel"
           >
-            <AssistantPanel
-              target={assistantTarget}
-              control={agentControl}
-              onConfigure={() => selectSection("settings")}
-              onClose={() => setAssistantOpen(false)}
-            />
+            <Suspense fallback={(
+              <div role="status" className="grid h-full place-items-center text-xs text-muted-foreground">
+                正在加载 AI 助手…
+              </div>
+            )}>
+              {assistantLoaded && (
+                <AssistantPanel
+                  target={assistantTarget}
+                  control={agentControl}
+                  active={assistantOpen}
+                  onConfigure={() => selectSection("settings")}
+                  onClose={() => setAssistantOpen(false)}
+                />
+              )}
+            </Suspense>
           </aside>
         </div>
       </div>
@@ -1043,7 +1070,11 @@ function SuitePane({ visible, label, framed = true, children }: {
   return (
     <section aria-label={label} className={cn("h-full min-w-0 flex-col overflow-hidden", visible ? "flex" : "hidden", framed && "p-3 min-[1260px]:px-4")}>
       <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden bg-panel", framed && "rounded-xl border border-border shadow-sm")}>
-        <ErrorBoundary label={label}>{children}</ErrorBoundary>
+        <ErrorBoundary label={label}>
+          <Suspense fallback={<div role="status" className="grid h-full place-items-center text-xs text-muted-foreground">正在加载{label}…</div>}>
+            {children}
+          </Suspense>
+        </ErrorBoundary>
       </div>
     </section>
   );

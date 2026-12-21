@@ -30,6 +30,29 @@ export default defineConfig({
   worker: {
     format: "es",
   },
+  build: {
+    // Monaco SQL 编辑器为按需加载的独立块（约 3.7 MB），其余业务块均小于 500 KB。
+    chunkSizeWarningLimit: 3800,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("monaco-editor") || id.includes("@monaco-editor")) return "monaco";
+          if (
+            id.includes("node_modules/react/")
+            || id.includes("node_modules/react-dom/")
+            || id.includes("node_modules/scheduler/")
+            || id.includes("node_modules/use-sync-external-store/")
+            || id.includes("node_modules/zustand/")
+          ) return "react-vendor";
+          if (id.includes("node_modules/@tanstack/")) return "query-vendor";
+          if (id.includes("node_modules/@radix-ui/") || id.includes("node_modules/@floating-ui/")) return "radix-vendor";
+          if (id.includes("node_modules/lucide-react/")) return "icons-vendor";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

@@ -633,19 +633,25 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     });
   }, [state, finishedAt, metrics, node, lite, retried, measuredAt, samples, rounds, resolved, settings]);
 
+  const commandRef = useRef(command);
+  commandRef.current = command;
+  const commandId = command?.id;
+  const speedActionsRef = useRef({ start, stop, selectNode });
+  speedActionsRef.current = { start, stop, selectNode };
+
   useEffect(() => {
-    if (!command) return;
-    if (command.action === "cancel") {
-      void stop();
+    const next = commandRef.current;
+    if (!next) return;
+    if (next.action === "cancel") {
+      void speedActionsRef.current.stop();
       return;
     }
-    if (command.action === "select") {
-      if (command.node) selectNode(command.node);
+    if (next.action === "select") {
+      if (next.node) speedActionsRef.current.selectNode(next.node);
       return;
     }
-    void start(command.node);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [command?.id]);
+    void speedActionsRef.current.start(next.node);
+  }, [commandId]);
 
   const [checkedAt, setCheckedAt] = useState<number>();
   const [exitChanged, setExitChanged] = useState(false);
@@ -677,31 +683,35 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     }
   }
 
+  const loadIpInfoRef = useRef(loadIpInfo);
+  loadIpInfoRef.current = loadIpInfo;
+
   useEffect(() => {
     setIpInfo(null);
-    void loadIpInfo();
+    void loadIpInfoRef.current();
     return () => { ipRequestId.current++; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.mode, settings.family]);
 
   useEffect(() => {
     if (!native || running) return;
     const refresh = () => {
-      if (document.visibilityState === "visible" && !ipLoading) void loadIpInfo();
+      if (document.visibilityState === "visible" && !ipLoading) void loadIpInfoRef.current();
     };
     const timer = window.setInterval(refresh, 45000);
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, native, ipLoading, settings.mode, settings.family]);
 
+  const finishedSnapshotRef = useRef({ state, metrics, rounds, acceptExit });
+  finishedSnapshotRef.current = { state, metrics, rounds, acceptExit };
+
   useEffect(() => {
-    if (state !== "completed" || !metrics.download?.exit) return;
+    const snapshot = finishedSnapshotRef.current;
+    if (snapshot.state !== "completed" || !snapshot.metrics.download?.exit) return;
     ipRequestId.current++;
     setIpLoading(false);
-    const last = rounds.at(-1)?.download ?? metrics.download;
-    acceptExit({...last.exit ?? metrics.download.exit, path: last.path});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const last = snapshot.rounds.at(-1)?.download ?? snapshot.metrics.download;
+    snapshot.acceptExit({ ...last.exit ?? snapshot.metrics.download.exit, path: last.path });
   }, [finishedAt]);
 
   const ipLocation = ipInfo

@@ -20,9 +20,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
@@ -36,10 +36,11 @@ import { useResolvedTheme } from "@/hooks/useTheme";
 import { cn, downloadFile, formatDuration, sqlToCsv } from "@/lib/utils";
 import { SqlResultTable } from "@/components/common/SqlResultTable";
 import { DatabaseSelector } from "./DatabaseSelector";
-import { SqlCodeEditor } from "./SqlCodeEditor";
 import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
 import { SqlHistoryDrawer } from "./SqlHistoryDrawer";
 import { formatSql, isUnsafeSql, requiresManualSqlConfirmation, splitSqlStatements, stripLeadingComments } from "./sql-utils";
+
+const SqlCodeEditor = lazy(() => import("./SqlCodeEditor").then((module) => ({ default: module.SqlCodeEditor })));
 
 export interface SqlWorkspaceProps {
   connectionId: string;
@@ -161,6 +162,10 @@ export function SqlWorkspace({
     ? `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}.tab.${workspaceTabId}`
     : `${EDITOR_STORAGE_PREFIX}${connectionId}.${database}`;
   const [targetDatabase, setTargetDatabase] = useState(database);
+  const schemaRef = useRef(schema);
+  schemaRef.current = schema;
+  const initialSqlRef = useRef(initialSql);
+  initialSqlRef.current = initialSql;
   const [sql, setSql] = useState(() =>
     readDraft([storageKey, ...legacyDraftKeys(connectionId, database, schema, workspaceTabId)], initialSql),
   );
@@ -219,7 +224,10 @@ export function SqlWorkspace({
     enabled: Boolean(connectionId && targetDatabase && !switchingDatabase && tables.length === 0),
     staleTime: 60_000,
   });
-  const availableTables = tables.length > 0 ? tables : modelQuery.data?.tables ?? [];
+  const availableTables = useMemo(
+    () => (tables.length > 0 ? tables : modelQuery.data?.tables ?? []),
+    [tables, modelQuery.data?.tables],
+  );
 
   const databasesQuery = useQuery({
     queryKey: ["databases", connectionId],
@@ -263,11 +271,13 @@ export function SqlWorkspace({
   }, [connectionId, database, resetResults]);
 
   useEffect(() => {
-    setSql(readDraft([storageKey, ...legacyDraftKeys(connectionId, database, schema, workspaceTabId)], initialSql));
+    setSql(readDraft(
+      [storageKey, ...legacyDraftKeys(connectionId, database, schemaRef.current, workspaceTabId)],
+      initialSqlRef.current,
+    ));
     resetResults();
     // 仅在连接、数据库或标签变化时重新加载草稿；schema 变化保留当前 SQL 与结果。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetResults, storageKey]);
+  }, [connectionId, database, resetResults, storageKey, workspaceTabId]);
 
   useEffect(() => {
     if (initialSql && initialSql !== lastInitialSql.current) {
@@ -278,69 +288,6 @@ export function SqlWorkspace({
   }, [initialSql, resetResults, updateSqlDraft]);
 
   useEffect(() => flushDraft, [flushDraft, storageKey]);
-
-  useEffect(() => {
-    if (!active) return;
-    const disposable = monaco.languages.registerCompletionItemProvider("sql", {
-      provideCompletionItems(model, position) {
-        if (model !== editorRef.current?.getModel()) return;
-        const word = model.getWordUntilPosition(position);
-        const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
-        const beforeCursor = model.getValueInRange({
-          startLineNumber: position.lineNumber,
-          startColumn: 1,
-          endLineNumber: position.lineNumber,
-          endColumn: position.column,
-        });
-        const afterFrom = /\b(?:FROM|JOIN|INTO|UPDATE)\s+[\w`".]*$/i.test(beforeCursor);
-        const dotMatch = /([\w]+)\.\w*$/.exec(beforeCursor);
-        const tableName = dotMatch?.[1];
-        const keywords = [
-          "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
-          "CREATE", "TABLE", "ALTER", "DROP", "INDEX", "VIEW", "JOIN", "LEFT JOIN", "INNER JOIN",
-          "RIGHT JOIN", "FULL JOIN", "ON", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET",
-          "AS", "AND", "OR", "NOT", "NULL", "IS NULL", "IS NOT NULL", "IN", "LIKE", "BETWEEN",
-          "COUNT", "SUM", "AVG", "MIN", "MAX", "DISTINCT", "UNION ALL", "RETURNING", "WITH",
-          "EXPLAIN",
-        ];
-        const suggestions: monaco.languages.CompletionItem[] = keywords.map((keyword) => ({
-          label: keyword,
-          kind: monaco.languages.CompletionItemKind.Keyword,
-          insertText: keyword,
-          range,
-        }));
-
-        if (!afterFrom && !tableName) {
-          for (const table of availableTables) {
-            suggestions.push({
-              label: table.name,
-              kind: monaco.languages.CompletionItemKind.Struct,
-              detail: `${table.columns.length} 字段`,
-              insertText: table.name.includes(" ") ? `"${table.name}"` : table.name,
-              range,
-            });
-          }
-        }
-        if (tableName) {
-          const table = availableTables.find((candidate) => candidate.name === tableName);
-          if (table) {
-            suggestions.length = 0;
-            for (const column of table.columns) {
-              suggestions.push({
-                label: column.name,
-                kind: column.primary_key ? monaco.languages.CompletionItemKind.Keyword : monaco.languages.CompletionItemKind.Field,
-                detail: `${column.data_type}${column.nullable ? " · NULL" : ""}`,
-                insertText: column.name.includes(" ") ? `"${column.name}"` : column.name,
-                range,
-              });
-            }
-          }
-        }
-        return { suggestions };
-      },
-    });
-    return () => disposable.dispose();
-  }, [active, availableTables]);
 
   const refreshSchema = useCallback(() => {
     void Promise.all([
@@ -717,17 +664,26 @@ export function SqlWorkspace({
             </button>
           </div>
           <div className="min-h-0 flex-1">
-            <SqlCodeEditor
-              key={storageKey}
-              modelPath={`inmemory://ybox-sql/${encodeURIComponent(workspaceTabId ?? editorId)}/${encodeURIComponent(database)}/${encodeURIComponent(schema ?? "")}.sql`}
-              value={sql}
-              onChange={updateSqlDraft}
-              onRun={() => requestExecution("execute")}
-              onFormat={formatSelection}
-              onMountEditor={(editor) => { editorRef.current = editor; }}
-              placeholder="输入 SQL。选中语句后可单独执行。"
-              theme={editorTheme}
-            />
+            <Suspense
+              fallback={(
+                <div role="status" className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <LoaderCircle className="size-4 animate-spin" />正在加载 SQL 编辑器…
+                </div>
+              )}
+            >
+              <SqlCodeEditor
+                key={storageKey}
+                modelPath={`inmemory://ybox-sql/${encodeURIComponent(workspaceTabId ?? editorId)}/${encodeURIComponent(database)}/${encodeURIComponent(schema ?? "")}.sql`}
+                value={sql}
+                onChange={updateSqlDraft}
+                onRun={() => requestExecution("execute")}
+                onFormat={formatSelection}
+                onMountEditor={(editor) => { editorRef.current = editor; }}
+                completionTables={availableTables}
+                placeholder="输入 SQL。选中语句后可单独执行。"
+                theme={editorTheme}
+              />
+            </Suspense>
           </div>
         </section>
         {!resultsExpanded && <div
