@@ -69,3 +69,13 @@ export function supportsFiles(server: SshEndpoint) {
   return (!server.protocol || server.protocol === "ssh") && server.sftp !== false && !server.pure;
 }
 export const profileKey = "ybox.ops.servers";
+export const serversChangedEvent = "ybox:servers-changed";
+export const monitorsChangedEvent = "ybox:monitors-changed";
+
+export function notifyServersChanged() {
+  window.dispatchEvent(new Event(serversChangedEvent));
+}
+
+export function notifyMonitorsChanged() {
+  window.dispatchEvent(new Event(monitorsChangedEvent));
+}

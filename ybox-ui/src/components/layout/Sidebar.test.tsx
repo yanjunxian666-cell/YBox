@@ -1,12 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import { useRedisUi } from "@/stores/redis";
 import type { SavedConnection } from "@/types/domain";
+import { profileKey, serversChangedEvent } from "@/features/operations/profiles";
 import { Sidebar } from "./Sidebar";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -72,6 +73,7 @@ function renderSidebar(overrides: Partial<Parameters<typeof Sidebar>[0]> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.removeItem(profileKey);
   useWorkspace.setState({ activeConnectionId: null, database: "", schema: "", tabs: [], activeTabId: null });
   useRedisUi.getState().reset();
   vi.mocked(api.listConnections).mockResolvedValue([mysql]);
@@ -153,4 +155,39 @@ it("uses a compact structured dialog when deleting a saved Redis connection", as
   expect(within(dialog).getByText(/DB 2 · TLS · 只读/)).toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "删除连接" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("redis_remove", { id: "2" }));
+});
+
+it("展示服务器列表，支持搜索、跳转、打开终端与实时刷新", async () => {
+  const user = userEvent.setup();
+  const server = { id: "srv-1", name: "prod-web", host: "10.0.0.5", port: 22, username: "root", protocol: "ssh" as const };
+  localStorage.setItem(profileKey, JSON.stringify([server]));
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "redis_status") return { profiles: [], session: null };
+    return null;
+  });
+  const onOpenServer = vi.fn();
+  const onManageServers = vi.fn();
+  renderSidebar({ onOpenServer, onManageServers });
+
+  expect(await screen.findByText("服务器 · 1")).toBeInTheDocument();
+  expect(screen.getByText("root@10.0.0.5:22")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "选择服务器 prod-web" }));
+  expect(onOpenServer).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1", name: "prod-web" }), "select");
+  await user.click(screen.getByRole("button", { name: "打开服务器 prod-web 终端" }));
+  expect(onOpenServer).toHaveBeenLastCalledWith(expect.objectContaining({ id: "srv-1", name: "prod-web" }), "terminal");
+  await user.click(screen.getByRole("button", { name: "管理" }));
+  expect(onManageServers).toHaveBeenCalledTimes(1);
+
+  const search = screen.getByRole("textbox", { name: "搜索连接" });
+  await user.type(search, "10.0.0.5");
+  expect(screen.getByRole("button", { name: "选择服务器 prod-web" })).toBeInTheDocument();
+  await user.clear(search);
+
+  localStorage.setItem(profileKey, JSON.stringify([
+    server,
+    { id: "srv-2", name: "db-bastion", host: "10.0.0.9", port: 2222, username: "ops", protocol: "ssh" },
+  ]));
+  act(() => { window.dispatchEvent(new Event(serversChangedEvent)); });
+  expect(await screen.findByRole("button", { name: "选择服务器 db-bastion" })).toBeInTheDocument();
+  expect(screen.getByText("服务器 · 2")).toBeInTheDocument();
 });

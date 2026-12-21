@@ -39,6 +39,7 @@ import { DatabaseSelector } from "./DatabaseSelector";
 import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
 import { SqlHistoryDrawer } from "./SqlHistoryDrawer";
 import { formatSql, isUnsafeSql, requiresManualSqlConfirmation, splitSqlStatements, stripLeadingComments } from "./sql-utils";
+import { readSqlDraft, writeSqlDraft } from "@/services/app-storage";
 
 const SqlCodeEditor = lazy(() => import("./SqlCodeEditor").then((module) => ({ default: module.SqlCodeEditor })));
 
@@ -77,15 +78,9 @@ function clampEditorRatio(ratio: number) {
 }
 
 function readDraft(keys: string[], initialSql?: string): string {
-  try {
-    for (const key of keys) {
-      const value = localStorage.getItem(key);
-      if (value !== null) return value;
-    }
-    return initialSql ?? "";
-  } catch {
-    return initialSql ?? "";
-  }
+  const stored = readSqlDraft(keys);
+  if (stored !== undefined) return stored;
+  return initialSql ?? "";
 }
 
 function legacyDraftKeys(connectionId: string, database: string, schema: string | undefined, workspaceTabId?: string): string[] {
@@ -195,11 +190,7 @@ export function SqlWorkspace({
     draftTimer.current = null;
     const draft = pendingDraft.current;
     pendingDraft.current = null;
-    if (draft) {
-      try {
-        localStorage.setItem(draft.key, draft.sql);
-      } catch {}
-    }
+    if (draft) writeSqlDraft(draft.key, draft.sql);
   }, []);
   const updateSqlDraft = useCallback((nextSql: string) => {
     pendingDraft.current = { key: storageKey, sql: nextSql };

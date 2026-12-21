@@ -18,21 +18,15 @@ import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
 import { Welcome } from "./Welcome";
-import type { SettingsCategory } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
 import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "@/features/redis/redis-api";
 import { RedisDialog } from "@/features/redis/RedisDialog";
 import type { HomeConnection, WorkbenchTarget } from "@/pages/HomePage";
-import type { OperationsTab } from "@/pages/OperationsPage";
-import type { TestingView } from "@/pages/TestingPage";
-import type { ToolId } from "@/pages/ToolboxPage";
-import type { DockerView } from "@/pages/DockerPage";
+import type { Profile as ServerProfile } from "@/features/operations/profiles";
 import { createAgentControl } from "@/features/assistant/agent-control";
-import type { QrConfig } from "@/features/toolbox/qrcode/QrCodeTool";
-import type { SpeedTestCommand } from "@/features/toolbox/speed-test/SpeedTestTool";
-import type { SpeedTestNode } from "@/features/toolbox/speed-test/speed-test-api";
 import { cn, quoteIdent } from "@/lib/utils";
+import { useSuite } from "@/stores/suite";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
@@ -109,15 +103,15 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
-  const [section, setSection] = useState<WorkspaceSection>("home");
-  const [toolboxTool, setToolboxTool] = useState<ToolId>("qrcode");
-  const [qrConfig, setQrConfig] = useState<QrConfig>({ content: "", size: 400, level: "M", format: "png", border: 2 });
-  const [speedCommand, setSpeedCommand] = useState<SpeedTestCommand>();
-  const speedSequence = useRef(0);
-  const [testingView, setTestingView] = useState<TestingView>("request");
-  const [operationsTab, setOperationsTab] = useState<OperationsTab>("servers");
-  const [dockerView, setDockerView] = useState<DockerView>("overview");
-  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
+  const section = useSuite((state) => state.section);
+  const toolboxTool = useSuite((state) => state.toolboxTool);
+  const qrConfig = useSuite((state) => state.qrConfig);
+  const speedCommand = useSuite((state) => state.speedCommand);
+  const testingView = useSuite((state) => state.testingView);
+  const operationsTab = useSuite((state) => state.operationsTab);
+  const operationsServerCommand = useSuite((state) => state.operationsServerCommand);
+  const dockerView = useSuite((state) => state.dockerView);
+  const settingsCategory = useSuite((state) => state.settingsCategory);
   const sectionRef = useRef(section);
   sectionRef.current = section;
   const viewsRef = useRef({ toolbox: toolboxTool, testing: testingView, operations: operationsTab, docker: dockerView, settings: settingsCategory });
@@ -214,28 +208,13 @@ export function AppShell() {
 
   const selectSection = useCallback((next: WorkspaceSection) => {
     setVisited((current) => current.has(next) ? current : new Set([...current, next]));
-    setSection(next);
+    useSuite.getState().selectSection(next);
     if (next === "database") setWorkbenchFocus(false);
   }, []);
 
-  const updateQrConfig = useCallback((patch: Partial<QrConfig>) => {
-    setQrConfig((current) => ({ ...current, ...patch }));
-  }, []);
-
-  const commandSpeed = useCallback((action: "start" | "cancel" | "select", node?: SpeedTestNode) => {
-    speedSequence.current += 1;
-    setSpeedCommand({ id: speedSequence.current, action, node });
-  }, []);
-
   const navigate = useCallback((next: string, view?: string) => {
-    const target = next as WorkspaceSection;
-    selectSection(target);
-    if (!view) return;
-    if (target === "toolbox") setToolboxTool(view as ToolId);
-    else if (target === "testing") setTestingView(view as TestingView);
-    else if (target === "operations") setOperationsTab(view as OperationsTab);
-    else if (target === "docker") setDockerView(view as DockerView);
-    else if (target === "settings") setSettingsCategory(view as SettingsCategory);
+    selectSection(next as WorkspaceSection);
+    useSuite.getState().applyView(next, view);
   }, [selectSection]);
 
   const openSqlWorkspace = useCallback(() => {
@@ -502,6 +481,16 @@ export function AppShell() {
     const live = queryClient.getQueryData<RedisStatus>(redisKey)?.session;
     if (live) void openRedisSession(live);
   }, [openRedisSession, queryClient]);
+
+  const openServerFromSidebar = useCallback((server: ServerProfile, action: "select" | "terminal") => {
+    setVisited((current) => current.has("operations") ? current : new Set([...current, "operations"]));
+    useSuite.getState().openServer(server.id, action);
+  }, []);
+
+  const manageServers = useCallback(() => {
+    selectSection("operations");
+    useSuite.getState().setOperationsTab("servers");
+  }, [selectSection]);
 
   useEffect(() => {
     if (activeConnectionId && connections.some((item) => item.id === activeConnectionId)) {
@@ -797,9 +786,9 @@ export function AppShell() {
     openTable,
     openData,
     openRedisKey,
-    updateQrConfig,
-    commandSpeed,
-  }), [queryClient, navigate, openSqlConnection, selectSqlDatabase, disconnectSqlConnection, connectRedis, disconnectRedis, openOverview, openEr, openSql, openTable, openData, openRedisKey, updateQrConfig, commandSpeed]);
+    updateQrConfig: useSuite.getState().updateQrConfig,
+    commandSpeed: useSuite.getState().commandSpeed,
+  }), [queryClient, navigate, openSqlConnection, selectSqlDatabase, disconnectSqlConnection, connectRedis, disconnectRedis, openOverview, openEr, openSql, openTable, openData, openRedisKey]);
 
   const assistantTarget = activeTab?.kind === "redis"
     ? (redisSession && redisAllowed ? {
@@ -916,6 +905,8 @@ export function AppShell() {
                       onOpenSql={openSql}
                       onOverview={openOverview}
                       onOpenEr={openEr}
+                      onOpenServer={openServerFromSidebar}
+                      onManageServers={manageServers}
                     />
                   )}
                   {databaseVisible && state.sidebarOpen && renderResizeHandle("sidebar")}
@@ -975,25 +966,25 @@ export function AppShell() {
               </SuitePane>
             )}
             {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
-              <OperationsPage tab={operationsTab} onTabChange={setOperationsTab} visible={section === "operations"} />
+              <OperationsPage tab={operationsTab} onTabChange={useSuite.getState().setOperationsTab} visible={section === "operations"} serverCommand={operationsServerCommand} />
             </SuitePane>}
             {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试">
-              <TestingPage visible={section === "testing"} view={testingView} onViewChange={setTestingView} />
+              <TestingPage visible={section === "testing"} view={testingView} onViewChange={useSuite.getState().setTestingView} />
             </SuitePane>}
             {visited.has("docker") && <SuitePane visible={section === "docker"} framed={!frameVisible} label="Docker容器管理">
-              <DockerPage visible={section === "docker"} view={dockerView} onViewChange={setDockerView} />
+              <DockerPage visible={section === "docker"} view={dockerView} onViewChange={useSuite.getState().setDockerView} />
             </SuitePane>}
             {visited.has("toolbox") && <SuitePane visible={section === "toolbox"} framed={!frameVisible} label="工具箱">
               <ToolboxPage
                 tool={toolboxTool}
-                onToolChange={setToolboxTool}
+                onToolChange={useSuite.getState().setToolboxTool}
                 qrConfig={qrConfig}
-                onQrConfigChange={updateQrConfig}
+                onQrConfigChange={useSuite.getState().updateQrConfig}
                 speedCommand={speedCommand}
               />
             </SuitePane>}
             {visited.has("settings") && <SuitePane visible={section === "settings"} framed={false} label="设置">
-              <SettingsPage category={settingsCategory} onCategoryChange={setSettingsCategory} />
+              <SettingsPage category={settingsCategory} onCategoryChange={useSuite.getState().setSettingsCategory} />
             </SuitePane>}
           </main>
           {renderResizeHandle("assistant")}

@@ -13,6 +13,7 @@ import { applyExtractions } from "@/features/testing/assertions/extractions";
 import { collectSetCookies, mergeCookies, readCookies } from "@/features/testing/request/cookies";
 import { evaluateCase, readCases, resolveDraft, type Environment, type Outcome } from "@/features/testing/cases/test-cases";
 import { writeTestingSection } from "@/features/testing/request/testing-storage";
+import { readAppSection } from "@/services/app-storage";
 import type { AgentConfirmation, AgentContext, AgentControl, Target } from "./agent";
 
 const sections = ["home", "database", "operations", "testing", "docker", "toolbox", "settings"] as const;
@@ -231,11 +232,17 @@ interface SavedServer {
   username: string;
 }
 
+function serverRecords(): unknown[] {
+  const raw = readAppSection<unknown>("servers", []);
+  return Array.isArray(raw) ? raw : [];
+}
+
 function savedServers(): SavedServer[] {
   try {
-    const raw = JSON.parse(localStorage.getItem("ybox.ops.servers") ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw.filter((entry) => entry && (!entry.protocol || entry.protocol === "ssh")).slice(0, 100).map((entry) => {
+    return serverRecords().filter((entry) => {
+      const server = entry as { protocol?: string };
+      return entry && (!server.protocol || server.protocol === "ssh");
+    }).slice(0, 100).map((entry) => {
       const server = entry as Partial<SavedServer>;
       return {
         id: String(server.id ?? ""),
@@ -250,11 +257,10 @@ function savedServers(): SavedServer[] {
   }
 }
 
-function requireServer(serverId: string) {
-  const server = savedServers().find((entry) => entry.id === serverId);
-  if (!server) throw new Error(`未找到已保存的 SSH 服务器：${serverId}`);
-  const profiles: SavedServer[] = JSON.parse(localStorage.getItem("ybox.ops.servers") ?? "[]");
-  return profiles.find((entry) => entry?.id === server.id) ?? server;
+function requireServer(serverId: string): SavedServer {
+  const summary = savedServers().find((entry) => entry.id === serverId);
+  if (!summary) throw new Error(`未找到已保存的 SSH 服务器：${serverId}`);
+  return (serverRecords().find((entry) => (entry as Partial<SavedServer> | null)?.id === summary.id) as SavedServer | undefined) ?? summary;
 }
 
 function findCase(args: Record<string, unknown>) {

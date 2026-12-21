@@ -9,7 +9,9 @@ import { Modal } from "@/components/ui/Modal";
 import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { EmptyMessage, Field, ModulePanel, reportFailure, ServerSelector } from "./OperationsUi";
-import { ops, readSavedList, type SshEndpoint, type Tunnel } from "./operations-api";
+import { ops, type SshEndpoint, type Tunnel } from "./operations-api";
+import { readMonitors, writeMonitors, type MonitorTarget } from "./saved-records";
+import { monitorsChangedEvent } from "./profiles";
 
 export function DockerWorkspace() {
   const containers = useQuery({ queryKey: ["operations", "docker"], queryFn: ops.containers, retry: false, enabled: isTauri() });
@@ -97,24 +99,26 @@ export function DeploymentWorkspace({ servers, selectedId }: ServerOptions) {
   );
 }
 
-interface MonitorTarget { id: string; url: string; allowPrivate?: boolean }
-
 export function MonitorWorkspace() {
   const [allowPrivate, setAllowPrivate] = useState(false);
-  const [targets, setTargets] = useState(() => readSavedList<MonitorTarget>("ybox.ops.monitors"));
+  const [targets, setTargets] = useState(readMonitors);
   const [url, setUrl] = useState("");
   const [pollingId, setPollingId] = useState<string | null>(null);
-  const save = (entries: MonitorTarget[]) => {
-    try {
-      localStorage.setItem("ybox.ops.monitors", JSON.stringify(entries));
-      setTargets(entries);
-      return true;
-    } catch (error) {
-      reportFailure(error);
+  useEffect(() => {
+    const reload = () => setTargets(readMonitors());
+    window.addEventListener(monitorsChangedEvent, reload);
+    return () => window.removeEventListener(monitorsChangedEvent, reload);
+  }, []);
+  const save = async (entries: MonitorTarget[]) => {
+    const stored = await writeMonitors(entries);
+    if (!stored) {
+      reportFailure(new Error("监控地址无法保存到本机。"));
       return false;
     }
+    setTargets(entries);
+    return true;
   };
-  const add = (event: FormEvent) => {
+  const add = async (event: FormEvent) => {
     event.preventDefault();
     try {
       const value = new URL(url.trim());
@@ -123,7 +127,7 @@ export function MonitorWorkspace() {
       }
       if (targets.some((target) => target.url === value.href)) {
         toast.info("该地址已保存");
-      } else if (save([...targets, { id: crypto.randomUUID(), url: value.href, allowPrivate }])) {
+      } else if (await save([...targets, { id: crypto.randomUUID(), url: value.href, allowPrivate }])) {
         setAllowPrivate(false);
         setUrl("");
       }
@@ -150,7 +154,9 @@ export function MonitorWorkspace() {
                 polling={pollingId === target.id}
                 onToggle={() => setPollingId(pollingId === target.id ? null : target.id)}
                 onRemove={() => {
-                  if (save(targets.filter(({ id }) => id !== target.id)) && pollingId === target.id) setPollingId(null);
+                  void save(targets.filter(({ id }) => id !== target.id)).then((stored) => {
+                    if (stored && pollingId === target.id) setPollingId(null);
+                  });
                 }}
               />
             ))}

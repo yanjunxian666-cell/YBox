@@ -32,6 +32,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { readMonitors, writeMonitors } from "@/features/operations/saved-records";
 import { isTauri } from "@/services/tauri";
 import { cn, formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -938,23 +939,18 @@ export function SpeedTestTool({ command }: { command?: SpeedTestCommand } = {}) 
     saveAndSetRecent(recentProbes.filter((entry) => !entry.pinned));
   }
 
-  function joinMonitor() {
+  async function joinMonitor() {
     if (!probe) return;
     const url = buildTargetUrl(safeProbe(probe));
     const allowPrivate = isPrivateTarget(probe.host);
     try {
-      const raw = localStorage.getItem("ybox.ops.monitors");
-      const parsed: unknown = raw ? JSON.parse(raw) : [];
-      const list = Array.isArray(parsed)
-        ? parsed.filter((item): item is { id: string; url: string; allowPrivate?: boolean } =>
-          Boolean(item) && typeof item === "object" && typeof (item as { url?: unknown }).url === "string")
-        : [];
+      const list = readMonitors();
       if (list.some((item) => item.url === url)) {
         toast.info("该地址已在网页监控中");
         return;
       }
-      list.push({ id: crypto.randomUUID(), url, allowPrivate });
-      localStorage.setItem("ybox.ops.monitors", JSON.stringify(list));
+      const stored = await writeMonitors([...list, { id: crypto.randomUUID(), url, allowPrivate }]);
+      if (!stored) throw new Error("监控地址无法保存到本机。");
       toast.success("已加入网页监控", {
         description: allowPrivate ? "检测到内网/本机目标，已允许监控内网地址。" : "可在 运维 → 网页监控 中查看和管理。",
       });

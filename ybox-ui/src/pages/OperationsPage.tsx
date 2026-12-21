@@ -11,15 +11,15 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ServerEditor } from "@/features/operations/ServerEditor";
 import {
   createProfile,
-  normalizeProfile,
-  profileKey,
   protocols,
+  serversChangedEvent,
   supportsFiles,
   type Profile,
   type Protocol,
 } from "@/features/operations/profiles";
 import { cn } from "../lib/utils";
-import { ops, readSavedList, type RemoteMode, type SshEndpoint } from "@/features/operations/operations-api";
+import { ops, type RemoteMode } from "@/features/operations/operations-api";
+import { readServers, writeServers } from "@/features/operations/saved-records";
 import { reportFailure } from "@/features/operations/OperationsUi";
 import {
   CertificateWorkspace,
@@ -43,27 +43,39 @@ const modules = [
 
 export type OperationsTab = (typeof modules)[number]["id"];
 
+export interface OperationsServerCommand {
+  id: number;
+  serverId: string;
+  action: "select" | "terminal";
+}
+
 export function OperationsPage({
   initialTab = "servers",
   visible = true,
   tab,
   onTabChange,
+  serverCommand,
 }: {
   initialTab?: OperationsTab;
   visible?: boolean;
   tab?: OperationsTab;
   onTabChange?: (tab: OperationsTab) => void;
+  serverCommand?: OperationsServerCommand;
 } = {}) {
-  const [servers, setServers] = useState(() => readSavedList<SshEndpoint>(profileKey).map(normalizeProfile));
+  const [servers, setServers] = useState(readServers);
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<Profile | null>(null);
+  useEffect(() => {
+    const reload = () => setServers(readServers());
+    window.addEventListener(serversChangedEvent, reload);
+    return () => window.removeEventListener(serversChangedEvent, reload);
+  }, []);
   const ssh = servers.filter((s) => s.protocol === "ssh");
   const updateServers = async (entries: Profile[], old?: string, next?: string) => {
-    try {
-      localStorage.setItem(profileKey, JSON.stringify(entries));
-    } catch (error) {
+    const stored = await writeServers(entries);
+    if (!stored) {
       if (next && next !== old) await ops.forget(next).catch(reportFailure);
-      throw error;
+      throw new Error("服务器配置无法保存到本机。");
     }
     setServers(entries);
     if (old && old !== next) await ops.forget(old).catch(reportFailure);
@@ -107,6 +119,7 @@ export function OperationsPage({
           selectedId={selectedId}
           onSelect={setSelectedId}
           onEdit={setDraft}
+          focusCommand={serverCommand}
           onDelete={(endpoint) => {
             void updateServers(
               servers.filter(({ id }) => id !== endpoint.id),
@@ -143,12 +156,14 @@ function ServerWorkspace({
   onSelect,
   onEdit,
   onDelete,
+  focusCommand,
 }: {
   servers: Profile[];
   selectedId: string;
   onSelect: (id: string) => void;
   onEdit: (endpoint: Profile) => void;
   onDelete: (endpoint: Profile) => void;
+  focusCommand?: OperationsServerCommand;
 }) {
   const [filter, setFilter] = useState("");
   const [mode, setMode] = useState<RemoteMode>("terminal");
@@ -237,6 +252,29 @@ function ServerWorkspace({
     activate(next.id);
     setRecord(false);
   };
+
+  const focusServersRef = useRef(servers);
+  focusServersRef.current = servers;
+  const focusCommandRef = useRef(focusCommand);
+  focusCommandRef.current = focusCommand;
+  const focusStartRef = useRef(start);
+  focusStartRef.current = start;
+  const focusSelectRef = useRef(onSelect);
+  focusSelectRef.current = onSelect;
+  const focusCommandId = focusCommand?.id;
+  useEffect(() => {
+    const command = focusCommandRef.current;
+    if (!command) return;
+    const target = focusServersRef.current.find((server) => server.id === command.serverId);
+    if (!target) return;
+    focusSelectRef.current(target.id);
+    if (command.action === "terminal") {
+      focusStartRef.current(target, "terminal", false);
+    } else {
+      activate("");
+    }
+  }, [focusCommandId]);
+
   const close = (id: string) => {
     const rest = sessions.filter((item) => item.id !== id);
     setSessions(rest);

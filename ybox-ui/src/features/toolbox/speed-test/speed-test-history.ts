@@ -1,3 +1,4 @@
+import { readAppSection, writeAppSection } from "@/services/app-storage";
 import { routes } from "./speed-analysis";
 import type { SpeedTestNode } from "./speed-test-api";
 
@@ -26,7 +27,6 @@ export interface SpeedTestReport {
   jitterMs: number;
 }
 
-const storageKey = "ybox.speed-test-reports";
 const maxReports = 20;
 
 function isReport(value: unknown): value is SpeedTestReport {
@@ -51,23 +51,13 @@ function isReport(value: unknown): value is SpeedTestReport {
 }
 
 export function loadSpeedReports(): SpeedTestReport[] {
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isReport).slice(0, maxReports);
-  } catch {
-    return [];
-  }
+  const parsed = readAppSection<unknown>("speed_reports", []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(isReport).slice(0, maxReports);
 }
 
 export function saveSpeedReports(reports: SpeedTestReport[]) {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(reports.slice(0, maxReports)));
-  } catch {
-    // 忽略本地存储不可用的情况
-  }
+  void writeAppSection("speed_reports", reports.slice(0, maxReports));
 }
 
 export function addSpeedReport(reports: SpeedTestReport[], report: SpeedTestReport): SpeedTestReport[] {

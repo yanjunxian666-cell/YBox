@@ -1,3 +1,4 @@
+mod appdata;
 mod assistant;
 mod core;
 mod db;
@@ -100,6 +101,8 @@ pub fn run() {
             commands::set_setting,
             testing::storage::get_testing_data,
             testing::storage::save_testing_section,
+            appdata::get_app_data,
+            appdata::save_app_section,
             desktop::get_desktop_preferences,
             desktop::save_desktop_preferences,
             testing::http_tools::send_http_request,

@@ -1,20 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
-import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronRight,
   LoaderCircle,
-  MoreHorizontal,
-  Pencil,
-  Plug,
   Plus,
   RefreshCw,
   Search,
-  Trash2,
-  Unplug,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, isTauri } from "@/services/tauri";
@@ -23,11 +15,12 @@ import type { SavedConnection } from "@/types/domain";
 import { cn } from "@/lib/utils";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
-import { ConnectionIcon, type ConnectionTone } from "@/features/connections/ConnectionIcon";
-import { ConnectionContextMenu } from "./ConnectionContextMenu";
-import { DatabaseTree } from "./DatabaseTree";
+import { SqlConnectionList } from "./SqlConnectionList";
+import { RedisConnectionList } from "./RedisConnectionList";
+import { ServerConnectionList } from "./ServerConnectionList";
 import { redisKey, useRedisInfo, useRedisStatus, type Profile } from "@/features/redis/redis-api";
-import { RedisDbTree } from "@/features/redis/RedisDbTree";
+import { protocols, serversChangedEvent, type Profile as ServerProfile } from "@/features/operations/profiles";
+import { readServers } from "@/features/operations/saved-records";
 
 export interface ConnectionSelection {
   kind: "sql" | "redis";
@@ -39,99 +32,6 @@ const databaseLabels: Record<SavedConnection["database_type"], string> = {
   postgres: "PostgreSQL",
   sqlite: "SQLite",
 };
-
-const menuItem = "flex cursor-default select-none items-center gap-2 rounded px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-muted";
-
-function sqlAddress(connection: SavedConnection) {
-  if (connection.database_type === "sqlite") {
-    return connection.database.split(/[\\/]/).pop() || connection.database || "SQLite";
-  }
-  return `${connection.host || "localhost"}:${connection.port ?? ""}`;
-}
-
-function redisAddress(profile: Profile) {
-  return `${profile.host}:${profile.port}`;
-}
-
-const detailLabel = "text-muted-foreground";
-const detailValue = "min-w-0 truncate text-foreground";
-
-function SqlConnectionDetails({
-  connection,
-  busy,
-  onConnect,
-}: {
-  connection: SavedConnection;
-  busy: boolean;
-  onConnect: () => void;
-}) {
-  const address = sqlAddress(connection);
-  return (
-    <div className="mx-1.5 mb-1.5 space-y-2 rounded-lg border border-border bg-panel-subtle px-2.5 py-2 text-caption">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
-        <dt className={detailLabel}>类型</dt>
-        <dd className={detailValue}>{databaseLabels[connection.database_type]}</dd>
-        <dt className={detailLabel}>地址</dt>
-        <dd className={detailValue} title={connection.database_type === "sqlite" ? connection.database : address}>{address}</dd>
-        {connection.database_type !== "sqlite" && (
-          <>
-            <dt className={detailLabel}>默认库</dt>
-            <dd className={detailValue}>{connection.database || "未指定"}</dd>
-          </>
-        )}
-        <dt className={detailLabel}>用户名</dt>
-        <dd className={detailValue}>{connection.username || "未填写"}</dd>
-        <dt className={detailLabel}>密码</dt>
-        <dd className={detailValue}>{connection.has_password ? "已保存" : "未保存"}</dd>
-        {connection.readonly && (
-          <>
-            <dt className={detailLabel}>只读</dt>
-            <dd className={detailValue}>是</dd>
-          </>
-        )}
-      </dl>
-      <Button size="sm" className="w-full gap-1" disabled={busy} onClick={onConnect}>
-        <Plug className="size-3.5" />{busy ? "连接中…" : "连接"}
-      </Button>
-    </div>
-  );
-}
-
-function RedisConnectionDetails({
-  profile,
-  busy,
-  onConnect,
-}: {
-  profile: Profile;
-  busy: boolean;
-  onConnect: () => void;
-}) {
-  return (
-    <div className="mx-1.5 mb-1.5 space-y-2 rounded-lg border border-border bg-panel-subtle px-2.5 py-2 text-caption">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
-        <dt className={detailLabel}>类型</dt>
-        <dd className={detailValue}>Redis</dd>
-        <dt className={detailLabel}>地址</dt>
-        <dd className={detailValue}>{redisAddress(profile)}</dd>
-        <dt className={detailLabel}>数据库</dt>
-        <dd className={detailValue}>DB {profile.database}{profile.tls ? " · TLS" : ""}</dd>
-        <dt className={detailLabel}>用户名</dt>
-        <dd className={detailValue}>{profile.username || "未填写"}</dd>
-        <dt className={detailLabel}>密码</dt>
-        <dd className={detailValue}>{profile.hasPassword ? "已保存" : "未保存"}</dd>
-        {profile.readonly && (
-          <>
-            <dt className={detailLabel}>只读</dt>
-            <dd className={detailValue}>是</dd>
-          </>
-        )}
-      </dl>
-      <Button size="sm" className="w-full gap-1" disabled={busy} onClick={onConnect}>
-        <Plug className="size-3.5" />{busy ? "连接中…" : "连接"}
-      </Button>
-    </div>
-  );
-}
 
 export function Sidebar({
   width,
@@ -151,6 +51,8 @@ export function Sidebar({
   onOpenSql,
   onOverview,
   onOpenEr,
+  onOpenServer,
+  onManageServers,
 }: {
   width: number;
   selected: ConnectionSelection | null;
@@ -169,6 +71,8 @@ export function Sidebar({
   onOpenSql: () => void;
   onOverview: () => void;
   onOpenEr: () => void;
+  onOpenServer?: (server: ServerProfile, action: "select" | "terminal") => void;
+  onManageServers?: () => void;
 }) {
   const queryClient = useQueryClient();
   const activeConnectionId = useWorkspace((state) => state.activeConnectionId);
@@ -181,6 +85,23 @@ export function Sidebar({
   const [removing, setRemoving] = useState<Profile | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [servers, setServers] = useState<ServerProfile[]>(readServers);
+  const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
+  const reloadServers = useCallback(() => {
+    setServers(readServers());
+  }, []);
+
+  useEffect(() => {
+    const onChange = () => reloadServers();
+    window.addEventListener(serversChangedEvent, onChange);
+    window.addEventListener("storage", onChange);
+    window.addEventListener("focus", onChange);
+    return () => {
+      window.removeEventListener(serversChangedEvent, onChange);
+      window.removeEventListener("storage", onChange);
+      window.removeEventListener("focus", onChange);
+    };
+  }, [reloadServers]);
 
   const { data: connections = [], isLoading } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000, enabled: isTauri() });
@@ -222,6 +143,14 @@ export function Sidebar({
       [profile.name, profile.host, String(profile.port), "redis"].some((value) => value.toLowerCase().includes(term)),
     );
   }, [profiles, term]);
+  const visibleServers = useMemo(() => {
+    if (!term) return servers;
+    return servers.filter((server) =>
+      [server.name, server.host, server.username, server.note, protocols[server.protocol], String(server.port)]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(term)),
+    );
+  }, [servers, term]);
 
   const connectedCount = connections.filter((connection) => sessions.some((session) => session.connection_id === connection.id)).length
     + (redisSession ? 1 : 0);
@@ -239,6 +168,7 @@ export function Sidebar({
 
   const refreshAll = async () => {
     setRefreshing(true);
+    reloadServers();
     try {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["connections"] }),
@@ -374,184 +304,57 @@ export function Sidebar({
         {!isLoading && !connections.length && !profiles.length && (
           <p className="px-2 py-4 text-center text-caption leading-5 text-muted-foreground">暂无保存的连接，点击右上角“新建”。</p>
         )}
-        {!isLoading && (connections.length > 0 || profiles.length > 0) && visibleConnections.length === 0 && visibleProfiles.length === 0 && (
+        {!isLoading && (connections.length > 0 || profiles.length > 0 || servers.length > 0) && visibleConnections.length === 0 && visibleProfiles.length === 0 && visibleServers.length === 0 && (
           <p className="px-2 py-4 text-center text-caption text-muted-foreground">没有匹配的连接</p>
         )}
 
-        {visibleConnections.map((connection) => {
-          const connected = sessions.some((session) => session.connection_id === connection.id);
-          const active = activeConnectionId === connection.id;
-          const key = `sql:${connection.id}`;
-          const rowExpanded = expanded.has(key);
-          const rowSelected = selected?.kind === "sql" && selected.id === connection.id;
-          const busy = connecting === key;
-          return (
-            <div
-              key={connection.id}
-              className={cn(
-                "rounded-xl border transition-colors",
-                rowSelected ? "border-border bg-gradient-to-b from-muted/60 to-muted/30 shadow-xs" : "border-transparent hover:bg-muted/40",
-              )}
-            >
-              <div className="group flex items-center gap-0.5 p-1.5 pr-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (busy) return;
-                    setRowExpanded(key, !rowExpanded);
-                  }}
-                  onDoubleClick={() => { if (!busy && !connected) void connectSql(connection); }}
-                  disabled={busy}
-                  aria-label={`${rowExpanded ? "收起" : "展开"} ${connection.name}`}
-                  aria-expanded={rowExpanded}
-                  title={connected ? (rowExpanded ? "收起" : "展开") : `${rowExpanded ? "收起" : "展开"} · 双击连接`}
-                  className="grid h-7 w-5 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                >
-                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelect({ kind: "sql", id: connection.id })}
-                  onDoubleClick={() => { if (!busy) void connectSql(connection); }}
-                  aria-current={rowSelected || undefined}
-                  title={connected ? `${connection.name} · 已连接 · 单击查看，双击打开` : `${connection.name} · 未连接 · 单击查看，双击连接`}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 text-left"
-                >
-                  <ConnectionIcon type={connection.database_type as ConnectionTone} connected={connected} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-medium leading-4">{connection.name}</span>
-                      {connection.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-micro text-warning">只读</span>}
-                    </span>
-                    <span className="mt-0.5 block truncate font-mono text-caption leading-4 text-muted-foreground">{sqlAddress(connection)}</span>
-                  </span>
-                </button>
-                <ConnectionContextMenu
-                  connection={connection}
-                  connected={connected}
-                  active={active}
-                  canCreateTable={Boolean(active && database && !connection.readonly)}
-                  onConnect={() => connectSql(connection)}
-                  onDisconnect={() => disconnectSql(connection)}
-                  onEdit={() => onEditSql(connection)}
-                  onRefresh={() => refreshSql(connection)}
-                  onCreateTable={onCreateTable}
-                  onDeleted={(id) => {
-                    if (activeConnectionId === id) setConnection(null);
-                  }}
-                />
-              </div>
-              {!connected && rowExpanded && (
-                <SqlConnectionDetails connection={connection} busy={busy} onConnect={() => void connectSql(connection)} />
-              )}
-              {connected && rowExpanded && active && (
-                <DatabaseTree
-                  key={connection.id}
-                  connectionId={connection.id}
-                  database={database}
-                  schema={schema}
-                  connection={connection}
-                  filter={filter}
-                  onOpenTable={onOpenTable}
-                  onOpenData={onOpenData}
-                  onOpenSql={onOpenSql}
-                  onOverview={onOverview}
-                  onOpenEr={onOpenEr}
-                />
-              )}
-            </div>
-          );
-        })}
-
-        {visibleProfiles.map((profile) => {
-          const connected = redisSession?.profile.id === profile.id;
-          const key = `redis:${profile.id}`;
-          const rowExpanded = expanded.has(key);
-          const rowSelected = selected?.kind === "redis" && selected.id === profile.id;
-          const busy = connecting === key;
-          return (
-            <div
-              key={profile.id}
-              className={cn(
-                "rounded-xl border transition-colors",
-                rowSelected ? "border-border bg-gradient-to-b from-muted/60 to-muted/30 shadow-xs" : "border-transparent hover:bg-muted/40",
-              )}
-            >
-              <div className="group flex items-center gap-0.5 p-1.5 pr-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (busy) return;
-                    setRowExpanded(key, !rowExpanded);
-                  }}
-                  onDoubleClick={() => { if (!busy && !connected) void connectRedis(profile); }}
-                  disabled={busy}
-                  aria-label={`${rowExpanded ? "收起" : "展开"} ${profile.name}`}
-                  aria-expanded={rowExpanded}
-                  title={connected ? (rowExpanded ? "收起" : "展开") : `${rowExpanded ? "收起" : "展开"} · 双击连接`}
-                  className="grid h-7 w-5 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                >
-                  {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : rowExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelect({ kind: "redis", id: profile.id })}
-                  onDoubleClick={() => { if (!busy) void connectRedis(profile); }}
-                  aria-current={rowSelected || undefined}
-                  title={connected ? `${profile.name} · 已连接 · 单击查看，双击打开` : `${profile.name} · 未连接 · 单击查看，双击连接`}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 text-left"
-                >
-                  <ConnectionIcon type="redis" connected={connected} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-medium leading-4">{profile.name}</span>
-                      {profile.readonly && <span className="shrink-0 rounded bg-warning-soft px-1 py-0.5 text-micro text-warning">只读</span>}
-                    </span>
-                    <span className="mt-0.5 block truncate font-mono text-caption leading-4 text-muted-foreground">{redisAddress(profile)}</span>
-                  </span>
-                </button>
-                <Dropdown.Root>
-                  <Dropdown.Trigger asChild>
-                    <button
-                      type="button"
-                      aria-label={`${profile.name} 操作`}
-                      title="连接操作"
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
-                    >
-                      <MoreHorizontal className="size-4" />
-                    </button>
-                  </Dropdown.Trigger>
-                  <Dropdown.Portal>
-                    <Dropdown.Content align="start" sideOffset={4} className="z-[80] min-w-44 rounded-lg border border-border bg-panel p-1 shadow-xl">
-                      {connected ? (
-                        <Dropdown.Item onSelect={() => void onDisconnectRedis(profile)} className={menuItem}>
-                          <Unplug className="size-3.5" />断开连接
-                        </Dropdown.Item>
-                      ) : (
-                        <Dropdown.Item onSelect={() => void connectRedis(profile)} className={menuItem}>
-                          <Plug className="size-3.5" />连接
-                        </Dropdown.Item>
-                      )}
-                      <Dropdown.Item onSelect={() => onEditRedis(profile)} className={menuItem}>
-                        <Pencil className="size-3.5" />编辑连接
-                      </Dropdown.Item>
-                      <Dropdown.Separator className="my-1 h-px bg-border" />
-                      <Dropdown.Item onSelect={() => setRemoving(profile)} className={cn(menuItem, "text-danger")}>
-                        <Trash2 className="size-3.5" />删除连接
-                      </Dropdown.Item>
-                    </Dropdown.Content>
-                  </Dropdown.Portal>
-                </Dropdown.Root>
-              </div>
-              {!connected && rowExpanded && (
-                <RedisConnectionDetails profile={profile} busy={busy} onConnect={() => void connectRedis(profile)} />
-              )}
-              {connected && rowExpanded && redisSession && (
-                <RedisDbTree session={redisSession} info={info.data} onOpenKey={onOpenRedisKey} />
-              )}
-            </div>
-          );
-        })}
+        <SqlConnectionList
+          connections={visibleConnections}
+          sessions={sessions}
+          activeConnectionId={activeConnectionId}
+          database={database}
+          schema={schema}
+          filter={filter}
+          expanded={expanded}
+          setExpanded={setRowExpanded}
+          selected={selected}
+          connecting={connecting}
+          onSelect={onSelect}
+          onConnect={(connection) => void connectSql(connection)}
+          onDisconnect={(connection) => void disconnectSql(connection)}
+          onEdit={onEditSql}
+          onRefresh={refreshSql}
+          onCreateTable={onCreateTable}
+          onDeleted={(id) => { if (activeConnectionId === id) setConnection(null); }}
+          onOpenTable={onOpenTable}
+          onOpenData={onOpenData}
+          onOpenSql={onOpenSql}
+          onOverview={onOverview}
+          onOpenEr={onOpenEr}
+        />
+        <RedisConnectionList
+          profiles={visibleProfiles}
+          session={redisSession ?? undefined}
+          info={info.data}
+          expanded={expanded}
+          setExpanded={setRowExpanded}
+          selectedId={selected?.kind === "redis" ? selected.id : undefined}
+          connecting={connecting}
+          onSelect={(id) => onSelect({ kind: "redis", id })}
+          onConnect={(profile) => void connectRedis(profile)}
+          onDisconnect={(profile) => void onDisconnectRedis(profile)}
+          onEdit={onEditRedis}
+          onRemove={setRemoving}
+          onOpenKey={onOpenRedisKey}
+        />
+        <ServerConnectionList
+          servers={servers}
+          visibleServers={visibleServers}
+          selectedId={selectedServerId}
+          onSelect={setSelectedServerId}
+          onOpen={onOpenServer}
+          onManage={onManageServers}
+        />
       </div>
 
       {removing && (

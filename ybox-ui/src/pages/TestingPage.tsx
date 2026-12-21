@@ -1,7 +1,5 @@
-import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
-  Activity, ArrowLeft, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code, Cookie, Copy, Download, Eraser, FileCode, FileText,
-  FlaskConical, FolderOpen, Gauge, History, ListChecks, LoaderCircle, Pencil, Plus, RotateCcw, Save, Search, Send, Trash2, Variable, X,
+  Activity, Copy, Gauge, ListChecks, Pencil, Plus, Search, Send, Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -10,27 +8,25 @@ import { Button } from "../components/ui/Button";
 import { Input, Select, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
 import {
-  buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests, sendRequest,
+  buildRequest, exportCurl, generateCode, importCurl, isCurl, newDraft, parseRawRequest, readRequestHistory, readSavedRequests, sendRequest,
   stripClientManagedHeaders,
-  type CodeLanguage, type HttpMethod, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
+  type CodeLanguage, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
 } from "@/features/testing/request/http-client";
 import {
-  EmptyPanel, MethodLabel, PanelTabs, RequestDetails, RequestStrip, ResponsePanel, ResponseStatus, methodColor,
+  MethodLabel, PanelTabs,
 } from "@/features/testing/request/RequestEditor";
 import { CaptureWorkspace, createCaptureEntry, type CaptureEntry } from "@/features/testing/capture/CaptureWorkspace";
-import { BenchmarkWorkspace } from "@/features/testing/benchmark/BenchmarkWorkspace";
 import { CasesWorkspace } from "@/features/testing/cases/CasesWorkspace";
 import { AssertionEditor } from "@/features/testing/assertions/AssertionEditor";
 import { ExtractionEditor } from "@/features/testing/assertions/ExtractionEditor";
-import { RequestSplit } from "@/features/testing/request/RequestSplit";
 import {
-  cloneAssertions, evaluateAssertions, newAssertion, validateAssertions,
+  cloneAssertions, newAssertion, validateAssertions,
   type Assertion,
 } from "@/features/testing/assertions/assertions";
 import { applyExtractions, cloneExtractions, validateExtractions, type Extraction } from "@/features/testing/assertions/extractions";
 import { activeEnvironment, activeVariables, readEnvironments, type EnvironmentState } from "@/features/testing/request/environments";
 import { collectSetCookies, mergeCookies, readCookies, type StoredCookie } from "@/features/testing/request/cookies";
-import { mask, maskUrl } from "@/features/testing/capture/capture-mask";
+import { maskUrl } from "@/features/testing/capture/capture-mask";
 import { writeTestingSection } from "@/features/testing/request/testing-storage";
 import { exportSavedRequests, parseSavedRequests } from "@/features/testing/request/collection";
 import type { DataRow } from "@/features/testing/request/data-driven";
@@ -38,6 +34,8 @@ import {
   caseAssertions, caseGroups, evaluateCase, maskDataRow, readCaseReports, readCases, resolveDraft, sanitizeReport, snapshotCaseDraft, variableNamePattern,
   type CaseGroup, type CaseReport, type CaseResult, type Environment, type Outcome, type RunOptions, type SavedCase,
 } from "@/features/testing/cases/test-cases";
+import { RequestWorkbench } from "@/features/testing/workspace/RequestWorkbench";
+import { TestWorkbench } from "@/features/testing/workspace/TestWorkbench";
 
 const views = [
   { id: "inspect", label: "抓包调试", icon: Activity },
@@ -53,8 +51,6 @@ const codeLanguages = [
   { id: "fetch", label: "JavaScript fetch" },
   { id: "python", label: "Python requests" },
 ] as const;
-
-const menuItemClass = "flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 outline-none focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
 
 type KeyValueRow = { id: string; name: string; value: string };
 const keyValueRow = (name = "", value = ""): KeyValueRow => ({ id: crypto.randomUUID(), name, value });
@@ -789,152 +785,39 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         )}
       </header>
 
-      <div className={cn("flex min-h-0 flex-1 flex-col", view !== "request" && "hidden")}>
-          <RequestStrip drafts={drafts} activeId={draft.id} loadingId={loadingId} onOpen={setActiveId} onClose={closeDraft} onAdd={() => addDraft()} />
-          <form ref={requestForm} className="shrink-0 space-y-2 border-b border-border bg-panel px-3 py-2.5 @min-[800px]:px-4" onSubmit={(event) => void send(event)}>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Pencil className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <input
-                className="h-7 min-w-24 max-w-[28ch] flex-1 rounded-md border border-transparent bg-transparent px-1 text-[13px] font-semibold placeholder:text-muted-foreground hover:border-border focus:border-border focus:outline-none"
-                aria-label="请求名称"
-                value={draft.name}
-                onChange={(event) => updateDraft({ name: event.target.value })}
-                placeholder="未命名"
-              />
-            </div>
-            <div className="flex min-w-0 items-stretch gap-2">
-              <div className="flex min-w-0 flex-1 items-stretch rounded-lg border border-border bg-panel focus-within:border-border-strong">
-                <Dropdown.Root>
-                  <Dropdown.Trigger asChild>
-                    <button
-                      type="button"
-                      aria-label="HTTP 方法"
-                      className="flex w-[96px] shrink-0 items-center justify-between gap-1 self-stretch border-r border-border px-3 font-mono text-xs font-bold outline-none transition-colors hover:bg-muted/50 focus-visible:bg-muted/50"
-                    >
-                      <span className={methodColor(draft.method)}>{draft.method}</span>
-                      <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                    </button>
-                  </Dropdown.Trigger>
-                  <Dropdown.Portal>
-                    <Dropdown.Content align="start" sideOffset={4} className="z-40 min-w-32 rounded-lg border border-border bg-panel p-1 text-xs shadow-lg">
-                      <Dropdown.RadioGroup value={draft.method} onValueChange={(value) => updateDraft({ method: value as HttpMethod })}>
-                        {methods.map((method) => (
-                          <Dropdown.RadioItem
-                            key={method}
-                            value={method}
-                            className={cn("flex cursor-pointer items-center rounded-md px-2.5 py-2 font-mono font-bold outline-none data-[highlighted]:bg-muted", methodColor(method))}
-                          >
-                            {method}
-                          </Dropdown.RadioItem>
-                        ))}
-                      </Dropdown.RadioGroup>
-                    </Dropdown.Content>
-                  </Dropdown.Portal>
-                </Dropdown.Root>
-                <div className="relative min-w-0 flex-1">
-                  <input
-                    ref={urlInput}
-                    aria-label="请求 URL"
-                    placeholder="输入请求 URL，或粘贴 cURL"
-                    spellCheck={false}
-                    className="h-9 w-full min-w-0 bg-transparent pr-8 pl-3 text-xs outline-none placeholder:text-muted-foreground"
-                    value={draft.url}
-                    onChange={(event) => updateDraft({ url: event.target.value })}
-                    onPaste={paste}
-                  />
-                  {draft.url && (
-                    <button
-                      type="button"
-                      aria-label="清空 URL"
-                      title="清空 URL"
-                      onClick={() => {
-                        updateDraft({ url: "" });
-                        urlInput.current?.focus();
-                      }}
-                      className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-              <Button type="submit" variant="default" className="h-9 gap-1.5 px-3" aria-keyshortcuts="Control+Enter Meta+Enter" title="发送请求（Ctrl+Enter，地址栏按 Enter 也可发送）" disabled={Boolean(loadingId) || batchRunning || !draft.url.trim()}>
-                {loadingId === draft.id ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
-                {loadingId === draft.id ? "发送中…" : "发送"}
-              </Button>
-              <Dropdown.Root>
-                <Dropdown.Trigger asChild><Button className="h-9" aria-label="更多请求操作">更多</Button></Dropdown.Trigger>
-                <Dropdown.Portal>
-                  <Dropdown.Content align="end" sideOffset={5} className="z-40 min-w-48 rounded-lg border border-border bg-panel p-1 text-xs shadow-lg">
-                    <Dropdown.Item disabled={!result?.response} className={menuItemClass} onSelect={downloadResponse}>
-                      <Download className="size-3.5" />下载响应
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={resetDraft}>
-                      <RotateCcw className="size-3.5" />重置
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={clearDraft}>
-                      <Eraser className="size-3.5" />清除
-                    </Dropdown.Item>
-                    <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />
-                    <Dropdown.Item className={menuItemClass} onSelect={() => { setRawValue(""); setRawError(""); setRawOpen(true); }}>
-                      <FileText className="size-3.5" />导入报文
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={() => { setImportValue(""); setImportError(""); setImportOpen(true); }}>
-                      <Clipboard className="size-3.5" />导入 cURL
-                    </Dropdown.Item>
-                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={() => void exportCurlToClipboard()}>
-                      <FileCode className="size-3.5" />导出 cURL
-                    </Dropdown.Item>
-                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={openSaveRequest}>
-                      <Bookmark className="size-3.5" />保存<span className="ml-auto pl-3 text-[10px] font-normal text-muted-foreground">Ctrl+S</span>
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={() => setCollectionOpen(true)}>
-                      <FolderOpen className="size-3.5" />我的集合
-                    </Dropdown.Item>
-                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={() => openCode("curl")}>
-                      <Code className="size-3.5" />生成代码
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={() => { setView("test"); setAssertionsOpen(true); }}>
-                      <FlaskConical className="size-3.5" />添加接口测试
-                    </Dropdown.Item>
-                    <Dropdown.Item disabled={!draft.url.trim()} className={menuItemClass} onSelect={openCaseDialog}>
-                      <Save className="size-3.5" />生成测试用例
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={() => addDraft({ ...draft, id: crypto.randomUUID(), name: `${requestName(draft)} 副本` })}>
-                      <Copy className="size-3.5" />复制到新标签
-                    </Dropdown.Item>
-                    <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />
-                    <Dropdown.Item className={menuItemClass} onSelect={() => { setHistorySearch(""); setHistoryOpen(true); }}>
-                      <History className="size-3.5" />请求历史
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={openCookies}>
-                      <Cookie className="size-3.5" />管理 Cookie
-                    </Dropdown.Item>
-                    <Dropdown.Item className={menuItemClass} onSelect={openVariables}>
-                      <Variable className="size-3.5" />环境变量
-                    </Dropdown.Item>
-                  </Dropdown.Content>
-                </Dropdown.Portal>
-              </Dropdown.Root>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-9 w-8 shrink-0"
-                onClick={() => setFocusResponse((value) => !value)}
-                aria-pressed={focusResponse}
-                aria-label={focusResponse ? "恢复请求与响应布局" : "专注响应"}
-                title={focusResponse ? "恢复请求与响应布局" : "专注响应"}
-              >
-                {focusResponse ? <ChevronLeft className="size-4" /> : <ChevronRight className="size-4" />}
-              </Button>
-            </div>
-          </form>
-          <RequestSplit
-            focusResponse={focusResponse}
-            request={<RequestDetails key={draft.id} draft={draft} update={updateDraft} />}
-            response={<ResponsePanel key={draft.id} result={result?.response} error={result?.error} loading={loadingId === draft.id} />}
-          />
-      </div>
+      <RequestWorkbench
+        hidden={view !== "request"}
+        drafts={drafts}
+        draft={draft}
+        loadingId={loadingId}
+        batchRunning={batchRunning}
+        result={result}
+        focusResponse={focusResponse}
+        requestForm={requestForm}
+        urlInput={urlInput}
+        onOpen={setActiveId}
+        onClose={closeDraft}
+        onAdd={() => addDraft()}
+        onSubmit={(event) => void send(event)}
+        onUpdate={updateDraft}
+        onPaste={paste}
+        onDownload={downloadResponse}
+        onReset={resetDraft}
+        onClear={clearDraft}
+        onImportRaw={() => { setRawValue(""); setRawError(""); setRawOpen(true); }}
+        onImportCurl={() => { setImportValue(""); setImportError(""); setImportOpen(true); }}
+        onExportCurl={() => void exportCurlToClipboard()}
+        onSave={openSaveRequest}
+        onOpenCollection={() => setCollectionOpen(true)}
+        onOpenCode={() => openCode("curl")}
+        onOpenTest={() => { setView("test"); setAssertionsOpen(true); }}
+        onOpenCase={openCaseDialog}
+        onDuplicate={() => addDraft({ ...draft, id: crypto.randomUUID(), name: `${requestName(draft)} 副本` })}
+        onOpenHistory={() => { setHistorySearch(""); setHistoryOpen(true); }}
+        onOpenCookies={openCookies}
+        onOpenVariables={openVariables}
+        onToggleFocus={() => setFocusResponse((value) => !value)}
+      />
 
       <div className={cn("flex min-h-0 flex-1 flex-col", view !== "inspect" && "hidden")}>
         <CaptureWorkspace
@@ -954,31 +837,22 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         />
       </div>
 
-      <div className={cn("flex min-h-0 flex-1 flex-col", (view !== "test" || assertionsOpen) && "hidden")}>
-        <BenchmarkWorkspace onOpenAssertions={() => setAssertionsOpen(true)} draft={draft} variables={variables} />
-      </div>
-      {view === "test" && assertionsOpen && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-            <Button variant="ghost" size="sm" onClick={() => setAssertionsOpen(false)}><ArrowLeft className="size-3.5" />返回压测台</Button>
-            <h2 className="text-xs font-semibold">请求断言</h2>
-          </div>
-          <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] @min-[655px]:grid-cols-[minmax(250px,1fr)_minmax(0,1.25fr)] @min-[655px]:grid-rows-1">
-            <div className="min-w-0 overflow-auto border-b border-border p-4 @min-[655px]:border-r @min-[655px]:border-b-0">
-              <div className="mb-4 flex items-center gap-2 rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-xs">
-                <MethodLabel method={draft.method} /><span className="min-w-0 flex-1 truncate">{draft.url || "尚未设置请求地址"}</span>
-                <Button variant="ghost" size="icon-sm" title="编辑请求" aria-label="编辑请求" onClick={() => setView("request")}><ChevronRight className="size-4" /></Button>
-              </div>
-              <AssertionEditor assertions={assertions} onChange={setAssertions} />
-              <div className="mt-5 flex flex-wrap gap-2">
-                <Button variant="default" onClick={() => void runCurrentCase()} disabled={!draft.url.trim() || Boolean(loadingId) || batchRunning}><FlaskConical className="size-3.5" />运行测试</Button>
-                <Button onClick={openCaseDialog} disabled={!draft.url.trim()}><Save className="size-3.5" />保存用例</Button>
-              </div>
-            </div>
-            {loadingId && !batchRunning ? <EmptyPanel>正在运行测试…</EmptyPanel> : testRun ? <TestRunPanel run={testRun} /> : <EmptyPanel>运行测试后在此查看断言结果</EmptyPanel>}
-          </div>
-        </div>
-      )}
+      <TestWorkbench
+        view={view}
+        assertionsOpen={assertionsOpen}
+        draft={draft}
+        variables={variables}
+        assertions={assertions}
+        loadingId={loadingId}
+        batchRunning={batchRunning}
+        testRun={testRun}
+        onOpenAssertions={() => setAssertionsOpen(true)}
+        onCloseAssertions={() => setAssertionsOpen(false)}
+        onAssertionsChange={setAssertions}
+        onRun={() => void runCurrentCase()}
+        onSave={openCaseDialog}
+        onEditRequest={() => setView("request")}
+      />
 
       <div className={cn("flex min-h-0 flex-1 flex-col", view !== "cases" && "hidden")}>
         <CasesWorkspace
@@ -1224,41 +1098,5 @@ export function TestingPage({ visible = true, view: controlledView, onViewChange
         {caseError && <p className="mt-3 text-xs text-danger" role="alert">{caseError}</p>}
       </Modal>
     </section>
-  );
-}
-
-function TestRunPanel({ run }: { run: TestRun }) {
-  const { outcome, assertions } = run;
-  const response = outcome.response;
-  if (!response) return <ResponsePanel error={outcome.error} />;
-  const outcomes = evaluateAssertions(assertions, response);
-  return (
-    <div className="min-h-0 min-w-0 overflow-auto p-4">
-      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{run.name}</h2>
-        <ResponseStatus response={response} />
-      </div>
-      <div className="space-y-2 text-xs" aria-label="断言结果">
-        {outcomes.map((outcomeItem) => (
-          <AssertionResult
-            key={outcomeItem.id}
-            passed={outcomeItem.passed}
-            partial={outcomeItem.partial}
-            description={outcomeItem.description}
-            actual={outcomeItem.passed ? undefined : outcomeItem.sensitive ? mask : outcomeItem.actual}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function AssertionResult({ passed, partial, description, actual }: { passed: boolean; partial?: boolean; description: string; actual?: string }) {
-  const label = partial ? "内容截断" : passed ? "通过" : "失败";
-  return (
-    <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2">
-      <span className="min-w-0 flex-1 break-all">{description}{actual ? ` · 实际：${actual}` : ""}</span>
-      <span className={partial ? "text-warning" : passed ? "text-success" : "text-danger"}>{label}</span>
-    </div>
   );
 }

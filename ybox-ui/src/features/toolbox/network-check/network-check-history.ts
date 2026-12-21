@@ -1,4 +1,5 @@
 import type { ProbeEndpoint, ProbeOptions, TargetProbe } from "@/features/toolbox/speed-test/speed-test-api";
+import { readAppSection, writeAppSection } from "@/services/app-storage";
 
 export interface NetworkCheckHistoryEntry {
   id: string;
@@ -38,13 +39,10 @@ export const checkHistoryKey = "ybox.network-check-history";
 export const MAX_CHECK_HISTORY = 20;
 
 export function loadCheckHistory(): NetworkCheckHistoryEntry[] {
-  try {
-    const raw = localStorage.getItem(checkHistoryKey);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is NetworkCheckHistoryEntry => {
+  const parsed = readAppSection<unknown>("network_checks", []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((item): item is NetworkCheckHistoryEntry => {
         if (!item || typeof item !== "object") return false;
         const entry = item as Partial<NetworkCheckHistoryEntry>;
         return (
@@ -67,17 +65,10 @@ export function loadCheckHistory(): NetworkCheckHistoryEntry[] {
           : [],
       }))
       .slice(0, MAX_CHECK_HISTORY).map(cleanEntry);
-  } catch {
-    return [];
-  }
 }
 
 export function saveCheckHistory(entries: NetworkCheckHistoryEntry[]) {
-  try {
-    localStorage.setItem(checkHistoryKey, JSON.stringify(entries.slice(0, MAX_CHECK_HISTORY).map(cleanEntry)));
-  } catch {
-    // 忽略本地存储不可用的情况
-  }
+  void writeAppSection("network_checks", entries.slice(0, MAX_CHECK_HISTORY).map(cleanEntry));
 }
 
 export function addCheckHistory(

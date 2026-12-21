@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { OperationsPage } from "./OperationsPage";
+import { OperationsPage, type OperationsServerCommand } from "./OperationsPage";
 import { createProfile, profileKey } from "@/features/operations/profiles";
 import { ops } from "@/features/operations/operations-api";
 
@@ -44,11 +44,11 @@ beforeEach(() => {
   vi.mocked(ops.openSession).mockResolvedValue(undefined);
 });
 
-function renderPage() {
+function renderPage(serverCommand?: OperationsServerCommand) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <OperationsPage initialTab="servers" />
+      <OperationsPage initialTab="servers" serverCommand={serverCommand} />
     </QueryClientProvider>,
   );
 }
@@ -123,5 +123,11 @@ describe("OperationsPage 服务器连接", () => {
     expect(screen.getByRole("menu", { name: "测试服务器 连接操作" })).toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "查看" }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("响应左侧服务器命令并直接打开终端会话", async () => {
+    renderPage({ id: 1, serverId: "s1", action: "terminal" });
+    expect(await screen.findByTestId("embedded-terminal")).toHaveTextContent("测试服务器");
+    expect(screen.getByText("1 已连接")).toBeInTheDocument();
   });
 });
