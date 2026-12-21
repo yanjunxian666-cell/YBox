@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useQuery } from "@tanstack/react-query";
 import { isTauri } from "@/services/tauri";
 
@@ -75,6 +76,11 @@ export function useAssistantConfig() {
   });
 }
 
+export interface ChatDeltaEvent {
+  requestId: string;
+  delta: string;
+}
+
 export const assistantApi = {
   saveConfig: (config: AssistantConfig, apiKey?: string, clearKey?: boolean) =>
     invoke<SavedAssistantConfig>("save_ai_config", { config, apiKey, clearKey }),
@@ -82,13 +88,35 @@ export const assistantApi = {
     invoke<void>("test_ai_connection", { config, apiKey }),
   listModels: (config: AssistantConfig, apiKey?: string) =>
     invoke<string[]>("list_ai_models", { config: cleanAssistantConfig(config), apiKey }),
-  send: (config: AssistantConfig, messages: ChatMessage[], agent = false, requestId?: string) =>
-    invoke<string>("send_ai_chat", {
-      config,
-      messages: messages.map(({ role, content }) => ({ role, content })),
-      agent,
-      requestId,
-    }),
+  send: async (
+    config: AssistantConfig,
+    messages: ChatMessage[],
+    agent = false,
+    requestId?: string,
+    onDelta?: (delta: string) => void,
+  ) => {
+    let unlisten: (() => void) | undefined;
+    if (onDelta && requestId && !agent) {
+      try {
+        unlisten = await listen<ChatDeltaEvent>("ai-chat-delta", (event) => {
+          if (event.payload?.requestId === requestId && event.payload.delta) onDelta(event.payload.delta);
+        });
+      } catch {
+        // 非 Tauri 环境或事件系统不可用时退回一次性返回完整回复。
+        unlisten = undefined;
+      }
+    }
+    try {
+      return await invoke<string>("send_ai_chat", {
+        config,
+        messages: messages.map(({ role, content }) => ({ role, content })),
+        agent,
+        requestId,
+      });
+    } finally {
+      unlisten?.();
+    }
+  },
   cancel: (requestId: string) => invoke<void>("cancel_ai_chat", { requestId }),
   transcribe: (config: AssistantConfig, audioBase64: string, language?: string) =>
     invoke<string>("transcribe_ai_audio", {

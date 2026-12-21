@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,20 @@ import { runAgent } from "./agent";
 
 vi.mock("@/services/tauri", () => ({ isTauri: () => true, api: {} }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+vi.mock("./VoiceInputButton", () => ({
+  VoiceInputButton: ({ onTranscript }: { onTranscript: (text: string) => void }) => (
+    <button
+      type="button"
+      onClick={() => {
+        onTranscript("第一句");
+        onTranscript("第二句");
+      }}
+    >
+      语音输入
+    </button>
+  ),
+  formatVoiceClock: (seconds: number) => `0:${String(seconds).padStart(2, "0")}`,
+}));
 vi.mock("./agent", () => ({
   runAgent: vi.fn(),
   targetLabel: (target?: { name: string; database: string; schema: string }) =>
@@ -44,7 +58,7 @@ function renderPanel() {
 
 beforeEach(() => {
   localStorage.clear();
-  useConversation.setState({ scope: "", messages: [], pending: false, error: undefined, stopped: false });
+  useConversation.setState({ scope: "", messages: [], pending: false, streaming: undefined, error: undefined, stopped: false });
   vi.mocked(assistantApi.listModels).mockResolvedValue([]);
   vi.mocked(assistantApi.cancel).mockResolvedValue(undefined);
   vi.mocked(assistantApi.send).mockReset();
@@ -83,6 +97,7 @@ describe("AssistantPanel", () => {
       [{ role: "user", content: "帮我看看\n补充" }],
       false,
       expect.any(String),
+      expect.any(Function),
     );
 
     expect(await screen.findByText("查询结果")).toBeInTheDocument();
@@ -104,6 +119,50 @@ describe("AssistantPanel", () => {
       { role: "user", content: "帮我写一条统计每日新增用户的 SQL" },
     ]);
     expect(await screen.findByText("好的")).toBeInTheDocument();
+  });
+
+  it("支持 Markdown 表格与流式未闭合代码块", async () => {
+    const user = userEvent.setup();
+    vi.mocked(assistantApi.send).mockResolvedValue([
+      "| 名称 | 数量 |",
+      "| --- | ---: |",
+      "| users | 12 |",
+      "| orders | 30 |",
+      "",
+      "```sql",
+      "select count(*) from users;",
+    ].join("\n"));
+    renderPanel();
+    await user.type(screen.getByRole("textbox", { name: "给 AI 的消息" }), "统计一下");
+    await user.keyboard("{Enter}");
+
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("名称")).toBeInTheDocument();
+    expect(within(table).getByText("users")).toBeInTheDocument();
+    expect(within(table).getByText("30")).toBeInTheDocument();
+    expect(screen.getByText("select count(*) from users;")).toBeInTheDocument();
+  });
+
+  it("普通对话流式增量会实时展示并在完成后归入消息", async () => {
+    const user = userEvent.setup();
+    let pushDelta: (delta: string) => void = () => undefined;
+    let resolveSend: (text: string) => void = () => undefined;
+    vi.mocked(assistantApi.send).mockImplementation((_config, _messages, _agent, _requestId, onDelta) => {
+      pushDelta = onDelta ?? (() => undefined);
+      return new Promise<string>((resolve) => { resolveSend = resolve; });
+    });
+    renderPanel();
+    await user.type(screen.getByRole("textbox", { name: "给 AI 的消息" }), "介绍一下流式输出");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("正在等待模型回复…")).toBeInTheDocument();
+
+    act(() => { pushDelta("正在"); pushDelta("生成"); });
+    expect(await screen.findByText("正在生成")).toBeInTheDocument();
+    expect(screen.getByText("正在生成回复…")).toBeInTheDocument();
+
+    await act(async () => { resolveSend("正在生成，完成。"); });
+    expect(await screen.findByText("正在生成，完成。")).toBeInTheDocument();
+    expect(screen.queryByText("正在生成回复…")).not.toBeInTheDocument();
   });
 
   it("普通对话支持停止生成并展示中性提示", async () => {
@@ -151,6 +210,14 @@ describe("AssistantPanel", () => {
     expect(await screen.findByText("第二次回答")).toBeInTheDocument();
     expect(screen.queryByText("第一次回答")).not.toBeInTheDocument();
     expect(vi.mocked(assistantApi.send).mock.calls[1][1]).toEqual([{ role: "user", content: "问题一" }]);
+  });
+
+  it("实时语音转写会按顺序追加到输入框", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await waitFor(() => expect(input).toHaveValue("第一句第二句"));
   });
 
   it("记住 Agent 模式并在发送后保持开启", async () => {

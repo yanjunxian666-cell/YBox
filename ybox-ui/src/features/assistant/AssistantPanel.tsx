@@ -4,7 +4,7 @@ import { recentContext } from "./context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { runAgent, targetLabel, type AgentConfirmation, type AgentControl, type AgentRun, type Target } from "./agent";
 import {
-  AlertTriangle, ArrowUp, Bot, Box, Check, ChevronDown, Copy, Database, LoaderCircle, Pencil, RefreshCw, Search, Sparkles, SquarePen, X,
+  AlertTriangle, ArrowUp, Bot, Box, Check, ChevronDown, Copy, Database, LoaderCircle, Mic, Pencil, RefreshCw, Search, Sparkles, SquarePen, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import { requiresAgentSqlConfirmation } from "@/features/sql-workspace/sql-utils";
-import { VoiceInputButton } from "./VoiceInputButton";
+import { VoiceInputButton, formatVoiceClock, type VoiceInputState } from "./VoiceInputButton";
 import {
   assistantApi, assistantConfigKey, assistantError, cleanAssistantConfig, modelLabel, providers,
   reasoningEffortLabels, useAssistantConfig, type AssistantConfig, type ChatMessage, type ReasoningEffort,
@@ -29,6 +29,7 @@ interface Conversation {
   scope: string;
   messages: ChatMessage[];
   pending: boolean;
+  streaming?: string;
   error?: string;
   stopped?: boolean;
   setScope: (scope: string) => void;
@@ -67,6 +68,13 @@ const reasoningOptions: { value: ReasoningEffort | "default"; label: string }[] 
   { value: "high", label: reasoningEffortLabels.high },
 ];
 const preferredModels = ["deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"];
+
+function needsTranscriptSpace(before: string, next: string) {
+  if (!before || !next) return false;
+  if (/^[，。；：、,.!?！？;:）)】\]]/.test(next)) return false;
+  if (/[，。；：、,.!?！？;:（(【\[]$/.test(before)) return false;
+  return /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(next);
+}
 
 function modelTone(id: string) {
   const lower = id.toLowerCase();
@@ -150,9 +158,22 @@ type MarkdownBlock =
   | { kind: "heading"; level: number; text: string }
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "quote"; lines: string[] }
+  | { kind: "table"; header: string[]; rows: string[][] }
   | { kind: "rule" };
 
 const blockStart = /^(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+|(?:---+|\*\*\*+|___+)\s*$)/;
+
+function splitTableRow(line: string) {
+  let text = line.trim();
+  if (text.startsWith("|")) text = text.slice(1);
+  if (text.endsWith("|")) text = text.slice(0, -1);
+  return text.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string) {
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s+/g, "")));
+}
 
 function parseMarkdownBlocks(text: string): MarkdownBlock[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -196,6 +217,18 @@ function parseMarkdownBlocks(text: string): MarkdownBlock[] {
         index += 1;
       }
       blocks.push({ kind: "list", ordered: isOrdered, items });
+      continue;
+    }
+    if (line.includes("|") && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
+      const header = splitTableRow(line);
+      index += 2;
+      const rows: string[][] = [];
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        const cells = splitTableRow(lines[index]);
+        rows.push(header.map((_, cellIndex) => cells[cellIndex] ?? ""));
+        index += 1;
+      }
+      blocks.push({ kind: "table", header, rows });
       continue;
     }
     const paragraph: string[] = [];
@@ -247,6 +280,32 @@ function MarkdownText({ content }: { content: string }) {
             </List>
           );
         }
+        if (block.kind === "table") {
+          return (
+            <div key={index} className="overflow-x-auto rounded-lg border border-border bg-panel">
+              <table className="w-full border-collapse text-left text-caption">
+                <thead className="bg-panel-subtle text-muted-foreground">
+                  <tr>
+                    {block.header.map((cell, cellIndex) => (
+                      <th key={cellIndex} className="border-b border-border px-2.5 py-1.5 font-medium whitespace-nowrap">
+                        <InlineText text={cell} />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="border-t border-border/70 first:border-t-0">
+                      {row.map((cell, cellIndex) => (
+                        <td key={cellIndex} className="px-2.5 py-1.5 align-top"><InlineText text={cell} /></td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         return <p key={index} className="whitespace-pre-wrap"><InlineText text={block.lines.join("\n")} /></p>;
       })}
     </div>
@@ -272,12 +331,13 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
 }
 
 function MessageContent({ content }: { content: string }) {
-  const blocks = content.split(/(```[\s\S]*?```)/g);
+  const blocks = content.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
   return (
     <div className="space-y-2 leading-6 break-words">
       {blocks.map((block, index) => {
-        if (block.startsWith("```") && block.endsWith("```")) {
-          const body = block.slice(3, -3);
+        if (block.startsWith("```")) {
+          const closed = block.length > 3 && block.endsWith("```");
+          const body = block.slice(3, closed ? -3 : undefined);
           const newline = body.indexOf("\n");
           const language = newline >= 0 ? body.slice(0, newline).trim() : "";
           const code = newline >= 0 ? body.slice(newline + 1).replace(/\n$/, "") : body;
@@ -312,9 +372,10 @@ export const useConversation = create<Conversation>((set, get) => ({
   scope: "",
   messages: [],
   pending: false,
+  streaming: undefined,
   stopped: false,
   setScope(scope) {
-    if (scope !== get().scope) set({ scope, messages: [], pending: false, error: undefined, stopped: false });
+    if (scope !== get().scope) set({ scope, messages: [], pending: false, streaming: undefined, error: undefined, stopped: false });
   },
   async send(config, text, run, options) {
     const { scope, pending, messages, error } = get();
@@ -323,34 +384,56 @@ export const useConversation = create<Conversation>((set, get) => ({
     const context: ChatMessage[] = text
       ? [...(error ? messages.slice(0, -1) : messages), { role: "user", content: text }]
       : messages;
-    set({ messages: context, pending: true, error: undefined, stopped: false });
+    const streamingReply = !(run && text);
+    set({ messages: context, pending: true, streaming: streamingReply ? "" : undefined, error: undefined, stopped: false });
     const signal = options?.signal;
     const cancel = () => {
       if (options?.requestId) void assistantApi.cancel(options.requestId).catch(() => undefined);
     };
     signal?.addEventListener("abort", cancel, { once: true });
+    let streamed = "";
+    let flushTimer: number | undefined;
+    const clearFlush = () => {
+      if (flushTimer !== undefined) {
+        window.clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+    };
+    const onDelta = (delta: string) => {
+      streamed += delta;
+      if (flushTimer !== undefined) return;
+      flushTimer = window.setTimeout(() => {
+        flushTimer = undefined;
+        if (get().messages === context) set({ streaming: streamed });
+      }, 40);
+    };
     try {
       const reply = run && text
         ? await runAgent(config, text, run)
-        : await assistantApi.send(config, recentContext(context), false, options?.requestId);
+        : await assistantApi.send(config, recentContext(context), false, options?.requestId, onDelta);
+      clearFlush();
       if (get().messages === context) {
         set({
           messages: [...context, { role: "assistant", content: reply, trace: run?.trace.length ? [...run.trace] : undefined }],
           pending: false,
+          streaming: undefined,
         });
       }
       return true;
     } catch (reason) {
+      clearFlush();
       if (get().messages === context) {
         const aborted = Boolean(signal?.aborted || run?.signal.aborted);
         set({
           pending: false,
+          streaming: undefined,
           error: aborted ? (run ? "任务已停止，已执行的操作不会回滚" : "已停止生成") : assistantError(reason),
           stopped: aborted,
         });
       }
       return false;
     } finally {
+      clearFlush();
       signal?.removeEventListener("abort", cancel);
     }
   },
@@ -359,14 +442,14 @@ export const useConversation = create<Conversation>((set, get) => ({
     if (scope !== conversationScope(config) || pending || error || stopped) return false;
     const last = messages[messages.length - 1];
     if (!last || last.role !== "assistant" || last.trace?.length) return false;
-    set({ messages: messages.slice(0, -1), error: undefined, stopped: false });
+    set({ messages: messages.slice(0, -1), streaming: undefined, error: undefined, stopped: false });
     return get().send(config, undefined, undefined, options);
   },
   editFailed() {
-    if (get().error || get().stopped) set({ messages: get().messages.slice(0, -1), error: undefined, stopped: false });
+    if (get().error || get().stopped) set({ messages: get().messages.slice(0, -1), streaming: undefined, error: undefined, stopped: false });
   },
   reset() {
-    if (!get().pending) set({ messages: [], error: undefined, stopped: false });
+    if (!get().pending) set({ messages: [], streaming: undefined, error: undefined, stopped: false });
   },
 }));
 
@@ -388,6 +471,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const [manualOpen, setManualOpen] = useState(false);
   const [manualModel, setManualModel] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceInputState>({ status: "idle", seconds: 0, level: 0, pendingSegments: 0 });
   const sqlConfirm = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
   const actionConfirm = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
   const controller = useRef<AbortController | null>(null);
@@ -396,6 +480,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const config = useAssistantConfig();
   const conversation = useConversation();
   const [draft, setDraft] = useState("");
+  const draftRef = useRef("");
   const input = useRef<HTMLTextAreaElement>(null);
   const pendingSelection = useRef<number | null>(null);
   const scrollTarget = useRef<HTMLDivElement>(null);
@@ -403,7 +488,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const configuredConfig = configured ? cleanAssistantConfig(configured) : undefined;
   const scope = configured ? conversationScope(configured) : "";
   const currentConversation = conversation.scope === scope ? conversation : undefined;
-  const { messages = [], pending, error, stopped } = currentConversation ?? {};
+  const { messages = [], pending, streaming, error, stopped } = currentConversation ?? {};
   const setScope = conversation.setScope;
   const loading = isTauri() && config.isPending;
   const modelsQuery = useQuery({
@@ -420,14 +505,16 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     setTrace([]);
     setModelMenuOpen(false);
     setMenuPos(null);
+    setVoiceState({ status: "idle", seconds: 0, level: 0, pendingSegments: 0 });
     return () => controller.current?.abort();
   }, [scope, loading, setScope]);
 
   useEffect(() => {
     scrollTarget.current?.scrollIntoView?.({ block: "end" });
-  }, [messages, pending, error, stopped, trace, pendingSql]);
+  }, [messages, pending, streaming, error, stopped, trace, pendingSql]);
 
   useEffect(() => {
+    draftRef.current = draft;
     const node = input.current;
     if (!node) return;
     node.style.height = "auto";
@@ -467,14 +554,18 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   }, [modelMenuOpen]);
 
   function toggleModelMenu() {
-    if (pending || savingConfig || !configured) return;
+    if (pending || savingConfig || !configured || voiceState.status !== "idle") return;
     if (modelMenuOpen) {
       setModelMenuOpen(false);
       return;
     }
     const rect = modelButtonRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setMenuPos({ right: Math.max(8, window.innerWidth - rect.right), bottom: Math.max(8, window.innerHeight - rect.top + 8) });
+    const width = Math.min(368, window.innerWidth - 16);
+    setMenuPos({
+      right: Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - width - 8)),
+      bottom: Math.max(8, window.innerHeight - rect.top + 8),
+    });
     setModelSearch("");
     setManualOpen(false);
     setManualModel(configured.model);
@@ -621,15 +712,17 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   function appendTranscript(raw: string) {
     const text = raw.trim();
     if (!text) return;
+    const current = draftRef.current;
     const node = input.current;
-    const atCurrentValue = Boolean(node && node.value === draft);
-    const rawStart = atCurrentValue ? node?.selectionStart ?? draft.length : draft.length;
-    const rawEnd = atCurrentValue ? node?.selectionEnd ?? rawStart : draft.length;
-    const start = Math.min(rawStart, draft.length);
-    const end = Math.min(Math.max(rawEnd, start), draft.length);
-    const needsSpace = start > 0 && !/\s/.test(draft[start - 1] ?? "") && !/^[，。；：、,.!?！？]/.test(text);
-    const inserted = `${needsSpace ? " " : ""}${text}`;
-    const next = `${draft.slice(0, start)}${inserted}${draft.slice(end)}`.slice(0, 6_000);
+    const atCurrentValue = Boolean(node && node.value === current);
+    const rawStart = atCurrentValue ? node?.selectionStart ?? current.length : current.length;
+    const rawEnd = atCurrentValue ? node?.selectionEnd ?? rawStart : current.length;
+    const start = Math.min(rawStart, current.length);
+    const end = Math.min(Math.max(rawEnd, start), current.length);
+    const before = current.slice(0, start);
+    const inserted = `${needsTranscriptSpace(before, text) ? " " : ""}${text}`;
+    const next = `${before}${inserted}${current.slice(end)}`.slice(0, 6_000);
+    draftRef.current = next;
     pendingSelection.current = Math.min(start + inserted.length, next.length);
     setDraft(next);
   }
@@ -676,10 +769,18 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
 
   return (
     <section aria-label="AI 对话" className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-border px-3">
-        <h2 className="flex min-w-0 items-center gap-1.5 truncate text-xs font-semibold">
-          <Sparkles className="size-3.5 shrink-0 text-primary" />{messages.length ? "AI 对话" : "新对话"}
-        </h2>
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-panel px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
+            <Sparkles className="size-3.5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="truncate text-xs font-semibold">{messages.length ? "AI 对话" : "新对话"}</h2>
+            <p className="truncate text-[10px] leading-3 text-muted-foreground">
+              {configured ? `${providers[configured.provider].label} · ${configured.model}` : "尚未配置 AI 服务"}
+            </p>
+          </div>
+        </div>
         <div className="flex shrink-0 items-center gap-0.5">
           <Button variant="ghost" size="icon-sm" aria-label="复制对话" title="复制对话" disabled={!messages.length} onClick={() => void copyConversation()}>
             <Copy className="size-3.5" />
@@ -704,20 +805,24 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
 
       <div className="relative min-h-0 flex-1 overflow-y-auto">
         {!messages.length ? (
-          <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 text-center">
-            <div className="w-full max-w-[320px]">
+          <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-5 py-8 text-center">
+            <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-primary/10 via-primary/5 to-transparent" />
+            <div className="relative w-full max-w-[320px]">
               {loading ? (
                 <p role="status" className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                   <LoaderCircle className="size-4 animate-spin" />读取 AI 配置…
                 </p>
               ) : configured ? (
                 <>
-                  <div className="mx-auto grid size-12 place-items-center rounded-2xl border border-border bg-panel-subtle text-primary">
-                    <Sparkles className="size-5" />
+                  <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-primary/15 bg-primary-soft text-primary shadow-xs">
+                    <Sparkles className="size-6" />
                   </div>
-                  <h3 className="mt-3 text-[14px] font-semibold">有什么可以帮你？</h3>
-                  <p className="mt-1.5 text-caption leading-5 text-muted-foreground">{providers[configured.provider].label} · {configured.model}</p>
-                  <div className="mt-4 flex flex-col gap-1.5">
+                  <h3 className="mt-4 text-[15px] font-semibold tracking-tight">有什么可以帮你？</h3>
+                  <p className="mt-1.5 text-caption leading-5 text-muted-foreground">
+                    直接提问，或开启 Agent 让 AI 帮你操作 YBox
+                  </p>
+                  <div className="mt-5 space-y-1.5 text-left">
+                    <p className="px-1 text-[10px] font-medium tracking-wide text-muted-foreground">试试这样问</p>
                     {suggestions.map((suggestion) => (
                       <button
                         key={suggestion}
@@ -725,53 +830,57 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                         disabled={pending}
                         title="点击直接发送"
                         onClick={() => sendMessage(suggestion)}
-                        className="rounded-xl border border-border bg-panel px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-border-strong hover:bg-panel-subtle hover:text-foreground disabled:opacity-50"
+                        className="group flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-panel px-3 py-2.5 text-left text-xs text-muted-foreground shadow-xs transition-all hover:border-primary/30 hover:bg-primary-soft/30 hover:text-foreground disabled:opacity-50"
                       >
-                        {suggestion}
+                        <span>{suggestion}</span>
+                        <ArrowUp className="size-3.5 shrink-0 rotate-45 opacity-0 transition-opacity group-hover:opacity-60" aria-hidden="true" />
                       </button>
                     ))}
                   </div>
+                  <p className="mt-4 inline-flex items-center gap-1.5 text-micro text-muted-foreground">
+                    <Mic className="size-3" aria-hidden="true" />支持实时语音录入，说话时文字会自动写入输入框
+                  </p>
                 </>
               ) : (
                 <>
-                  <div className="mx-auto grid size-12 place-items-center rounded-2xl border border-border bg-panel-subtle text-muted-foreground">
+                  <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-border bg-panel-subtle text-muted-foreground">
                     <Sparkles className="size-5" />
                   </div>
-                  <h3 className="mt-3 text-[14px] font-semibold">还没有配置 AI</h3>
+                  <h3 className="mt-4 text-[15px] font-semibold">还没有配置 AI</h3>
                   <p className="mt-2 text-xs leading-5 text-muted-foreground">在设置中选择服务商，填入模型和 API Key 后即可对话。</p>
-                  <Button variant="default" size="sm" className="mt-3" onClick={onConfigure}>去配置</Button>
+                  <Button variant="default" size="sm" className="mt-4" onClick={onConfigure}>去配置</Button>
                 </>
               )}
             </div>
           </div>
         ) : (
-          <div className="space-y-4 px-4 py-4" role="log" aria-label="对话消息">
+          <div className="space-y-5 px-4 py-4" role="log" aria-label="对话消息">
             {messages.map((message, index) => (
               message.role === "user" ? (
                 <div key={index} className="flex justify-end">
-                  <div className="max-w-[90%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-xs leading-6 break-words whitespace-pre-wrap">
+                  <div className="max-w-[88%] rounded-2xl rounded-br-md border border-primary/15 bg-primary-soft px-3.5 py-2.5 text-xs leading-6 break-words whitespace-pre-wrap text-foreground shadow-xs">
                     {message.content}
                   </div>
                 </div>
               ) : (
                 <div key={index} className="flex gap-2.5">
-                  <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-border bg-panel-subtle text-primary">
+                  <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-primary/15 bg-primary-soft text-primary shadow-xs">
                     <Bot className="size-3.5" />
                   </span>
-                  <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle px-3.5 py-2.5 text-xs">
+                  <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle/70 px-3.5 py-3 text-xs shadow-xs">
                     <MessageContent content={message.content} />
                     {message.trace?.length ? (
-                      <details className="mt-2 border-t border-border pt-2 text-caption">
+                      <details className="mt-2 border-t border-border/70 pt-2 text-caption">
                         <summary className="cursor-pointer select-none text-muted-foreground">Agent 执行记录 · {message.trace.length} 条</summary>
                         <TraceLines lines={message.trace} />
                       </details>
                     ) : null}
-                    <div className="mt-2 flex items-center gap-1 border-t border-border pt-2 text-caption text-muted-foreground">
+                    <div className="mt-2.5 flex items-center gap-1 border-t border-border/70 pt-2 text-caption text-muted-foreground">
                       <button
                         type="button"
                         aria-label="复制回复"
                         onClick={() => void copyText(message.content, "已复制回复")}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
                       >
                         <Copy className="size-3" />复制
                       </button>
@@ -780,7 +889,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                           type="button"
                           aria-label="重新生成回复"
                           onClick={regenerateLast}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
                         >
                           <RefreshCw className="size-3" />重新生成
                         </button>
@@ -790,15 +899,34 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 </div>
               )
             ))}
+            {streaming !== undefined && (
+              <div className="flex gap-2.5" aria-live="polite">
+                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-primary/15 bg-primary-soft text-primary shadow-xs">
+                  <Bot className="size-3.5" />
+                </span>
+                <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle/70 px-3.5 py-3 text-xs shadow-xs">
+                  {streaming ? (
+                    <MessageContent content={streaming} />
+                  ) : (
+                    <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <LoaderCircle className="size-3.5 animate-spin" />正在等待模型回复…
+                    </p>
+                  )}
+                  <p className="mt-2 flex items-center gap-1.5 border-t border-border/70 pt-2 text-caption text-muted-foreground">
+                    <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-primary" />正在生成回复…
+                  </p>
+                </div>
+              </div>
+            )}
             {trace.length > 0 && (
-              <div key={runId} className="rounded-xl border border-border bg-panel p-2 text-xs">
+              <div key={runId} className="rounded-xl border border-border bg-panel p-2 text-xs shadow-xs">
                 <div className="flex items-center gap-1.5 px-1 pb-1 text-caption font-medium text-muted-foreground">
                   <Sparkles className="size-3.5 text-primary" />Agent 执行记录
                 </div>
                 <div className="max-h-48 overflow-auto"><TraceLines lines={trace} /></div>
               </div>
             )}
-            {pending && (
+            {pending && streaming === undefined && (
               <p role="status" className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <LoaderCircle className="size-3.5 animate-spin" /> {trace.length ? "Agent 处理中…" : "等待模型回复…"}
               </p>
@@ -829,20 +957,42 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
       </div>
 
       {configured && (
-        <form onSubmit={submit} className="shrink-0 border-t border-border bg-panel p-3">
-          <div className="rounded-2xl border border-border bg-panel p-2 shadow-xs transition-colors focus-within:border-border-strong">
-            <div className="flex flex-wrap items-center gap-1.5 px-1.5 pt-1">
+        <form onSubmit={submit} className="shrink-0 border-t border-border bg-panel px-3 pb-3 pt-2.5">
+          {voiceState.status === "recording" && (
+            <div role="status" className="mb-2 flex items-center gap-2 rounded-xl border border-danger/20 bg-danger-soft/70 px-3 py-2 text-caption text-danger">
+              <span className="relative flex size-2 shrink-0" aria-hidden="true">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-danger opacity-50" />
+                <span className="relative inline-flex size-2 rounded-full bg-danger" />
+              </span>
+              <span className="shrink-0 font-medium">实时录入中</span>
+              <span className="shrink-0 font-mono text-[11px] tabular-nums">{formatVoiceClock(voiceState.seconds)}</span>
+              <span className="flex h-4 shrink-0 items-end gap-[2px]" aria-hidden="true">
+                {[0.55, 0.9, 0.65, 1, 0.6].map((factor, index) => (
+                  <span
+                    key={index}
+                    className="w-[3px] rounded-full bg-danger/70 transition-[height] duration-100"
+                    style={{ height: `${3 + Math.round(Math.min(1, voiceState.level) * 13 * factor)}px` }}
+                  />
+                ))}
+              </span>
+              <span className="ml-auto truncate text-[10px] text-muted-foreground">
+                {voiceState.pendingSegments > 0 ? `转写中（${voiceState.pendingSegments}）` : "停顿后自动写入文字"}
+              </span>
+            </div>
+          )}
+          <div className="rounded-2xl border border-border bg-panel p-2 shadow-xs transition-all focus-within:border-primary/45 focus-within:ring-2 focus-within:ring-primary/10">
+            <div className="flex flex-wrap items-center gap-1.5 px-1.5 pt-0.5">
               {target ? (
                 <>
-                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-2 py-0.5 text-caption text-muted-foreground">
                     <Database className="size-3 shrink-0" /><span className="truncate">{target.name}</span>
                   </span>
-                  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-2 py-0.5 text-caption text-muted-foreground">
                     <Box className="size-3 shrink-0" /><span className="truncate">{target.database || "未选择库"}</span>
                   </span>
                 </>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-caption text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-2 py-0.5 text-caption text-muted-foreground">
                   <Database className="size-3" />未连接数据库
                 </span>
               )}
@@ -852,7 +1002,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               value={draft}
               rows={2}
               maxLength={6_000}
-              className="min-h-12 max-h-40 resize-none border-0 bg-transparent px-1.5 py-1.5 text-xs shadow-none focus:ring-0"
+              className="min-h-12 max-h-40 resize-none border-0 bg-transparent px-1.5 py-1.5 text-xs leading-5 shadow-none focus:ring-0"
               placeholder={enabled ? "输入你的问题，或描述要让 Agent 完成的操作" : "输入你的问题，我来帮你分析…"}
               aria-label="给 AI 的消息"
               onChange={(event) => setDraft(event.target.value)}
@@ -871,8 +1021,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 title={enabled ? "当前为 Agent 自动执行模式，点击切换为普通对话" : "当前为普通对话，点击启用 Agent 自动执行"}
                 onClick={toggleAgentMode}
                 className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-caption font-medium transition-colors disabled:opacity-50",
-                  enabled ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-caption font-medium transition-colors disabled:opacity-50",
+                  enabled
+                    ? "bg-primary-soft text-primary ring-1 ring-inset ring-primary/15 hover:bg-primary-soft/80"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
               >
                 <Sparkles className="size-3.5" />{enabled ? "Agent · 自动" : "对话"}
@@ -882,21 +1034,26 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   {trace.length ? "停止后续操作" : "停止生成"}
                 </Button>
               )}
-              <div className="ml-auto flex items-center gap-1">
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
                 {configuredConfig && (
-                  <VoiceInputButton config={configuredConfig} disabled={savingConfig} onTranscript={appendTranscript} />
+                  <VoiceInputButton
+                    config={configuredConfig}
+                    disabled={savingConfig}
+                    onTranscript={appendTranscript}
+                    onStateChange={setVoiceState}
+                  />
                 )}
                 <button
                   ref={modelButtonRef}
                   type="button"
-                  disabled={pending || savingConfig}
+                  disabled={pending || savingConfig || voiceState.status !== "idle"}
                   onClick={toggleModelMenu}
                   aria-haspopup="menu"
                   aria-expanded={modelMenuOpen}
                   aria-label="选择模型"
-                  className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-lg px-2 text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  className="inline-flex h-7 max-w-[170px] items-center gap-1.5 rounded-lg border border-border/70 bg-panel-subtle px-2 text-caption text-muted-foreground transition-colors hover:border-border-strong hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
-                  <Bot className="size-3.5 shrink-0 text-primary" />
+                  <span className={cn("size-2 shrink-0 rounded-full", modelTone(configured.model))} aria-hidden="true" />
                   <span className="truncate">{configured.model}</span>
                   <ChevronDown className="size-3 shrink-0" />
                 </button>
@@ -905,7 +1062,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   disabled={!draft.trim() || pending}
                   aria-label="发送消息"
                   title="发送消息（Enter）"
-                  className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                  className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow disabled:opacity-35 disabled:shadow-none"
                 >
                   {pending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
                 </button>
@@ -914,8 +1071,8 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           </div>
           <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
             {enabled
-              ? `Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。支持语音输入，结果会发送给 ${configured.model}。`
-              : `Enter 发送，Shift+Enter 换行。点击麦克风可语音输入（录音会发送到当前 AI 服务转写），结果会发送给 ${configured.model}。`}
+              ? `Agent 可切换页面、操作数据库与工具箱，高风险操作会先请求确认。支持实时语音录入，语音会发送给 ${configured.model} 转写。`
+              : `Enter 发送，Shift+Enter 换行。支持实时语音录入（说话时自动转写并写入输入框），语音会发送给 ${configured.model} 转写。`}
           </p>
         </form>
       )}
@@ -926,7 +1083,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           role="menu"
           aria-label="选择模型"
           style={{ position: "fixed", right: menuPos.right, bottom: menuPos.bottom, zIndex: 90 }}
-          className="flex max-h-[460px] w-[520px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
+          className="flex max-h-[min(560px,calc(100vh-24px))] w-[368px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
         >
           <div className="shrink-0 p-2.5 pb-2">
             <div className="relative">
@@ -937,141 +1094,137 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 placeholder="搜索模型"
                 aria-label="搜索模型"
                 autoFocus
-                className="h-9 w-full rounded-xl border border-border bg-panel pr-2 pl-8 text-xs outline-none transition-colors focus:border-primary/60"
+                className="h-8 w-full rounded-xl border border-border bg-panel-subtle pr-2 pl-8 text-xs outline-none transition-colors focus:border-primary/60 focus:bg-panel"
               />
             </div>
           </div>
-          <div className="flex min-h-0 flex-1 border-t border-border">
-            <div className="flex min-h-0 w-[292px] shrink-0 flex-col border-r border-border">
-              <div className="flex items-center justify-between px-3 py-2">
-                <div className="flex items-center gap-1.5 text-caption font-semibold text-muted-foreground">
-                  <Bot className="size-3.5 text-primary" />{providers[configured.provider].label}
-                </div>
-                <button
-                  type="button"
-                  aria-label="刷新模型列表"
-                  title="刷新模型列表"
-                  disabled={modelsQuery.isFetching}
-                  onClick={() => void modelsQuery.refetch()}
-                  className="grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                >
-                  <RefreshCw className={cn("size-3", modelsQuery.isFetching && "animate-spin")} />
-                </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-                {modelsQuery.isFetching && !modelsQuery.data && (
-                  <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-caption text-muted-foreground">
-                    <LoaderCircle className="size-3 animate-spin" />正在获取模型列表…
-                  </p>
-                )}
-                {modelsQuery.isError && (
-                  <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-caption text-danger">
-                    <p className="break-words">无法获取模型列表：{assistantError(modelsQuery.error)}</p>
-                    <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
-                  </div>
-                )}
-                {modelOptions.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={id === configured.model}
-                    disabled={savingConfig}
-                    onClick={() => void selectModel(id)}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:opacity-50",
-                      id === configured.model && "bg-muted/80",
-                    )}
-                  >
-                    <ModelAvatar id={id} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium">{modelLabel(id)}</span>
-                      <span className="mt-0.5 block truncate font-mono text-micro text-muted-foreground">{id}</span>
-                    </span>
-                    {id === configured.model && <Check className="size-3.5 shrink-0 text-primary" />}
-                  </button>
-                ))}
-                {!modelsQuery.isFetching && !modelsQuery.isError && modelOptions.length === 0 && (
-                  <p className="px-2 py-2 text-caption text-muted-foreground">
-                    {modelSearch.trim() ? "没有匹配的模型" : "未获取到模型，可手动输入模型 ID"}
-                  </p>
-                )}
-                {manualOpen ? (
-                  <div className="mt-1 flex items-center gap-1.5 px-1.5 py-1">
-                    <input
-                      value={manualModel}
-                      onChange={(event) => setManualModel(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void selectModel(manualModel);
-                        }
-                      }}
-                      placeholder="输入模型 ID"
-                      aria-label="手动输入模型 ID"
-                      autoFocus
-                      className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-panel px-2 font-mono text-xs outline-none focus:border-primary/60"
-                    />
-                    <Button type="button" size="sm" variant="default" disabled={!manualModel.trim() || savingConfig} onClick={() => void selectModel(manualModel)}>使用</Button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => { setManualOpen(true); setManualModel(configured.model); }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <Pencil className="size-3.5" />手动输入模型 ID
-                  </button>
-                )}
-              </div>
+          <div className="flex shrink-0 items-center justify-between px-3 pb-1">
+            <div className="flex items-center gap-1.5 text-caption font-semibold text-muted-foreground">
+              <span className="grid size-5 place-items-center rounded-md bg-primary-soft text-primary">
+                <Bot className="size-3" />
+              </span>
+              {providers[configured.provider].label}
             </div>
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto bg-panel-subtle/40 p-3">
-              <div className="flex items-start gap-2.5">
-                <ModelAvatar id={configured.model} />
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold">{modelLabel(configured.model)}</div>
-                  <div className="mt-0.5 truncate font-mono text-micro text-muted-foreground">{configured.model}</div>
-                </div>
+            <button
+              type="button"
+              aria-label="刷新模型列表"
+              title="刷新模型列表"
+              disabled={modelsQuery.isFetching}
+              onClick={() => void modelsQuery.refetch()}
+              className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              <RefreshCw className={cn("size-3", modelsQuery.isFetching && "animate-spin")} />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+            {modelsQuery.isFetching && !modelsQuery.data && (
+              <p role="status" className="flex items-center gap-1.5 px-2 py-2 text-caption text-muted-foreground">
+                <LoaderCircle className="size-3 animate-spin" />正在获取模型列表…
+              </p>
+            )}
+            {modelsQuery.isError && (
+              <div className="mx-1 mb-1 rounded-lg border border-danger/20 bg-danger-soft px-2.5 py-2 text-caption text-danger">
+                <p className="break-words">无法获取模型列表：{assistantError(modelsQuery.error)}</p>
+                <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
               </div>
-              <div>
-                <div className="flex items-center justify-between text-caption font-medium">
-                  <span>思考强度</span>
-                  <span className="font-normal text-muted-foreground">
-                    {configured.reasoningEffort ? reasoningEffortLabels[configured.reasoningEffort] : reasoningEffortLabels.default}
-                  </span>
-                </div>
-                <div role="group" aria-label="思考强度" className="mt-2 grid grid-cols-4 gap-0.5 rounded-lg bg-muted p-0.5">
-                  {reasoningOptions.map((option) => {
-                    const active = (configured.reasoningEffort ?? "default") === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        aria-pressed={active}
-                        disabled={savingConfig}
-                        onClick={() => void selectReasoning(option.value)}
-                        className={cn(
-                          "h-7 rounded-md text-caption transition-colors disabled:opacity-50",
-                          active ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {option.value === "default" ? "默认" : option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="mt-2 text-micro leading-4 text-muted-foreground">仅在选择非默认强度时随请求发送 reasoning_effort，部分模型可能忽略该参数。</p>
+            )}
+            {modelOptions.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={id === configured.model}
+                disabled={savingConfig}
+                onClick={() => void selectModel(id)}
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-muted disabled:opacity-50",
+                  id === configured.model && "bg-primary-soft/60 ring-1 ring-inset ring-primary/15",
+                )}
+              >
+                <ModelAvatar id={id} size="sm" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-medium">{modelLabel(id)}</span>
+                  <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">{id}</span>
+                </span>
+                {id === configured.model && <Check className="size-3.5 shrink-0 text-primary" />}
+              </button>
+            ))}
+            {!modelsQuery.isFetching && !modelsQuery.isError && modelOptions.length === 0 && (
+              <p className="px-2 py-2 text-caption text-muted-foreground">
+                {modelSearch.trim() ? "没有匹配的模型" : "未获取到模型，可手动输入模型 ID"}
+              </p>
+            )}
+            {manualOpen ? (
+              <div className="mt-1 flex items-center gap-1.5 px-1.5 py-1">
+                <input
+                  value={manualModel}
+                  onChange={(event) => setManualModel(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void selectModel(manualModel);
+                    }
+                  }}
+                  placeholder="输入模型 ID"
+                  aria-label="手动输入模型 ID"
+                  autoFocus
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-panel px-2 font-mono text-xs outline-none focus:border-primary/60"
+                />
+                <Button type="button" size="sm" variant="default" disabled={!manualModel.trim() || savingConfig} onClick={() => void selectModel(manualModel)}>使用</Button>
               </div>
-              <div className="rounded-lg border border-border bg-panel px-2.5 py-2 text-micro leading-4 text-muted-foreground">
-                <div className="flex items-center justify-between gap-2">
-                  <span>服务商</span>
-                  <span className="truncate text-foreground">{providers[configured.provider].label}</span>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <span>Base URL</span>
-                  <span className="max-w-[120px] truncate font-mono" title={configured.baseUrl}>{configured.baseUrl.replace(/^https?:\/\//, "")}</span>
-                </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => { setManualOpen(true); setManualModel(configured.model); }}
+                className="mt-1 flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Pencil className="size-3.5" />手动输入模型 ID
+              </button>
+            )}
+          </div>
+          <div className="shrink-0 space-y-3 border-t border-border bg-panel-subtle/50 p-3">
+            <div className="flex items-center gap-2.5">
+              <ModelAvatar id={configured.model} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold">{modelLabel(configured.model)}</div>
+                <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{configured.model}</div>
               </div>
+              <span className="shrink-0 rounded-md bg-panel px-1.5 py-0.5 text-[10px] text-muted-foreground ring-1 ring-border">当前</span>
+            </div>
+            <div>
+              <div className="flex items-center justify-between text-caption font-medium">
+                <span>思考强度</span>
+                <span className="font-normal text-muted-foreground">
+                  {configured.reasoningEffort ? reasoningEffortLabels[configured.reasoningEffort] : reasoningEffortLabels.default}
+                </span>
+              </div>
+              <div role="group" aria-label="思考强度" className="mt-1.5 grid grid-cols-4 gap-0.5 rounded-lg bg-muted p-0.5">
+                {reasoningOptions.map((option) => {
+                  const active = (configured.reasoningEffort ?? "default") === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={savingConfig}
+                      onClick={() => void selectReasoning(option.value)}
+                      className={cn(
+                        "h-7 rounded-md text-caption transition-colors disabled:opacity-50",
+                        active ? "bg-panel font-semibold text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {option.value === "default" ? "默认" : option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[10px] leading-4 text-muted-foreground">非默认强度会随请求发送 reasoning_effort，部分模型可能忽略。</p>
+            </div>
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border border-border bg-panel px-2.5 py-2 text-[10px] text-muted-foreground">
+              <span>服务商</span>
+              <span className="truncate text-right text-foreground">{providers[configured.provider].label}</span>
+              <span>Base URL</span>
+              <span className="truncate text-right font-mono" title={configured.baseUrl}>{configured.baseUrl.replace(/^https?:\/\//, "")}</span>
             </div>
           </div>
         </div>,

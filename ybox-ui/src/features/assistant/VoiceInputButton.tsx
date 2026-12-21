@@ -5,7 +5,14 @@ import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { assistantApi, assistantError, type AssistantConfig } from "./assistant-api";
 
-type VoiceStatus = "idle" | "requesting" | "recording" | "transcribing";
+export type VoiceStatus = "idle" | "requesting" | "recording" | "transcribing";
+
+export interface VoiceInputState {
+  status: VoiceStatus;
+  seconds: number;
+  level: number;
+  pendingSegments: number;
+}
 
 interface RecordingSession {
   stream: MediaStream;
@@ -13,18 +20,37 @@ interface RecordingSession {
   source: MediaStreamAudioSourceNode;
   processor: ScriptProcessorNode;
   mute: GainNode;
-  chunks: Float32Array[];
-  total: number;
   sampleRate: number;
   timer: number;
+  totalSamples: number;
+  segmentChunks: Float32Array[];
+  segmentTotal: number;
+  segmentHasSpeech: boolean;
+  silenceSamples: number;
+  level: number;
+  pendingSegments: number;
+  enqueuedSegments: number;
+  errorShown: boolean;
+  chain: Promise<void>;
+  cancelled: boolean;
+  released: boolean;
+  stopping: boolean;
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const MAX_RECORD_SECONDS = 60;
+const MAX_RECORD_SECONDS = 120;
 const MIN_RECORD_SECONDS = 0.35;
+const MIN_SEGMENT_SECONDS = 0.2;
+const SILENCE_GAP_SECONDS = 0.55;
+const SHORT_PAUSE_SECONDS = 0.2;
+const SHORT_PAUSE_MIN_SEGMENT_SECONDS = 1.6;
+const MAX_SEGMENT_SECONDS = 5;
+const PREROLL_SECONDS = 0.35;
+const SPEECH_RMS_THRESHOLD = 0.006;
+const LEVEL_INTERVAL_MS = 120;
 const BASE64_CHUNK = 0x8000;
 
-function formatClock(seconds: number) {
+export function formatVoiceClock(seconds: number) {
   const value = Math.max(0, Math.floor(seconds));
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
 }
@@ -113,6 +139,8 @@ function microphoneError(reason: unknown) {
 }
 
 function releaseSession(session: RecordingSession) {
+  if (session.released) return;
+  session.released = true;
   window.clearInterval(session.timer);
   try {
     session.processor.onaudioprocess = null;
@@ -140,24 +168,54 @@ function releaseSession(session: RecordingSession) {
   void session.context.close().catch(() => undefined);
 }
 
+function trimLeadingSilence(session: RecordingSession, keepSamples: number) {
+  while (
+    session.segmentChunks.length > 1
+    && session.segmentTotal - session.segmentChunks[0].length >= keepSamples
+  ) {
+    const removed = session.segmentChunks.shift();
+    session.segmentTotal -= removed?.length ?? 0;
+  }
+}
+
+function takeSegment(session: RecordingSession) {
+  if (session.segmentTotal === 0) return null;
+  const segment = {
+    chunks: session.segmentChunks,
+    total: session.segmentTotal,
+    hasSpeech: session.segmentHasSpeech,
+  };
+  session.segmentChunks = [];
+  session.segmentTotal = 0;
+  session.segmentHasSpeech = false;
+  session.silenceSamples = 0;
+  return segment;
+}
+
 export function VoiceInputButton({
   config,
   disabled = false,
   onTranscript,
+  onStateChange,
 }: {
   config: AssistantConfig;
   disabled?: boolean;
   onTranscript: (text: string) => void;
+  onStateChange?: (state: VoiceInputState) => void;
 }) {
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [seconds, setSeconds] = useState(0);
+  const [level, setLevel] = useState(0);
+  const [pendingSegments, setPendingSegments] = useState(0);
   const statusRef = useRef<VoiceStatus>("idle");
   const sessionRef = useRef<RecordingSession | null>(null);
   const mountedRef = useRef(true);
   const configRef = useRef(config);
   const onTranscriptRef = useRef(onTranscript);
+  const onStateChangeRef = useRef(onStateChange);
   configRef.current = config;
   onTranscriptRef.current = onTranscript;
+  onStateChangeRef.current = onStateChange;
 
   function updateStatus(next: VoiceStatus) {
     statusRef.current = next;
@@ -174,10 +232,45 @@ export function VoiceInputButton({
       mountedRef.current = false;
       const session = sessionRef.current;
       sessionRef.current = null;
-      if (session) releaseSession(session);
+      if (session) {
+        session.cancelled = true;
+        releaseSession(session);
+      }
       statusRef.current = "idle";
     };
   }, []);
+
+  useEffect(() => {
+    onStateChangeRef.current?.({ status, seconds, level, pendingSegments });
+  }, [status, seconds, level, pendingSegments]);
+
+  function enqueueSegment(session: RecordingSession, segment: { chunks: Float32Array[]; total: number; hasSpeech: boolean }) {
+    const duration = session.sampleRate > 0 ? segment.total / session.sampleRate : 0;
+    if (!segment.hasSpeech || duration < MIN_SEGMENT_SECONDS) return false;
+    const samples = downsampleTo16k(mergeChunks(segment.chunks, segment.total), session.sampleRate);
+    const audioBase64 = bytesToBase64(encodeVoiceWav(samples));
+    const language = browserLanguage();
+    const configSnapshot = configRef.current;
+    session.enqueuedSegments += 1;
+    session.pendingSegments += 1;
+    if (mountedRef.current && !session.cancelled) setPendingSegments(session.pendingSegments);
+    session.chain = session.chain.then(async () => {
+      try {
+        if (session.cancelled) return;
+        const text = (await assistantApi.transcribe(configSnapshot, audioBase64, language)).trim();
+        if (!session.cancelled && mountedRef.current && text) onTranscriptRef.current(text);
+      } catch (reason) {
+        if (!session.cancelled && mountedRef.current && !session.errorShown) {
+          session.errorShown = true;
+          toast.error("语音识别失败", { description: assistantError(reason) });
+        }
+      } finally {
+        session.pendingSegments = Math.max(0, session.pendingSegments - 1);
+        if (mountedRef.current && !session.cancelled) setPendingSegments(session.pendingSegments);
+      }
+    });
+    return true;
+  }
 
   async function startRecording() {
     if (!isTauri()) {
@@ -227,39 +320,91 @@ export function VoiceInputButton({
         source,
         processor,
         mute,
-        chunks: [],
-        total: 0,
         sampleRate: context.sampleRate || TARGET_SAMPLE_RATE,
         timer: 0,
+        totalSamples: 0,
+        segmentChunks: [],
+        segmentTotal: 0,
+        segmentHasSpeech: false,
+        silenceSamples: 0,
+        level: 0,
+        pendingSegments: 0,
+        enqueuedSegments: 0,
+        errorShown: false,
+        chain: Promise.resolve(),
+        cancelled: false,
+        released: false,
+        stopping: false,
       };
+      const prerollSamples = Math.round(PREROLL_SECONDS * session.sampleRate);
       processor.onaudioprocess = (event) => {
         if (sessionRef.current !== session) return;
         const input = event.inputBuffer.getChannelData(0);
         if (!input.length) return;
-        session.chunks.push(new Float32Array(input));
-        session.total += input.length;
-        if (session.total / session.sampleRate >= MAX_RECORD_SECONDS) void stopRecording(session);
+        const frame = new Float32Array(input);
+        session.totalSamples += frame.length;
+        let sum = 0;
+        for (let index = 0; index < frame.length; index += 1) {
+          sum += frame[index] * frame[index];
+        }
+        const rms = Math.sqrt(sum / frame.length);
+        session.level = Math.max(rms, session.level * 0.78);
+        const speech = rms >= SPEECH_RMS_THRESHOLD;
+        session.segmentChunks.push(frame);
+        session.segmentTotal += frame.length;
+        if (speech) {
+          session.segmentHasSpeech = true;
+          session.silenceSamples = 0;
+        } else if (session.segmentHasSpeech) {
+          session.silenceSamples += frame.length;
+        } else {
+          trimLeadingSilence(session, prerollSamples);
+        }
+        const segmentSeconds = session.segmentTotal / session.sampleRate;
+        const silenceSeconds = session.silenceSamples / session.sampleRate;
+        const shouldCut = session.segmentHasSpeech && (
+          silenceSeconds >= SILENCE_GAP_SECONDS
+          || (silenceSeconds >= SHORT_PAUSE_SECONDS && segmentSeconds >= SHORT_PAUSE_MIN_SEGMENT_SECONDS)
+          || segmentSeconds >= MAX_SEGMENT_SECONDS
+        );
+        if (shouldCut) {
+          const segment = takeSegment(session);
+          if (segment) enqueueSegment(session, segment);
+        }
+        if (session.totalSamples / session.sampleRate >= MAX_RECORD_SECONDS && !session.stopping) {
+          session.stopping = true;
+          void stopRecording(session);
+        }
       };
       sessionRef.current = session;
       source.connect(processor);
       processor.connect(mute);
       mute.connect(context.destination);
       session.timer = window.setInterval(() => {
-        if (mountedRef.current && sessionRef.current === session) {
-          setSeconds(Math.min(MAX_RECORD_SECONDS, Math.floor(session.total / session.sampleRate)));
+        if (!mountedRef.current || sessionRef.current !== session) return;
+        const elapsed = session.sampleRate > 0 ? session.totalSamples / session.sampleRate : 0;
+        setSeconds(Math.min(MAX_RECORD_SECONDS, Math.floor(elapsed)));
+        setLevel(Math.min(1, Math.max(0, session.level * 4)));
+        if (elapsed >= MAX_RECORD_SECONDS && !session.stopping) {
+          session.stopping = true;
+          void stopRecording(session);
         }
-      }, 250);
+      }, LEVEL_INTERVAL_MS);
       if (!mountedRef.current || !isStatus("requesting")) {
         sessionRef.current = null;
+        session.cancelled = true;
         releaseSession(session);
         return;
       }
       setSeconds(0);
+      setLevel(0);
+      setPendingSegments(0);
       updateStatus("recording");
     } catch (reason) {
       const session = sessionRef.current;
       if (session) {
         sessionRef.current = null;
+        session.cancelled = true;
         releaseSession(session);
       } else {
         if (context) void context.close().catch(() => undefined);
@@ -274,39 +419,50 @@ export function VoiceInputButton({
     const session = sessionRef.current;
     if (!session || statusRef.current !== "recording" || (expected && expected !== session)) return;
     sessionRef.current = null;
+    session.stopping = true;
     releaseSession(session);
-    const duration = session.sampleRate > 0 ? session.total / session.sampleRate : 0;
+    setLevel(0);
+    const duration = session.sampleRate > 0 ? session.totalSamples / session.sampleRate : 0;
     setSeconds(Math.max(0, Math.floor(duration)));
-    if (duration < MIN_RECORD_SECONDS || session.total === 0) {
+    const leftover = takeSegment(session);
+    const queuedFinal = leftover ? enqueueSegment(session, leftover) : false;
+    if (session.enqueuedSegments === 0) {
       updateStatus("idle");
-      toast.info("录音时间太短，请重试");
+      setPendingSegments(0);
+      setSeconds(0);
+      if (session.totalSamples === 0 || duration < MIN_RECORD_SECONDS) {
+        toast.info("录音时间太短，请重试");
+      } else {
+        toast.info("没有检测到语音，请靠近麦克风重试");
+      }
       return;
     }
-    const samples = downsampleTo16k(mergeChunks(session.chunks, session.total), session.sampleRate);
-    session.chunks = [];
-    const wav = encodeVoiceWav(samples);
-    updateStatus("transcribing");
-    try {
-      const text = (await assistantApi.transcribe(configRef.current, bytesToBase64(wav), browserLanguage())).trim();
-      if (!mountedRef.current) return;
-      if (!text) {
-        toast.info("没有识别到语音内容");
-        return;
+    if (queuedFinal || session.pendingSegments > 0) {
+      updateStatus("transcribing");
+      setPendingSegments(session.pendingSegments);
+      await session.chain;
+      if (!mountedRef.current || session.cancelled) return;
+      if (isStatus("transcribing")) {
+        updateStatus("idle");
+        setPendingSegments(0);
+        setSeconds(0);
       }
-      onTranscriptRef.current(text);
-    } catch (reason) {
-      if (mountedRef.current) toast.error("语音识别失败", { description: assistantError(reason) });
-    } finally {
-      if (mountedRef.current) updateStatus("idle");
+    } else {
+      updateStatus("idle");
+      setPendingSegments(0);
+      setSeconds(0);
     }
   }
 
   function cancelRecording() {
     const session = sessionRef.current;
     if (!session) return;
+    session.cancelled = true;
     sessionRef.current = null;
     releaseSession(session);
     setSeconds(0);
+    setLevel(0);
+    setPendingSegments(0);
     updateStatus("idle");
   }
 
@@ -325,12 +481,12 @@ export function VoiceInputButton({
         ? "正在识别语音"
         : "语音输入";
   const title = recording
-    ? "点击停止录音并转写"
+    ? "点击停止并完成转写"
     : status === "requesting"
       ? "正在请求麦克风权限…"
       : status === "transcribing"
-        ? "正在识别语音…"
-        : "语音输入（录音会发送到当前 AI 服务转写）";
+        ? "正在完成语音转写…"
+        : "实时语音输入（说话时自动转写并写入输入框，录音会发送到当前 AI 服务转写）";
 
   return (
     <>
@@ -342,16 +498,25 @@ export function VoiceInputButton({
         disabled={busy || (disabled && !recording)}
         onClick={handleClick}
         className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-caption transition-colors disabled:opacity-50",
+          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-caption transition-all disabled:opacity-50",
           recording
-            ? "bg-danger-soft font-medium text-danger"
-            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            ? "bg-danger-soft font-medium text-danger ring-1 ring-inset ring-danger/20"
+            : status === "transcribing"
+              ? "bg-primary-soft text-primary"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
         )}
       >
         {status === "requesting" || status === "transcribing" ? (
           <LoaderCircle className="size-3.5 animate-spin" />
         ) : recording ? (
-          <Square className="size-3 fill-current" />
+          <>
+            <span className="relative flex size-2 shrink-0" aria-hidden="true">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-danger opacity-50" />
+              <span className="relative inline-flex size-2 rounded-full bg-danger" />
+            </span>
+            <span className="tabular-nums">{formatVoiceClock(seconds)}</span>
+            <Square className="size-2.5 fill-current opacity-70" />
+          </>
         ) : (
           <Mic className="size-3.5" />
         )}
@@ -359,9 +524,7 @@ export function VoiceInputButton({
           <span>请求麦克风</span>
         ) : status === "transcribing" ? (
           <span>识别中</span>
-        ) : recording ? (
-          <span className="tabular-nums">{formatClock(seconds)}</span>
-        ) : (
+        ) : recording ? null : (
           <span>语音</span>
         )}
       </button>

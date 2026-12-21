@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, EyeOff, LoaderCircle } from "lucide-react";
+import { Eye, EyeOff, LoaderCircle, Sparkles } from "lucide-react";
 import { isTauri } from "@/services/tauri";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -81,6 +81,15 @@ export function AssistantSettings() {
 
   return (
     <section aria-label="AI 助手" className="@container min-w-0 rounded-2xl border border-border bg-panel p-5">
+      <div className="mb-4 flex items-center gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary">
+          <Sparkles className="size-5" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">AI 助手</div>
+          <p className="mt-0.5 text-xs leading-5 text-muted-foreground">配置 OpenAI 兼容服务，用于对话、实时语音转写与 Agent 操控</p>
+        </div>
+      </div>
       <form onSubmit={save} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border pb-4">
           <div>
@@ -132,7 +141,7 @@ export function AssistantSettings() {
             onChange={(event) => updateConfig({ ...config, transcriptionModel: event.target.value })}
           />
           <span className="block text-[11px] leading-5 text-muted-foreground">
-            留空使用默认模型；AI 对话中的语音输入会发送到当前服务商进行转写。
+            留空使用默认模型；AI 对话中的实时语音录入会按停顿分段发送到当前服务商转写。
           </span>
         </label>
 

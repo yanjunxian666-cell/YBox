@@ -31,10 +31,11 @@ class FakeProcessor {
 }
 
 let processor: FakeProcessor | null = null;
+let fakeSampleRate = 48000;
 
 class FakeAudioContext {
   state = "running";
-  sampleRate = 48000;
+  sampleRate = fakeSampleRate;
   destination = {};
   resume = vi.fn(async () => undefined);
   close = vi.fn(async () => undefined);
@@ -46,6 +47,14 @@ class FakeAudioContext {
   createGain = vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() }));
 }
 
+function feedAudio(samples: number, amplitude: number) {
+  act(() => {
+    processor?.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(samples).fill(amplitude) },
+    } as unknown as AudioProcessingEvent);
+  });
+}
+
 let originalAudioContext: typeof AudioContext | undefined;
 let originalMediaDevices: PropertyDescriptor | undefined;
 let originalLanguage: PropertyDescriptor | undefined;
@@ -53,6 +62,7 @@ let originalLanguage: PropertyDescriptor | undefined;
 beforeEach(() => {
   vi.clearAllMocks();
   processor = null;
+  fakeSampleRate = 48000;
   originalAudioContext = globalThis.AudioContext;
   originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
   originalLanguage = Object.getOwnPropertyDescriptor(navigator, "language");
@@ -155,5 +165,63 @@ describe("VoiceInputButton", () => {
       description: expect.stringContaining("麦克风权限被拒绝"),
     }));
     expect(assistantApi.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("说话停顿后自动分段转写并实时写入输入框，停止时补齐最后一段", async () => {
+    const user = userEvent.setup();
+    fakeSampleRate = 16000;
+    vi.mocked(assistantApi.transcribe)
+      .mockResolvedValueOnce("第一句")
+      .mockResolvedValueOnce("第二句");
+    const onTranscript = vi.fn();
+    const onStateChange = vi.fn();
+    render(<VoiceInputButton config={config} onTranscript={onTranscript} onStateChange={onStateChange} />);
+
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("button", { name: "停止录音" });
+
+    feedAudio(8000, 0.25);
+    feedAudio(12000, 0);
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledWith("第一句"));
+    expect(assistantApi.transcribe).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "停止录音" })).toBeInTheDocument();
+    const [firstConfig, firstAudio] = vi.mocked(assistantApi.transcribe).mock.calls[0];
+    expect(firstConfig).toMatchObject(config);
+    const bytes = Uint8Array.from(atob(firstAudio), (char) => char.charCodeAt(0));
+    expect(String.fromCharCode(...bytes.slice(0, 4))).toBe("RIFF");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(view.getUint32(24, true)).toBe(16000);
+
+    feedAudio(8000, 0.25);
+    await user.click(screen.getByRole("button", { name: "停止录音" }));
+    await waitFor(() => expect(onTranscript).toHaveBeenLastCalledWith("第二句"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument());
+    expect(assistantApi.transcribe).toHaveBeenCalledTimes(2);
+    expect(onTranscript.mock.calls.map(([text]) => text)).toEqual(["第一句", "第二句"]);
+  });
+
+  it("取消录音会丢弃尚未返回的实时转写结果", async () => {
+    const user = userEvent.setup();
+    fakeSampleRate = 16000;
+    let resolveTranscribe: (text: string) => void = () => undefined;
+    vi.mocked(assistantApi.transcribe).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveTranscribe = resolve; }),
+    );
+    const onTranscript = vi.fn();
+    render(<VoiceInputButton config={config} onTranscript={onTranscript} />);
+
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("button", { name: "停止录音" });
+    feedAudio(8000, 0.25);
+    feedAudio(12000, 0);
+    await waitFor(() => expect(assistantApi.transcribe).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "取消录音" }));
+    expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument();
+    await act(async () => {
+      resolveTranscribe("迟到的结果");
+      await Promise.resolve();
+    });
+    expect(onTranscript).not.toHaveBeenCalled();
   });
 });

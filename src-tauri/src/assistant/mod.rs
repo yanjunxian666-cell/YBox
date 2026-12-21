@@ -5,8 +5,9 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
-use tauri::State;
+use tauri::{Emitter, State};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -392,6 +393,34 @@ fn extract_error_message(payload: &[u8]) -> String {
         .collect()
 }
 
+async fn chat_error(response: &mut reqwest::Response) -> AppError {
+    let status = response.status();
+    let summary = api_error_summary(response).await;
+    let detail = match status.as_u16() {
+        401 | 403 => "请检查 API Key 及模型权限",
+        404 => "请检查 Base URL 和模型名称",
+        429 => "请检查服务限额或稍后再试",
+        _ => "请检查服务设置",
+    };
+    let base = format!("AI 服务返回 HTTP {}，{detail}", status.as_u16());
+    AppError::Message(if summary.is_empty() {
+        base
+    } else {
+        format!("{base}：{summary}")
+    })
+}
+
+async fn read_limited_response(response: &mut reqwest::Response) -> AppResult<Vec<u8>> {
+    let mut payload = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if chunk.len() > MAX_HTTP_RESPONSE_BYTES - payload.len() {
+            return Err(AppError::Message("AI 响应超过大小限制".into()));
+        }
+        payload.extend_from_slice(&chunk);
+    }
+    Ok(payload)
+}
+
 async fn complete(
     config: &AssistantConfig,
     key: &str,
@@ -412,35 +441,175 @@ async fn complete(
         .await
         .map_err(network_error)?;
 
-    let status = response.status();
-    if !status.is_success() {
-        let summary = api_error_summary(&mut response).await;
-        let detail = match status.as_u16() {
-            401 | 403 => "请检查 API Key 及模型权限",
-            404 => "请检查 Base URL 和模型名称",
-            429 => "请检查服务限额或稍后再试",
-            _ => "请检查服务设置",
-        };
-        let base = format!("AI 服务返回 HTTP {}，{detail}", status.as_u16());
-        return Err(AppError::Message(if summary.is_empty() {
-            base
-        } else {
-            format!("{base}：{summary}")
-        }));
+    if !response.status().is_success() {
+        return Err(chat_error(&mut response).await);
     }
 
-    let mut payload = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        if chunk.len() > MAX_HTTP_RESPONSE_BYTES - payload.len() {
-            return Err(AppError::Message("AI 响应超过大小限制".into()));
-        }
-        payload.extend_from_slice(&chunk);
-    }
+    let payload = read_limited_response(&mut response).await?;
     extract_chat_content(
         &payload,
         "AI 服务返回了无法识别的对话响应",
         "AI 服务没有返回文本回复",
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChatStreamEvent {
+    Delta(String),
+    Done,
+}
+
+fn parse_chat_stream_line(line: &str) -> AppResult<Option<ChatStreamEvent>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(None);
+    }
+    let Some(payload) = trimmed.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let payload = payload.trim();
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    if payload == "[DONE]" {
+        return Ok(Some(ChatStreamEvent::Done));
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return Ok(None);
+    };
+    if value.get("error").is_some() {
+        let summary = extract_error_message(&serde_json::to_vec(&value).unwrap_or_default());
+        return Err(AppError::Message(if summary.is_empty() {
+            "AI 流式响应返回了错误".into()
+        } else {
+            format!("AI 服务返回错误：{summary}")
+        }));
+    }
+    let content = value
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("delta"))
+        .and_then(|delta| delta.get("content"))
+        .and_then(|content| content.as_str())
+        .unwrap_or("");
+    if content.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(ChatStreamEvent::Delta(content.to_owned())))
+    }
+}
+
+#[derive(Default)]
+struct ChatStreamDecoder {
+    buffer: Vec<u8>,
+}
+
+impl ChatStreamDecoder {
+    fn push(&mut self, chunk: &[u8]) -> AppResult<Vec<ChatStreamEvent>> {
+        self.buffer.extend_from_slice(chunk);
+        let mut events = Vec::new();
+        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line = self.buffer.drain(..=position).collect::<Vec<_>>();
+            let line = String::from_utf8_lossy(&line);
+            if let Some(event) = parse_chat_stream_line(&line)? {
+                let done = matches!(event, ChatStreamEvent::Done);
+                events.push(event);
+                if done {
+                    break;
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    fn finish(&mut self) -> AppResult<Vec<ChatStreamEvent>> {
+        if self.buffer.is_empty() {
+            return Ok(Vec::new());
+        }
+        let line = std::mem::take(&mut self.buffer);
+        let line = String::from_utf8_lossy(&line);
+        Ok(parse_chat_stream_line(&line)?.into_iter().collect())
+    }
+}
+
+async fn complete_stream(
+    config: &AssistantConfig,
+    key: &str,
+    messages: &[ChatMessage],
+    timeout: Duration,
+    token: &CancellationToken,
+    mut on_delta: impl FnMut(&str),
+) -> AppResult<String> {
+    let client = http_client(timeout).map_err(network_error)?;
+    let mut response = client
+        .post(config.completion_url()?)
+        .bearer_auth(key)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .json(&ChatRequest {
+            model: &config.model,
+            messages,
+            stream: true,
+            reasoning_effort: config.reasoning_effort.as_deref(),
+        })
+        .send()
+        .await
+        .map_err(network_error)?;
+
+    if !response.status().is_success() {
+        return Err(chat_error(&mut response).await);
+    }
+
+    let is_event_stream = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+    if !is_event_stream {
+        let payload = read_limited_response(&mut response).await?;
+        return extract_chat_content(
+            &payload,
+            "AI 服务返回了无法识别的对话响应",
+            "AI 服务没有返回文本回复",
+        );
+    }
+
+    let mut decoder = ChatStreamDecoder::default();
+    let mut full = String::new();
+    let mut done = false;
+    while !done {
+        let next = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::Message("AI 请求已取消".into())),
+            chunk = response.chunk() => chunk,
+        };
+        let Some(chunk) = next.map_err(network_error)? else {
+            break;
+        };
+        for event in decoder.push(&chunk)? {
+            match event {
+                ChatStreamEvent::Delta(delta) => {
+                    full.push_str(&delta);
+                    on_delta(&delta);
+                }
+                ChatStreamEvent::Done => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !done {
+        for event in decoder.finish()? {
+            if let ChatStreamEvent::Delta(delta) = event {
+                full.push_str(&delta);
+                on_delta(&delta);
+            }
+        }
+    }
+    if full.trim().is_empty() {
+        return Err(AppError::Message("AI 服务没有返回文本回复".into()));
+    }
+    Ok(full)
 }
 
 fn extract_chat_content(payload: &[u8], parse_error: &str, empty_error: &str) -> AppResult<String> {
@@ -619,13 +788,24 @@ struct TranscriptionResponse {
     text: Option<String>,
 }
 
+static TRANSCRIPTION_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn transcription_client() -> AppResult<reqwest::Client> {
+    if let Some(client) = TRANSCRIPTION_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = http_client(Duration::from_secs(120)).map_err(network_error)?;
+    let _ = TRANSCRIPTION_CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn transcribe_audio(
     config: &AssistantConfig,
     key: &str,
     wav: &[u8],
     language: Option<&str>,
 ) -> AppResult<String> {
-    let client = http_client(Duration::from_secs(120)).map_err(network_error)?;
+    let client = transcription_client()?;
     let url = config.transcription_url()?;
     let mut response = if config.provider == Provider::Qwen {
         if wav.len().div_ceil(3) * 4 + 32 > 10 * 1024 * 1024 {
@@ -869,6 +1049,7 @@ pub async fn test_ai_connection(config: AssistantConfig, api_key: Option<String>
 
 #[tauri::command]
 pub async fn send_ai_chat(
+    app: tauri::AppHandle,
     storage: State<'_, Storage>,
     requests: State<'_, ChatRequests>,
     config: AssistantConfig,
@@ -876,7 +1057,8 @@ pub async fn send_ai_chat(
     agent: Option<bool>,
     request_id: Option<String>,
 ) -> AppResult<String> {
-    let messages = prepare_chat(messages, agent.unwrap_or(false))?;
+    let agent = agent.unwrap_or(false);
+    let messages = prepare_chat(messages, agent)?;
     let config = config.validated()?;
     let saved = load_config(&storage)?.ok_or_else(|| AppError::validation("请先配置 AI 服务"))?;
     if config != saved {
@@ -895,7 +1077,21 @@ pub async fn send_ai_chat(
     let result = tokio::select! {
         biased;
         _ = token.cancelled() => Err(AppError::Message("AI 请求已取消".into())),
-        reply = complete(&config, &key, &messages, Duration::from_secs(90)) => reply,
+        reply = async {
+            if agent {
+                complete(&config, &key, &messages, Duration::from_secs(90)).await
+            } else {
+                let emit_app = app.clone();
+                let emit_id = request_id.clone();
+                complete_stream(&config, &key, &messages, Duration::from_secs(90), &token, move |delta| {
+                    let _ = emit_app.emit(
+                        "ai-chat-delta",
+                        serde_json::json!({ "requestId": emit_id, "delta": delta }),
+                    );
+                })
+                .await
+            }
+        } => reply,
     };
     requests.0.lock().await.remove(&request_id);
     result
@@ -1342,6 +1538,105 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(reply, "Hello from the test service");
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn decodes_chat_stream_events_across_utf8_chunks() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"，世界\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut decoder = ChatStreamDecoder::default();
+        let mut events = Vec::new();
+        for byte in stream.as_bytes() {
+            events.extend(decoder.push(std::slice::from_ref(byte)).unwrap());
+        }
+        assert_eq!(
+            events,
+            vec![
+                ChatStreamEvent::Delta("你好".into()),
+                ChatStreamEvent::Delta("，世界".into()),
+                ChatStreamEvent::Done,
+            ]
+        );
+        assert!(decoder.finish().unwrap().is_empty());
+
+        let error =
+            parse_chat_stream_line("data: {\"error\":{\"message\":\"rate limited\"}}").unwrap_err();
+        assert!(error.to_string().contains("rate limited"));
+    }
+
+    #[tokio::test]
+    async fn streams_chat_completions_through_a_local_sse_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: format!("http://{}/v1/", listener.local_addr().unwrap()),
+            model: "stream-model".into(),
+            reasoning_effort: None,
+            transcription_model: None,
+        }
+        .validated()
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            assert_eq!(request_line, "POST /v1/chat/completions HTTP/1.1\r\n");
+            let mut content_length = None;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().ok();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["model"], "stream-model");
+            assert_eq!(json["stream"], true);
+            let response = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            );
+            reader.get_mut().write_all(http.as_bytes()).await.unwrap();
+        });
+        let messages = prepare_chat(
+            vec![ChatMessage {
+                role: Role::User,
+                content: "Hello".into(),
+            }],
+            false,
+        )
+        .unwrap();
+        let mut deltas = Vec::new();
+        let reply = complete_stream(
+            &config,
+            "test-credential",
+            &messages,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            |delta| deltas.push(delta.to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, "Hello world");
+        assert_eq!(deltas, vec!["Hello".to_owned(), " world".to_owned()]);
         server.await.unwrap();
     }
 }
