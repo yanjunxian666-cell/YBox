@@ -387,4 +387,10 @@ export const dockerApi = {
     command<DockerPreferences>("save_docker_preferences", { preferences }),
   openTerminal: (id: string, containerId: string, shell: string, cols: number, rows: number) =>
     command<void>("docker_terminal_open", { id, containerId, shell, cols, rows }),
+  retryConnection: () => command<void>("retry_docker_connection"),
 };
+
+export function dockerPoll(visible: boolean, intervalMs = 10_000) {
+  return (query: { state: { status: string } }) =>
+    visible && query.state.status !== "error" ? intervalMs : false;
+}

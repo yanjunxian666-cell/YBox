@@ -67,22 +67,17 @@ export function DockerOverview({
 
   if (overview.isLoading) {
     return (
-      <Modal
-        open
-        onOpenChange={() => undefined}
-        title="连接虚拟 Docker 环境"
-        description="正在检测 WSL Ubuntu 中的 Docker Engine，首次初始化或启动可能需要稍等片刻。"
-        className="max-w-md"
-        showClose={false}
-      >
-        <p role="status" className="flex items-center gap-3 rounded-xl border border-border bg-panel-subtle px-4 py-3.5 text-xs text-muted-foreground">
-          <LoaderCircle className="size-5 shrink-0 animate-spin text-primary" />
-          <span className="min-w-0 space-y-1">
-            <span className="block text-sm font-medium text-foreground">正在连接虚拟 Docker 环境…</span>
-            <span className="block">正在自动启动或连接 WSL 虚拟 Docker 环境，请稍候。</span>
-          </span>
-        </p>
-      </Modal>
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1180px] p-4">
+          <p role="status" className="flex items-center gap-3 rounded-xl border border-border bg-panel px-4 py-3.5 text-xs text-muted-foreground">
+            <LoaderCircle className="size-5 shrink-0 animate-spin text-primary" />
+            <span className="min-w-0 space-y-1">
+              <span className="block text-sm font-medium text-foreground">正在连接虚拟 Docker 环境…</span>
+              <span className="block">正在自动启动或连接 WSL 虚拟 Docker 环境，请稍候。此期间仍可切换功能或打开连接设置。</span>
+            </span>
+          </p>
+        </div>
+      </div>
     );
   }
 
@@ -97,7 +92,11 @@ export function DockerOverview({
               <p className="mt-1 text-muted-foreground">请在「连接设置」中初始化并启动 WSL 虚拟 Docker 环境，或配置自定义 Docker 端点。</p>
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => void overview.refetch()}>
+              <Button variant="secondary" size="sm" onClick={() => {
+                void dockerApi.retryConnection().catch(() => undefined).then(() => {
+                  void overview.refetch();
+                });
+              }}>
                 <RefreshCw className="size-3.5" />重试
               </Button>
               <Button variant="secondary" size="sm" onClick={onOpenSettings}>

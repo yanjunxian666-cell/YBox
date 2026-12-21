@@ -10,7 +10,8 @@ import { Input, Textarea } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { cn, formatBytes } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
-import { dockerApi, type DockerBuildResult, type DockerImage } from "./docker-api";
+import { dockerApi, dockerPoll, type DockerBuildResult, type DockerImage } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
 import { copyText, errorText, formatUnixTime, shortId } from "./utils";
 
 export function splitImageLabel(label: string): [string, string] {
@@ -583,7 +584,7 @@ export function DockerImages({ visible }: { visible: boolean }) {
     queryFn: dockerApi.images,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const remove = useMutation({
@@ -655,7 +656,7 @@ export function DockerImages({ visible }: { visible: boolean }) {
               className="h-9 pl-8"
             />
           </div>
-          <Button variant="secondary" size="sm" disabled={!native || images.isFetching} onClick={() => void images.refetch()}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={() => void images.refetch()}>
             <RefreshCw className={cn("size-3.5", images.isFetching && "animate-spin")} />刷新
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setPullOpen(true)}>
@@ -676,16 +677,14 @@ export function DockerImages({ visible }: { visible: boolean }) {
           </Button>
         </div>
 
-        {images.isError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-            <p className="break-all">无法读取 Docker 镜像：{errorText(images.error)}</p>
-            <Button variant="secondary" size="sm" onClick={() => void images.refetch()}>重试</Button>
-          </div>
-        ) : images.isLoading ? (
+        {images.isError && (
+          <DockerQueryNotice error={images.error} label="Docker 镜像" onRetry={() => void images.refetch()} />
+        )}
+        {!images.data && images.isLoading ? (
           <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />正在读取镜像…
           </p>
-        ) : filtered.length === 0 ? (
+        ) : !images.data ? null : filtered.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-panel px-4 py-10 text-center text-xs text-muted-foreground">
             {list.length === 0 ? "当前 Docker 环境没有镜像，可以拉取或构建镜像" : "没有匹配的镜像，请调整搜索条件"}
           </p>

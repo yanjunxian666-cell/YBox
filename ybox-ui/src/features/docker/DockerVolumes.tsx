@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { cn, formatBytes } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
-import { dockerApi, type DockerVolume } from "./docker-api";
+import { dockerApi, dockerPoll, type DockerVolume } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
 import { errorText, formatTime } from "./utils";
 
 function CreateVolumeDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -181,7 +182,7 @@ export function DockerVolumes({ visible }: { visible: boolean }) {
     queryFn: dockerApi.volumes,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const remove = useMutation({
@@ -256,7 +257,7 @@ export function DockerVolumes({ visible }: { visible: boolean }) {
               className="h-9 pl-8"
             />
           </div>
-          <Button variant="secondary" size="sm" disabled={!native || volumes.isFetching} onClick={() => void volumes.refetch()}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={() => void volumes.refetch()}>
             <RefreshCw className={cn("size-3.5", volumes.isFetching && "animate-spin")} />刷新
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
@@ -274,16 +275,14 @@ export function DockerVolumes({ visible }: { visible: boolean }) {
           </Button>
         </div>
 
-        {volumes.isError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-            <p className="break-all">无法读取 Docker 卷：{errorText(volumes.error)}</p>
-            <Button variant="secondary" size="sm" onClick={() => void volumes.refetch()}>重试</Button>
-          </div>
-        ) : volumes.isLoading ? (
+        {volumes.isError && (
+          <DockerQueryNotice error={volumes.error} label="Docker 卷" onRetry={() => void volumes.refetch()} />
+        )}
+        {!volumes.data && volumes.isLoading ? (
           <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />正在读取数据卷…
           </p>
-        ) : filtered.length === 0 ? (
+        ) : !volumes.data ? null : filtered.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-panel px-4 py-10 text-center text-xs text-muted-foreground">
             {list.length === 0 ? "当前 Docker 环境没有数据卷" : "没有匹配的数据卷，请调整搜索条件"}
           </p>

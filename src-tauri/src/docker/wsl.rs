@@ -484,7 +484,7 @@ pub async fn control_wsl_docker(
         }
         _ => return Err("不支持的环境操作".into()),
     }
-    *state.connection.lock().await = None;
+    super::clear_docker_connection(&state).await;
     let transport = DockerTransport::Wsl {
         distro: distro.clone(),
         port: WSL_ENGINE_PORT,

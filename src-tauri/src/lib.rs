@@ -189,6 +189,7 @@ pub fn run() {
             docker::create_docker_volume,
             docker::remove_docker_volume,
             docker::get_docker_overview,
+            docker::retry_docker_connection,
             docker::get_docker_disk_usage,
             docker::list_wsl_distros,
             docker::get_wsl_docker_status,

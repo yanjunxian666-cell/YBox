@@ -14,7 +14,7 @@ import { DockerProjects } from "@/features/docker/DockerProjects";
 import { DockerSettingsModal } from "@/features/docker/DockerSettingsModal";
 import { DockerVolumes } from "@/features/docker/DockerVolumes";
 import { useDockerEvents } from "@/features/docker/useDockerEvents";
-import { dockerApi, type DockerView } from "@/features/docker/docker-api";
+import { dockerApi, dockerPoll, type DockerView } from "@/features/docker/docker-api";
 import { errorText } from "@/features/docker/utils";
 
 export type { DockerView } from "@/features/docker/docker-api";
@@ -62,7 +62,7 @@ export function DockerPage({
     retry: false,
     enabled: native && visible,
     refetchOnWindowFocus: false,
-    refetchInterval: visible ? 15000 : false,
+    refetchInterval: dockerPoll(visible, 15_000),
     refetchIntervalInBackground: false,
   });
   const connectionStatus = overview.isError
@@ -93,8 +93,12 @@ export function DockerPage({
           <Button
             variant="secondary"
             size="sm"
-            disabled={!native || fetching}
-            onClick={() => void queryClient.invalidateQueries({ queryKey: ["docker"] })}
+            disabled={!native}
+            onClick={() => {
+              void dockerApi.retryConnection().catch(() => undefined).then(() => {
+                void queryClient.invalidateQueries({ queryKey: ["docker"] });
+              });
+            }}
           >
             <RefreshCw className={cn("size-3.5", fetching && "animate-spin")} />刷新
           </Button>

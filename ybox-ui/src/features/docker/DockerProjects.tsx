@@ -28,6 +28,7 @@ import { isTauri } from "@/services/tauri";
 import { ContainerLogs } from "./ContainerLogs";
 import {
   dockerApi,
+  dockerPoll,
   type DockerAction,
   type DockerComposeAction,
   type DockerContainer,
@@ -35,6 +36,7 @@ import {
   type DockerNetwork,
   type DockerVolume,
 } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
 import {
   activeStates,
   runningStates,
@@ -511,7 +513,7 @@ export function DockerProjects({
     queryFn: dockerApi.list,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const images = useQuery({
@@ -519,7 +521,7 @@ export function DockerProjects({
     queryFn: dockerApi.images,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const volumes = useQuery({
@@ -527,7 +529,7 @@ export function DockerProjects({
     queryFn: dockerApi.volumes,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const networks = useQuery({
@@ -535,7 +537,7 @@ export function DockerProjects({
     queryFn: dockerApi.networks,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
 
@@ -729,7 +731,7 @@ export function DockerProjects({
               className="h-9 pl-8"
             />
           </div>
-          <Button variant="secondary" size="sm" disabled={!native || refreshing} onClick={refreshAll}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={refreshAll}>
             <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />刷新项目
           </Button>
         </div>
@@ -741,19 +743,19 @@ export function DockerProjects({
           </div>
         )}
 
-        {containers.isError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-            <div className="min-w-0">
-              <p className="break-words">无法读取 Docker 容器：{errorText(containers.error)}</p>
-              <p className="mt-1 text-muted-foreground">请确认 WSL Ubuntu 可用，并在「连接设置」中初始化或启动虚拟 Docker 环境。</p>
-            </div>
-            <Button variant="secondary" size="sm" onClick={() => void containers.refetch()}>重试</Button>
-          </div>
-        ) : containers.isLoading ? (
+        {containers.isError && (
+          <DockerQueryNotice
+            error={containers.error}
+            label="Docker 容器"
+            hint="请确认 WSL Ubuntu 可用，并在「连接设置」中初始化或启动虚拟 Docker 环境。"
+            onRetry={() => void containers.refetch()}
+          />
+        )}
+        {!containers.data && containers.isLoading ? (
           <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />正在识别项目环境…
           </p>
-        ) : !hasAnyGroup ? (
+        ) : !containers.data ? null : !hasAnyGroup ? (
           <div className="rounded-xl border border-dashed border-border bg-panel px-6 py-10 text-center">
             <FolderGit2 className="mx-auto size-8 text-muted-foreground/70" />
             <h2 className="mt-2 text-sm font-semibold">尚未检测到项目环境</h2>
@@ -761,7 +763,7 @@ export function DockerProjects({
               在项目目录执行 <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">docker compose up -d</code> 后，
               YBox 会自动通过 Compose 标签识别项目并展示其容器、镜像、数据卷与网络。
             </p>
-            <Button variant="secondary" size="sm" className="mt-3" disabled={!native || refreshing} onClick={refreshAll}>
+            <Button variant="secondary" size="sm" className="mt-3" disabled={!native} onClick={refreshAll}>
               <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />刷新项目
             </Button>
           </div>

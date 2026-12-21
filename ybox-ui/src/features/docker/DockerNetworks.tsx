@@ -8,7 +8,8 @@ import { Input, Select } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
-import { dockerApi, type DockerNetwork } from "./docker-api";
+import { dockerApi, dockerPoll, type DockerNetwork } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
 import { errorText, formatTime, shortId } from "./utils";
 
 const builtinNetworks = new Set(["bridge", "host", "none"]);
@@ -257,7 +258,7 @@ export function DockerNetworks({ visible }: { visible: boolean }) {
     queryFn: dockerApi.networks,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const remove = useMutation({
@@ -331,7 +332,7 @@ export function DockerNetworks({ visible }: { visible: boolean }) {
               className="h-9 pl-8"
             />
           </div>
-          <Button variant="secondary" size="sm" disabled={!native || networks.isFetching} onClick={() => void networks.refetch()}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={() => void networks.refetch()}>
             <RefreshCw className={cn("size-3.5", networks.isFetching && "animate-spin")} />刷新
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
@@ -349,16 +350,14 @@ export function DockerNetworks({ visible }: { visible: boolean }) {
           </Button>
         </div>
 
-        {networks.isError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-            <p className="break-all">无法读取 Docker 网络：{errorText(networks.error)}</p>
-            <Button variant="secondary" size="sm" onClick={() => void networks.refetch()}>重试</Button>
-          </div>
-        ) : networks.isLoading ? (
+        {networks.isError && (
+          <DockerQueryNotice error={networks.error} label="Docker 网络" onRetry={() => void networks.refetch()} />
+        )}
+        {!networks.data && networks.isLoading ? (
           <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />正在读取网络…
           </p>
-        ) : filtered.length === 0 ? (
+        ) : !networks.data ? null : filtered.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-panel px-4 py-10 text-center text-xs text-muted-foreground">
             {list.length === 0 ? "当前 Docker 环境没有网络" : "没有匹配的网络，请调整搜索条件"}
           </p>

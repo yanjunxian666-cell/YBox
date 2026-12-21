@@ -38,6 +38,7 @@ const MAX_LOG_LENGTH: usize = 512 * 1024;
 const MAX_LOG_SESSIONS: usize = 12;
 const MAX_PULL_SECONDS: u64 = 600;
 const CONNECTION_TTL: Duration = Duration::from_secs(10);
+const CONNECT_FAILURE_TTL: Duration = Duration::from_secs(12);
 const EVENT_FILTERS: &str = r#"{"type":["container","image","network","volume"]}"#;
 const LOG_READ_WAIT: Duration = Duration::from_secs(1);
 const WSL_ENGINE_PORT: u16 = 23750;
@@ -361,7 +362,14 @@ async fn open_socket(transport: &DockerTransport, limit: Duration) -> Result<Soc
                     Err(format!("连接 WSL 虚拟 Docker 引擎端口 {port} 超时"))
                 }
                 Err(ConnectError::Io(error)) => {
-                    Err(format!("无法连接 WSL 虚拟 Docker 引擎端口 {port}：{error}"))
+                    let detail = if error.raw_os_error() == Some(10061) {
+                        "引擎没有在监听，可能尚未启动".to_owned()
+                    } else {
+                        error.to_string()
+                    };
+                    Err(format!(
+                        "无法连接 WSL 虚拟 Docker 引擎端口 {port}：{detail}"
+                    ))
                 }
             }
         }
@@ -676,6 +684,8 @@ fn load_preferences(storage: &Storage) -> DockerPreferences {
 #[derive(Default)]
 pub struct DockerState {
     connection: Mutex<Option<(DockerConnection, Instant)>>,
+    connect_failure: Mutex<Option<(String, Instant)>>,
+    connect_gate: Mutex<()>,
     logs: StdMutex<HashMap<String, Arc<LogSession>>>,
     pull: StdMutex<Option<CancellationToken>>,
     build: StdMutex<Option<CancellationToken>>,
@@ -723,39 +733,81 @@ pub fn cancel_docker_build_image(state: State<'_, DockerState>) -> Result<(), St
     Ok(())
 }
 
+async fn fresh_connection(state: &DockerState) -> Option<DockerConnection> {
+    let cached = state.connection.lock().await;
+    let (connection, checked_at) = cached.as_ref()?;
+    (checked_at.elapsed() < CONNECTION_TTL).then(|| connection.clone())
+}
+
+async fn recent_connection_failure(state: &DockerState) -> Option<String> {
+    let cached = state.connect_failure.lock().await;
+    let (message, failed_at) = cached.as_ref()?;
+    (failed_at.elapsed() < CONNECT_FAILURE_TTL).then(|| message.clone())
+}
+
+pub(super) async fn clear_docker_connection(state: &DockerState) {
+    *state.connection.lock().await = None;
+    *state.connect_failure.lock().await = None;
+}
+
 async fn docker_connection(
     storage: &Storage,
     state: &DockerState,
 ) -> Result<DockerConnection, String> {
-    let mut cached = state.connection.lock().await;
-    if let Some((connection, checked_at)) = cached.as_ref() {
-        if checked_at.elapsed() < CONNECTION_TTL {
-            return Ok(connection.clone());
-        }
+    if let Some(connection) = fresh_connection(state).await {
+        return Ok(connection);
     }
-    if let Some((transport, source)) = cached
-        .as_ref()
-        .map(|(connection, _)| (connection.transport.clone(), connection.source.clone()))
-    {
+    if let Some(message) = recent_connection_failure(state).await {
+        return Err(message);
+    }
+    // 同一时间只允许一个连接检查。其他页面不等待启动过程，避免操作被卡住。
+    let Ok(_gate) = state.connect_gate.try_lock() else {
+        return Err("正在连接虚拟 Docker 环境，请稍候。可以先切换其他功能或打开连接设置。".into());
+    };
+    if let Some(connection) = fresh_connection(state).await {
+        return Ok(connection);
+    }
+    let previous = {
+        let cached = state.connection.lock().await;
+        cached
+            .as_ref()
+            .map(|(connection, _)| (connection.transport.clone(), connection.source.clone()))
+    };
+    if let Some((transport, source)) = previous {
         match negotiate(&transport).await {
             Ok(mut fresh) => {
                 fresh.source = source;
                 let snapshot = fresh.clone();
-                *cached = Some((fresh, Instant::now()));
+                *state.connection.lock().await = Some((fresh, Instant::now()));
+                *state.connect_failure.lock().await = None;
                 return Ok(snapshot);
             }
-            Err(_) => *cached = None,
+            Err(_) => *state.connection.lock().await = None,
         }
     }
+    match open_preferred_connection(storage, state).await {
+        Ok(connection) => {
+            *state.connection.lock().await = Some((connection.clone(), Instant::now()));
+            *state.connect_failure.lock().await = None;
+            Ok(connection)
+        }
+        Err(error) => {
+            *state.connect_failure.lock().await = Some((error.clone(), Instant::now()));
+            Err(error)
+        }
+    }
+}
+
+async fn open_preferred_connection(
+    storage: &Storage,
+    state: &DockerState,
+) -> Result<DockerConnection, String> {
     let preferences = load_preferences(storage);
     let mode = preferences.effective_mode();
     let mut failures = Vec::new();
     if matches!(mode, "wsl" | "auto") {
         match wsl_connection(state, preferences.wsl_distro.as_deref()).await {
-            Ok(connection) => {
-                *cached = Some((connection.clone(), Instant::now()));
-                return Ok(connection);
-            }
+            Ok(connection) => return Ok(connection),
             Err(error) => failures.push(format!("WSL 虚拟环境：{error}")),
         }
     }
@@ -779,7 +831,6 @@ async fn docker_connection(
                 match negotiate(&transport).await {
                     Ok(mut connection) => {
                         connection.source = source;
-                        *cached = Some((connection.clone(), Instant::now()));
                         return Ok(connection);
                     }
                     Err(error) => failures.push(format!("{}：{error}", transport.label())),
@@ -798,6 +849,12 @@ async fn docker_connection(
         "请确认虚拟 Docker 环境或 Docker 服务已启动，或在「连接设置」中选择正确的模式"
     };
     Err(format!("无法连接 Docker 环境。{hint}。{detail}"))
+}
+
+#[tauri::command]
+pub async fn retry_docker_connection(state: State<'_, DockerState>) -> Result<(), String> {
+    clear_docker_connection(&state).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -858,7 +915,7 @@ pub async fn save_docker_preferences(
     storage
         .set_setting(SETTINGS_KEY, &value)
         .map_err(|error| error.to_string())?;
-    *state.connection.lock().await = None;
+    clear_docker_connection(&state).await;
     let same_wsl_environment = matches!(previous.effective_mode(), "wsl" | "auto")
         && previous.effective_mode() == stored.effective_mode()
         && previous.wsl_distro == stored.wsl_distro;

@@ -10,7 +10,8 @@ import { isTauri } from "@/services/tauri";
 import { ContainerLogs } from "./ContainerLogs";
 import { ContainerDetail } from "./ContainerDetail";
 import { CreateContainerDialog } from "./CreateContainerDialog";
-import { dockerApi, type DockerAction, type DockerContainer } from "./docker-api";
+import { dockerApi, dockerPoll, type DockerAction, type DockerContainer } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
 import { activeStates, containerName, containerState, copyText, errorText, runningStates, stateLabels, stateTone } from "./utils";
 
 const actionLabels: Record<DockerAction, string> = {
@@ -54,7 +55,7 @@ export function ContainersView({
     queryFn: dockerApi.list,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
 
@@ -248,7 +249,7 @@ export function ContainersView({
               className="h-9 pl-8"
             />
           </div>
-          <Button variant="secondary" size="sm" disabled={!native || containers.isFetching} onClick={() => void containers.refetch()}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={() => void containers.refetch()}>
             <RefreshCw className={cn("size-3.5", containers.isFetching && "animate-spin")} />刷新列表
           </Button>
           <Button variant="secondary" size="sm" disabled={!native} onClick={() => setCreateOpen(true)}>
@@ -315,19 +316,19 @@ export function ContainersView({
           </div>
         )}
 
-        {containers.isError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-            <div className="min-w-0">
-              <p className="break-words">无法读取 Docker 容器：{errorText(containers.error)}</p>
-              <p className="mt-1 text-muted-foreground">请确认 WSL Ubuntu 可用，并在「连接设置」中初始化或启动虚拟 Docker 环境，或选择正确的自定义端点。</p>
-            </div>
-            <Button variant="secondary" size="sm" onClick={() => void containers.refetch()}>重试</Button>
-          </div>
-        ) : containers.isLoading ? (
+        {containers.isError && (
+          <DockerQueryNotice
+            error={containers.error}
+            label="Docker 容器"
+            hint="请确认 WSL Ubuntu 可用，并在「连接设置」中初始化或启动虚拟 Docker 环境，或选择正确的自定义端点。"
+            onRetry={() => void containers.refetch()}
+          />
+        )}
+        {!containers.data && containers.isLoading ? (
           <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />正在读取容器…
           </p>
-        ) : filtered.length === 0 ? (
+        ) : !containers.data ? null : filtered.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-panel px-4 py-10 text-center text-xs text-muted-foreground">
             {list.length === 0 ? "当前 Docker 环境没有容器" : "没有匹配的容器，请调整筛选或搜索条件"}
           </p>

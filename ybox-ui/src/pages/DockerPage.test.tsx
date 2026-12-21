@@ -67,6 +67,7 @@ vi.mock("@/features/docker/docker-api", () => ({
     createVolume: vi.fn(),
     removeVolume: vi.fn(),
     overview: vi.fn(),
+    retryConnection: vi.fn(async () => undefined),
     diskUsage: vi.fn(),
     startEvents: vi.fn(),
     stopEvents: vi.fn(),
@@ -77,6 +78,8 @@ vi.mock("@/features/docker/docker-api", () => ({
     savePreferences: vi.fn(),
     openTerminal: vi.fn(),
   },
+  dockerPoll: (visible: boolean, intervalMs = 10_000) => (query: { state: { status: string } }) =>
+    visible && query.state.status !== "error" ? intervalMs : false,
 }));
 
 const containers: DockerContainer[] = [
@@ -412,19 +415,22 @@ describe("DockerPage 概览与导航", () => {
     expect(dockerApi.list).toHaveBeenCalled();
   });
 
-  it("连接虚拟 Docker 环境时以加载弹窗提示", async () => {
+  it("连接虚拟 Docker 环境时提示加载且不阻挡页面操作", async () => {
     let resolveOverview!: (value: DockerOverview) => void;
     vi.mocked(dockerApi.overview).mockImplementationOnce(
       () => new Promise<DockerOverview>((resolve) => { resolveOverview = resolve; }),
     );
+    const user = userEvent.setup();
     renderPage();
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("正在连接虚拟 Docker 环境…")).toBeInTheDocument();
-    expect(within(dialog).getByRole("status")).toHaveTextContent("正在自动启动或连接 WSL 虚拟 Docker 环境");
-    expect(within(dialog).queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await screen.findByText("正在连接虚拟 Docker 环境…")).toBeInTheDocument();
+    expect(screen.getByText(/正在自动启动或连接 WSL 虚拟 Docker 环境/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "连接设置" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "容器" }));
+    expect(screen.getByRole("button", { name: "容器" })).toHaveAttribute("aria-current", "page");
     await act(async () => { resolveOverview(overviewData); });
+    await user.click(screen.getByRole("button", { name: "概览" }));
     expect(await screen.findByText("引擎信息")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("展示 Docker 不可用错误并支持重试", async () => {

@@ -6,8 +6,9 @@ import { Select } from "@/components/ui/Input";
 import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { ContainerLogs } from "./ContainerLogs";
-import { dockerApi } from "./docker-api";
-import { containerName, errorText } from "./utils";
+import { dockerApi, dockerPoll } from "./docker-api";
+import { DockerQueryNotice } from "./DockerQueryNotice";
+import { containerName } from "./utils";
 
 export function DockerLogsView({ visible }: { visible: boolean }) {
   const native = isTauri();
@@ -17,7 +18,7 @@ export function DockerLogsView({ visible }: { visible: boolean }) {
     queryFn: dockerApi.list,
     retry: false,
     enabled: native && visible,
-    refetchInterval: visible && native ? 10000 : false,
+    refetchInterval: dockerPoll(visible && native),
     refetchIntervalInBackground: false,
   });
   const list = containers.data ?? [];
@@ -43,22 +44,21 @@ export function DockerLogsView({ visible }: { visible: boolean }) {
               ))}
             </Select>
           </label>
-          <Button variant="secondary" size="sm" disabled={!native || containers.isFetching} onClick={() => void containers.refetch()}>
+          <Button variant="secondary" size="sm" disabled={!native} onClick={() => void containers.refetch()}>
             <RefreshCw className={cn("size-3.5", containers.isFetching && "animate-spin")} />刷新容器
           </Button>
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1100px] p-4">
-          {containers.isError ? (
-            <div role="alert" className="rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-xs text-danger">
-              无法读取 Docker 容器：{errorText(containers.error)}
-            </div>
-          ) : containers.isLoading ? (
+          {containers.isError && (
+            <DockerQueryNotice error={containers.error} label="Docker 容器" onRetry={() => void containers.refetch()} />
+          )}
+          {!containers.data && containers.isLoading ? (
             <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-panel px-4 py-6 text-xs text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin" />正在读取容器…
             </p>
-          ) : list.length === 0 ? (
+          ) : !containers.data ? null : list.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border bg-panel px-4 py-10 text-center text-xs text-muted-foreground">
               当前 Docker 环境没有容器
             </p>
