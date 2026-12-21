@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) async fn container_tty(connection: &DockerConnection, container_id: &str) -> Result<bool, String> {
+pub(super) async fn container_tty(
+    connection: &DockerConnection,
+    container_id: &str,
+) -> Result<bool, String> {
     let inspect: Value = connection
         .get_json(&format!("/containers/{container_id}/json"), &[])
         .await?;

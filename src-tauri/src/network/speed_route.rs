@@ -27,8 +27,7 @@ impl Path {
         if self.via_proxy {
             return;
         }
-        if let Some(ip) =
-            source.or_else(|| peer.and_then(crate::testing::http_tools::route_source))
+        if let Some(ip) = source.or_else(|| peer.and_then(crate::testing::http_tools::route_source))
         {
             if let Some(name) = crate::network::live::route_name(ip).await {
                 self.label = format!("系统路由 · {name}");

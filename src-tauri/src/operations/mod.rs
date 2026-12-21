@@ -301,7 +301,8 @@ async fn request_metadata(
             "请输入不含用户名和密码的 HTTP 或 HTTPS 地址".into()
         });
     }
-    let destination = crate::testing::http_tools::checked_destination(&target, allow_private).await?;
+    let destination =
+        crate::testing::http_tools::checked_destination(&target, allow_private).await?;
     let connect = format!("::{}", destination);
     let mut format = "%{http_code}\n%{time_total}\n";
     if inspect_certificate {

@@ -1038,7 +1038,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires an isolated local PostgreSQL database"]
+    #[cfg(feature = "live-tests")]
     async fn postgres_readonly_and_generated_key() -> anyhow::Result<()> {
         sqlx::any::install_default_drivers();
         let mut stored = stored_connection(DatabaseType::Postgres, "postgres".into());
@@ -1102,6 +1102,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "live-tests")]
     async fn fixture_rows(
         sessions: &Mutex<SessionManager>,
         connection_id: &str,
@@ -1136,7 +1137,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the isolated two-database MySQL fixture"]
+    #[cfg(feature = "live-tests")]
     async fn mysql_database_connections_are_independent() {
         let first = "ybox_type_fixture";
         let second = "ybox_type_fixture_switch";

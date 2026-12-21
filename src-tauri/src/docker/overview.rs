@@ -203,6 +203,7 @@ pub(super) fn validate_shell(raw: Option<&str>) -> Result<String, String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn docker_terminal_open(
     terminals: State<'_, Terminals>,
     storage: State<'_, Storage>,

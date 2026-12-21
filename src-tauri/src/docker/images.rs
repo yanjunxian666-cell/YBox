@@ -90,7 +90,7 @@ pub async fn list_docker_images(
             }
         })
         .collect();
-    images.sort_by(|a, b| b.created.cmp(&a.created));
+    images.sort_by_key(|image| std::cmp::Reverse(image.created));
     Ok(images)
 }
 
@@ -135,9 +135,14 @@ pub async fn tag_docker_image(
             || !tag
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            || !tag.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
+            || !tag
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric())
         {
-            return Err("镜像标签只能包含字母、数字、点、下划线与连字符，且以字母或数字开头".into());
+            return Err(
+                "镜像标签只能包含字母、数字、点、下划线与连字符，且以字母或数字开头".into(),
+            );
         }
     }
     let reference = match tag.as_deref() {
@@ -435,17 +440,6 @@ impl DockerCli {
             }
         }
     }
-
-    fn is_wsl(&self) -> bool {
-        matches!(self, DockerCli::Wsl { .. })
-    }
-
-    /// Compose sub-command arguments; WSL runs the plugin inside Ubuntu.
-    fn compose_args(&self, args: &[String]) -> Vec<String> {
-        let mut all = vec!["compose".to_owned()];
-        all.extend(args.iter().cloned());
-        all
-    }
 }
 
 /// Compose CLI arguments already include the `compose` sub-command prefix.
@@ -456,7 +450,10 @@ pub(super) fn compose_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
-pub(super) async fn active_docker_cli(storage: &Storage, state: &DockerState) -> Result<DockerCli, String> {
+pub(super) async fn active_docker_cli(
+    storage: &Storage,
+    state: &DockerState,
+) -> Result<DockerCli, String> {
     let connection = docker_connection(storage, state).await?;
     match connection.transport {
         DockerTransport::Wsl { distro, .. } => Ok(DockerCli::Wsl { distro }),

@@ -485,9 +485,8 @@ pub async fn inspect_docker_container(
 }
 
 /// Container actions accepted by `docker_container_action`.
-pub(super) const SUPPORTED_CONTAINER_ACTIONS: [&str; 6] = [
-    "start", "stop", "restart", "remove", "pause", "unpause",
-];
+pub(super) const SUPPORTED_CONTAINER_ACTIONS: [&str; 6] =
+    ["start", "stop", "restart", "remove", "pause", "unpause"];
 
 #[tauri::command]
 pub async fn docker_container_action(
@@ -558,7 +557,9 @@ pub(super) fn validate_container_name(raw: &str) -> Result<String, String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
     {
-        return Err("容器名称需为 1-128 位字母、数字、点、下划线或连字符，且以字母或数字开头".into());
+        return Err(
+            "容器名称需为 1-128 位字母、数字、点、下划线或连字符，且以字母或数字开头".into(),
+        );
     }
     Ok(value.to_owned())
 }
@@ -843,7 +844,9 @@ fn validate_volume_mounts(raw: &[String]) -> Result<Vec<String>, String> {
     if raw.len() > 50 {
         return Err("挂载最多 50 条".into());
     }
-    raw.iter().map(|value| validate_volume_mount(value)).collect()
+    raw.iter()
+        .map(|value| validate_volume_mount(value))
+        .collect()
 }
 
 /// Validate a `KEY=VALUE` environment entry.
@@ -872,7 +875,9 @@ fn validate_environment(raw: &[String]) -> Result<Vec<String>, String> {
     if raw.len() > 100 {
         return Err("环境变量最多 100 条".into());
     }
-    raw.iter().map(|value| validate_environment_entry(value)).collect()
+    raw.iter()
+        .map(|value| validate_environment_entry(value))
+        .collect()
 }
 
 /// Validate a container command argument.
@@ -891,7 +896,9 @@ fn validate_command(raw: &[String]) -> Result<Vec<String>, String> {
     if raw.len() > 50 {
         return Err("启动命令参数过多".into());
     }
-    raw.iter().map(|value| validate_command_argument(value)).collect()
+    raw.iter()
+        .map(|value| validate_command_argument(value))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -999,7 +1006,12 @@ pub async fn create_docker_container(
     request: DockerContainerRequest,
 ) -> Result<String, String> {
     let image = validate_image_reference(&request.image)?;
-    let name = match request.name.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    let name = match request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(value) => Some(validate_container_name(value)?),
         None => None,
     };
@@ -1014,7 +1026,12 @@ pub async fn create_docker_container(
         request.memory_swap,
         request.pids_limit,
     )?;
-    let restart = match request.restart.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    let restart = match request
+        .restart
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some("no") | Some("always") | Some("on-failure") | Some("unless-stopped") => {
             Some(request.restart.as_deref().unwrap().trim().to_owned())
         }
@@ -1051,7 +1068,10 @@ pub async fn create_docker_container(
 
     let mut labels = serde_json::Map::new();
     if let Some(project) = compose_project.as_deref() {
-        labels.insert(COMPOSE_PROJECT_LABEL.to_owned(), Value::String(project.to_owned()));
+        labels.insert(
+            COMPOSE_PROJECT_LABEL.to_owned(),
+            Value::String(project.to_owned()),
+        );
     }
     if let Some(service) = compose_service.as_deref() {
         labels.insert(
@@ -1062,10 +1082,7 @@ pub async fn create_docker_container(
 
     let mut host_config = serde_json::Map::new();
     if let Some(restart) = restart.as_deref() {
-        host_config.insert(
-            "RestartPolicy".to_owned(),
-            json!({ "Name": restart }),
-        );
+        host_config.insert("RestartPolicy".to_owned(), json!({ "Name": restart }));
     }
     if request.auto_remove.unwrap_or(false) {
         host_config.insert("AutoRemove".to_owned(), Value::Bool(true));
@@ -1164,9 +1181,7 @@ pub async fn prune_docker_resources(
     let connection = docker_connection(&storage, &state).await?;
     let mut report = String::new();
     if containers.unwrap_or(false) {
-        let response = connection
-            .post_json("/containers/prune", json!({}))
-            .await?;
+        let response = connection.post_json("/containers/prune", json!({})).await?;
         report.push_str(&summarize_prune(&response, "容器"));
     }
     if images.unwrap_or(false) {

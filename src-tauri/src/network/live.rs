@@ -437,7 +437,7 @@ mod tests {
         assert!(result.is_err());
     }
     #[tokio::test]
-    #[ignore = "requires network access"]
+    #[cfg(feature = "live-tests")]
     async fn live_wifi_dns() {
         let rows = network_adapters().await.unwrap();
         for row in rows.iter().filter(|r| r.kind == "Wi-Fi") {

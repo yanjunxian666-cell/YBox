@@ -41,8 +41,10 @@ pub(super) fn is_docker_desktop_distro(name: &str) -> bool {
 pub(super) fn decode_wsl_list(bytes: &[u8]) -> Vec<String> {
     let text = if bytes.iter().take(64).any(|byte| *byte == 0) {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -92,8 +94,10 @@ pub(super) fn summarize_wsl_error(output: &WslScriptOutput) -> String {
 pub(super) fn decode_wsl_bytes(bytes: &[u8]) -> String {
     let text = if bytes.iter().take(64).any(|byte| *byte == 0) {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -292,7 +296,10 @@ pkill -x dockerd 2>/dev/null || true
 echo YBOX_WSL_DOCKER_STOPPED
 "#;
 
-pub(super) async fn ensure_wsl_docker_engine(distro: &str, force_restart: bool) -> Result<(), String> {
+pub(super) async fn ensure_wsl_docker_engine(
+    distro: &str,
+    force_restart: bool,
+) -> Result<(), String> {
     let output = run_wsl_script(
         distro,
         &wsl_prepare_script(force_restart),
@@ -355,7 +362,10 @@ pub struct WslDockerStatus {
     error: Option<String>,
 }
 
-pub(super) async fn wsl_status_for(preferred: Option<&str>, stopped_manually: bool) -> WslDockerStatus {
+pub(super) async fn wsl_status_for(
+    preferred: Option<&str>,
+    stopped_manually: bool,
+) -> WslDockerStatus {
     let distros = match list_wsl_distros_all().await {
         Ok(distros) => distros,
         Err(error) => {

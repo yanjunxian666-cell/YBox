@@ -283,15 +283,12 @@ fn localizes_common_network_errors() {
 #[test]
 fn extracts_html_title_and_entities() {
     assert_eq!(
-        extract_html_title(
-            "<html><head><title>  Example &amp; Demo\n Page </title></head></html>"
-        )
-        .as_deref(),
+        extract_html_title("<html><head><title>  Example &amp; Demo\n Page </title></head></html>")
+            .as_deref(),
         Some("Example & Demo Page")
     );
     assert_eq!(
-        extract_html_title("<HTML><TITLE lang=\"zh\">测试 &lt;标题&gt;</TITLE></HTML>")
-            .as_deref(),
+        extract_html_title("<HTML><TITLE lang=\"zh\">测试 &lt;标题&gt;</TITLE></HTML>").as_deref(),
         Some("测试 <标题>")
     );
     assert_eq!(
@@ -962,9 +959,7 @@ async fn https_never_replays_path_over_plain_http_and_dual_respects_checks() {
     .await
     .unwrap();
     let result = result.unwrap();
-    assert!(
-        result.http.endpoint.skipped && result.dual_stack.unwrap().ipv4.unwrap().http.skipped
-    );
+    assert!(result.http.endpoint.skipped && result.dual_stack.unwrap().ipv4.unwrap().http.skipped);
 }
 
 #[tokio::test]
@@ -1054,7 +1049,7 @@ async fn reports_dual_stack_families() {
 }
 
 #[tokio::test]
-#[ignore = "requires internet access"]
+#[cfg(feature = "live-tests")]
 async fn live_probe_example() {
     let options = ProbeOptions::from_args(
         Some(8000),

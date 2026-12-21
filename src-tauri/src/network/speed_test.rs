@@ -1116,7 +1116,7 @@ mod tests {
         .is_err());
     }
     #[tokio::test]
-    #[ignore = "requires internet"]
+    #[cfg(feature = "live-tests")]
     async fn live_region_and_load() {
         let route = Route {
             mode: Mode::System,
@@ -1138,7 +1138,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires native IPv6 internet"]
+    #[cfg(feature = "live-tests")]
     async fn live_ipv6_only() {
         let route = Route {
             mode: Mode::System,
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires configured system proxy with internet access"]
+    #[cfg(feature = "live-tests")]
     async fn live_system_proxy() {
         let route = Route {
             mode: Mode::Proxy,
@@ -1192,30 +1192,31 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires internet access"]
+    #[cfg(feature = "live-tests")]
     async fn live_default() {
         live(SpeedTestNode::Domestic, STANDARD).await;
     }
 
     #[tokio::test]
-    #[ignore = "requires internet access"]
+    #[cfg(feature = "live-tests")]
     async fn live_cloudflare() {
         live(SpeedTestNode::Overseas, STANDARD).await;
     }
 
     #[tokio::test]
-    #[ignore = "requires internet access"]
+    #[cfg(feature = "live-tests")]
     async fn live_default_lite() {
         live(SpeedTestNode::Domestic, LITE).await;
     }
 
+    #[cfg(feature = "live-tests")]
     async fn live(node: SpeedTestNode, plan: SamplePlan) {
         live_on(node, plan, None).await;
     }
 
     #[cfg(windows)]
     #[tokio::test]
-    #[ignore = "requires internet access and a default IPv4 interface"]
+    #[cfg(feature = "live-tests")]
     async fn live_bound_adapter() {
         let rows = crate::network::live::network_adapters().await.unwrap();
         let value = serde_json::to_value(rows).unwrap();
@@ -1233,6 +1234,7 @@ mod tests {
         live_on(SpeedTestNode::Domestic, LITE, Some(ip)).await;
     }
 
+    #[cfg(feature = "live-tests")]
     async fn live_on(node: SpeedTestNode, plan: SamplePlan, source: Option<IpAddr>) {
         let (latency, down, up) = node.profile();
         let source = Route {

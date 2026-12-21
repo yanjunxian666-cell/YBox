@@ -8,7 +8,7 @@ mod postgres_rows;
 mod query;
 mod sqlite;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "live-tests"))]
 pub use query::execute_sql;
 pub use query::{execute_sql_cancellable, parse_statements, StatementKind};
 
@@ -16,7 +16,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlx::any::{AnyConnectOptions, AnyRow};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-#[cfg(test)]
+#[cfg(all(test, feature = "live-tests"))]
 use sqlx::Connection;
 use sqlx::{
     Column, Database, Encode, Executor, IntoArguments, MySqlPool, Row, Type, TypeInfo, ValueRef,
@@ -193,7 +193,7 @@ impl DatabasePool {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "live-tests"))]
     pub async fn select_mysql_database(
         &self,
         database: &str,

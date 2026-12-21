@@ -50,6 +50,7 @@ pub(super) fn decode(row: &MySqlRow, index: usize) -> AppResult<Value> {
 #[cfg(test)]
 mod tests {
     use crate::db::{integer_value, MAX_SAFE_INTEGER};
+    #[cfg(feature = "live-tests")]
     use crate::{
         db::{self, mysql_connection_url},
         models::{
@@ -59,6 +60,7 @@ mod tests {
         },
     };
     use serde_json::json;
+    #[cfg(feature = "live-tests")]
     use std::collections::BTreeMap;
 
     #[test]
@@ -89,6 +91,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "live-tests")]
     fn fixture_connection(database: &str, readonly: bool) -> (StoredConnection, String) {
         let password = std::env::var("YBOX_MYSQL_TEST_PASSWORD").expect("fixture password");
         let stored = StoredConnection {
@@ -115,7 +118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the isolated ybox_type_fixture MySQL server"]
+    #[cfg(feature = "live-tests")]
     async fn reads_advertisements_with_mysql_native_types() {
         let (stored, password) = fixture_connection("ybox_type_fixture", true);
         let database = stored.database.clone();
@@ -253,7 +256,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires write access to the isolated ybox_type_fixture_switch MySQL database"]
+    #[cfg(feature = "live-tests")]
     async fn writes_and_deletes_rows_with_mysql_native_pool() -> anyhow::Result<()> {
         let (stored, password) = fixture_connection("ybox_type_fixture_switch", false);
         let pool = db::build_pool(&stored, Some(&password), stored.readonly).await?;

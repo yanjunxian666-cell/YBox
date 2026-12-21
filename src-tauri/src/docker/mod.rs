@@ -338,11 +338,11 @@ async fn open_socket(transport: &DockerTransport, limit: Duration) -> Result<Soc
         DockerTransport::NamedPipe { .. } => Err("当前系统不支持 Windows 命名管道".into()),
         #[cfg(unix)]
         DockerTransport::UnixSocket { path } => {
-            match connect_with_retry(attempt_timeout, || tokio::net::UnixStream::connect(path)).await {
+            match connect_with_retry(attempt_timeout, || tokio::net::UnixStream::connect(path))
+                .await
+            {
                 Ok(stream) => Ok(Socket::Unix(stream)),
-                Err(ConnectError::Timeout) => {
-                    Err(format!("连接 Docker Unix Socket {path} 超时"))
-                }
+                Err(ConnectError::Timeout) => Err(format!("连接 Docker Unix Socket {path} 超时")),
                 Err(ConnectError::Io(error)) => {
                     Err(format!("无法连接 Docker Unix Socket {path}：{error}"))
                 }
@@ -874,10 +874,10 @@ mod images;
 mod logs;
 mod networks;
 mod overview;
-mod volumes;
-mod wsl;
 #[cfg(test)]
 mod tests;
+mod volumes;
+mod wsl;
 
 pub use containers::*;
 pub use events::*;

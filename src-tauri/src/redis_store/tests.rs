@@ -68,7 +68,7 @@ fn policy_separates_agent_readonly_and_console() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated Redis fixture"]
+#[cfg(feature = "live-tests")]
 async fn isolated_redis() -> Result<()> {
     let profile = Profile {
         id: Uuid::new_v4().to_string(),

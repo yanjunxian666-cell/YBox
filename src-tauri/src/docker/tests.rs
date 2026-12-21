@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -46,10 +45,16 @@ fn validates_container_ids_names_and_shells() {
     assert!(validate_hex_id("../../etc", "网络").is_err());
 
     for action in ["start", "stop", "restart", "remove", "pause", "unpause"] {
-        assert!(SUPPORTED_CONTAINER_ACTIONS.contains(&action), "{action} 应被支持");
+        assert!(
+            SUPPORTED_CONTAINER_ACTIONS.contains(&action),
+            "{action} 应被支持"
+        );
     }
     for action in ["kill", "exec", "pause-all", ""] {
-        assert!(!SUPPORTED_CONTAINER_ACTIONS.contains(&action), "{action} 不应被支持");
+        assert!(
+            !SUPPORTED_CONTAINER_ACTIONS.contains(&action),
+            "{action} 不应被支持"
+        );
     }
 
     assert_eq!(validate_network_name("app_net-1").unwrap(), "app_net-1");
@@ -141,10 +146,7 @@ fn maps_engine_container_payload() {
             networks: Some(HashMap::from([("bridge".into(), json!({}))])),
         }),
         labels: HashMap::from([
-            (
-                "com.docker.compose.project".into(),
-                "backend".into(),
-            ),
+            ("com.docker.compose.project".into(), "backend".into()),
             ("com.docker.compose.service".into(), "web".into()),
             (
                 "com.docker.compose.project.working_dir".into(),
@@ -247,7 +249,10 @@ fn summarizes_inspect_with_masked_environment() {
     assert_eq!(summary["composeProject"], "backend");
     assert_eq!(summary["composeService"], "web");
     assert_eq!(summary["composeWorkingDir"], "/srv/backend");
-    assert_eq!(summary["composeConfigFiles"], "/srv/backend/docker-compose.yml");
+    assert_eq!(
+        summary["composeConfigFiles"],
+        "/srv/backend/docker-compose.yml"
+    );
     assert_eq!(summary["status"], "running");
     assert_eq!(summary["health"], "healthy");
     assert_eq!(summary["running"], true);
@@ -406,7 +411,10 @@ fn summarizes_network_volume_and_disk_payloads() {
     assert_eq!(detail.ipam.len(), 2);
     assert_eq!(detail.ipam[0].subnet, "172.30.0.0/16");
     assert_eq!(detail.ipam[1].gateway, "fd00::1");
-    assert_eq!(detail.labels, vec![("com.docker.compose.project".into(), "backend".into())]);
+    assert_eq!(
+        detail.labels,
+        vec![("com.docker.compose.project".into(), "backend".into())]
+    );
     assert_eq!(
         detail.options,
         vec![("com.docker.network.bridge.name".into(), "docker1".into())]
@@ -433,12 +441,7 @@ fn summarizes_network_volume_and_disk_payloads() {
         "Warnings": null
     }))
     .unwrap();
-    let volumes: Vec<DockerVolume> = list
-        .volumes
-        .unwrap()
-        .into_iter()
-        .map(map_volume)
-        .collect();
+    let volumes: Vec<DockerVolume> = list.volumes.unwrap().into_iter().map(map_volume).collect();
     assert_eq!(volumes[0].name, "pgdata");
     assert_eq!(volumes[0].size, Some(1234));
     assert_eq!(volumes[0].ref_count, Some(2));
@@ -558,9 +561,8 @@ fn validates_compose_projects_and_builds_arguments() {
     .unwrap();
     let script = prepared.stdin_data.unwrap();
     assert!(script.contains("cd '/mnt/c/project'"));
-    assert!(script.contains(
-        "exec /usr/bin/docker 'compose' '--project-name' 'backend' 'up' '--detach'"
-    ));
+    assert!(script
+        .contains("exec /usr/bin/docker 'compose' '--project-name' 'backend' 'up' '--detach'"));
 }
 
 #[test]
@@ -596,7 +598,9 @@ fn validates_container_creation_inputs() {
 
 #[tokio::test]
 async fn opens_wsl_tcp_socket_and_wraps_connect_errors() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let port = listener.local_addr().unwrap().port();
     let accept = tokio::spawn(async move {
         let _ = listener.accept().await;
@@ -613,7 +617,9 @@ async fn opens_wsl_tcp_socket_and_wraps_connect_errors() {
     drop(socket);
     let _ = accept.await;
 
-    let probe = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let probe = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let closed_port = probe.local_addr().unwrap().port();
     drop(probe);
     let error = open_socket(
@@ -715,8 +721,14 @@ fn validates_container_resource_limits() {
     assert!(validate_container_resources(None, None, Some(6_291_456), None, None).is_ok());
     assert!(validate_container_resources(None, None, None, Some(1_048_576), None).is_err());
     assert!(validate_container_resources(None, None, None, Some(-1), None).is_err());
-    assert!(validate_container_resources(None, None, Some(100_000_000), Some(50_000_000), None).is_err());
-    assert!(validate_container_resources(None, None, Some(100_000_000), Some(100_000_000), None).is_ok());
+    assert!(
+        validate_container_resources(None, None, Some(100_000_000), Some(50_000_000), None)
+            .is_err()
+    );
+    assert!(
+        validate_container_resources(None, None, Some(100_000_000), Some(100_000_000), None)
+            .is_ok()
+    );
     assert!(validate_container_resources(None, None, None, None, Some(-1)).is_err());
 }
 
@@ -760,12 +772,10 @@ fn builds_container_update_payloads_by_engine_mode() {
         "MemorySwap": 0,
         "PidsLimit": 0
     }));
-    let payload = build_container_update_payload(
-        &update_request(json!({ "nanoCpus": 500_000_000 })),
-        &quota,
-    )
-    .unwrap()
-    .unwrap();
+    let payload =
+        build_container_update_payload(&update_request(json!({ "nanoCpus": 500_000_000 })), &quota)
+            .unwrap()
+            .unwrap();
     assert_eq!(payload["CpuQuota"], 50_000);
     assert_eq!(payload["CpuPeriod"], 100_000);
     assert!(payload.get("NanoCpus").is_none());
@@ -802,12 +812,9 @@ fn builds_container_update_payloads_by_engine_mode() {
     .unwrap()
     .unwrap();
     assert_eq!(payload["NanoCpus"], 1_500_000_000i64);
-    let payload = build_container_update_payload(
-        &update_request(json!({ "nanoCpus": 0 })),
-        &nano,
-    )
-    .unwrap()
-    .unwrap();
+    let payload = build_container_update_payload(&update_request(json!({ "nanoCpus": 0 })), &nano)
+        .unwrap()
+        .unwrap();
     assert_eq!(payload["CpuQuota"], -1);
 
     let cleared_nano = inspect_with_host_config(json!({
@@ -843,12 +850,11 @@ fn builds_container_update_payloads_by_engine_mode() {
     .unwrap()
     .unwrap();
     assert_eq!(payload["NanoCpus"], 2_000_000_000i64);
-    assert!(build_container_update_payload(
-        &update_request(json!({ "nanoCpus": 0 })),
-        &unlimited
-    )
-    .unwrap()
-    .is_none());
+    assert!(
+        build_container_update_payload(&update_request(json!({ "nanoCpus": 0 })), &unlimited)
+            .unwrap()
+            .is_none()
+    );
 
     let memory = inspect_with_host_config(json!({
         "Memory": 536_870_912,
@@ -862,20 +868,15 @@ fn builds_container_update_payloads_by_engine_mode() {
     .unwrap();
     assert_eq!(payload["Memory"], 268_435_456);
     assert_eq!(payload["MemorySwap"], -1);
-    let payload = build_container_update_payload(
-        &update_request(json!({ "memory": 268_435_456 })),
-        &memory,
-    )
-    .unwrap()
-    .unwrap();
+    let payload =
+        build_container_update_payload(&update_request(json!({ "memory": 268_435_456 })), &memory)
+            .unwrap()
+            .unwrap();
     assert_eq!(payload["Memory"], 268_435_456);
     assert_eq!(payload["MemorySwap"], 1_073_741_824);
-    let payload = build_container_update_payload(
-        &update_request(json!({ "memory": 0 })),
-        &memory,
-    )
-    .unwrap()
-    .unwrap();
+    let payload = build_container_update_payload(&update_request(json!({ "memory": 0 })), &memory)
+        .unwrap()
+        .unwrap();
     assert_eq!(payload["Memory"], 9_223_372_036_854_771_712i64);
     assert_eq!(payload["MemorySwap"], 9_223_372_036_854_771_712i64);
     assert!(build_container_update_payload(
@@ -921,9 +922,11 @@ fn builds_container_update_payloads_by_engine_mode() {
     .unwrap();
     assert_eq!(payload["CpuShares"], 1024);
     assert_eq!(payload["PidsLimit"], -1);
-    assert!(build_container_update_payload(&update_request(json!({})), &unlimited)
-        .unwrap()
-        .is_none());
+    assert!(
+        build_container_update_payload(&update_request(json!({})), &unlimited)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -986,7 +989,7 @@ fn filters_wsl_localhost_proxy_warning() {
 }
 
 #[tokio::test]
-#[ignore = "requires a configured WSL Ubuntu Docker environment"]
+#[cfg(feature = "live-tests")]
 async fn smoke_wsl_engine_ping() {
     let state = DockerState::default();
     let connection = wsl_connection(&state, None).await.unwrap();
@@ -1069,9 +1072,7 @@ fn summarizes_docker_events_and_skips_terminal_noise() {
         "Actor": { "ID": "abc123" }
     }))
     .is_none());
-    assert!(
-        summarize_docker_event(&json!({ "Type": "container", "Action": "resize" })).is_none()
-    );
+    assert!(summarize_docker_event(&json!({ "Type": "container", "Action": "resize" })).is_none());
     assert!(summarize_docker_event(&json!({ "Action": "" })).is_none());
 }
 
@@ -1116,9 +1117,7 @@ async fn log_chunks_wait_for_notification_and_cancellation() {
     });
     let waiting_reader = waiting.clone();
     let pending =
-        tokio::spawn(
-            async move { read_log_chunk(&waiting_reader, Duration::from_secs(5)).await },
-        );
+        tokio::spawn(async move { read_log_chunk(&waiting_reader, Duration::from_secs(5)).await });
     tokio::time::sleep(Duration::from_millis(20)).await;
     waiting.cancelled.cancel();
     let cancelled = pending.await.unwrap();
@@ -1137,17 +1136,35 @@ fn rejects_trailing_separators_in_image_reference() {
 #[test]
 fn summarizes_prune_with_readable_space() {
     let images = json!({ "ImagesDeleted": [{ "Deleted": "sha256:a" }, { "Deleted": "sha256:b" }], "SpaceReclaimed": 1048576 });
-    assert_eq!(summarize_prune(&images, "镜像"), "已清理 2 个镜像，释放 1.0 MB。");
+    assert_eq!(
+        summarize_prune(&images, "镜像"),
+        "已清理 2 个镜像，释放 1.0 MB。"
+    );
     let containers = json!({ "ContainersDeleted": ["c1"], "SpaceReclaimed": 0 });
-    assert_eq!(summarize_prune(&containers, "容器"), "已清理 1 个容器，释放 0 B。");
+    assert_eq!(
+        summarize_prune(&containers, "容器"),
+        "已清理 1 个容器，释放 0 B。"
+    );
     let volumes = json!({ "VolumesDeleted": ["v1", "v2"], "SpaceReclaimed": 2048 });
-    assert_eq!(summarize_prune(&volumes, "数据卷"), "已清理 2 个数据卷，释放 2.0 KB。");
+    assert_eq!(
+        summarize_prune(&volumes, "数据卷"),
+        "已清理 2 个数据卷，释放 2.0 KB。"
+    );
     let networks = json!({ "NetworksDeleted": ["n1"] });
-    assert_eq!(summarize_prune(&networks, "网络"), "已清理 1 个网络，释放 0 B。");
+    assert_eq!(
+        summarize_prune(&networks, "网络"),
+        "已清理 1 个网络，释放 0 B。"
+    );
     let build_cache = json!({ "CachesDeleted": ["c1", "c2", "c3"], "SpaceReclaimed": 4096 });
-    assert_eq!(summarize_prune(&build_cache, "构建缓存"), "已清理 3 个构建缓存，释放 4.0 KB。");
+    assert_eq!(
+        summarize_prune(&build_cache, "构建缓存"),
+        "已清理 3 个构建缓存，释放 4.0 KB。"
+    );
     let empty = json!({});
-    assert_eq!(summarize_prune(&empty, "镜像"), "已清理 0 个镜像，释放 0 B。");
+    assert_eq!(
+        summarize_prune(&empty, "镜像"),
+        "已清理 0 个镜像，释放 0 B。"
+    );
     assert_eq!(format_bytes(512), "512 B");
     assert_eq!(format_bytes(1536), "1.5 KB");
     assert_eq!(format_bytes(1073741824), "1.0 GB");
@@ -1159,7 +1176,10 @@ fn builds_image_tag_query_parameters() {
         image_tag_query("my-registry/app", Some("v2")),
         vec![("repo", "my-registry/app"), ("tag", "v2")]
     );
-    assert_eq!(image_tag_query("my-registry/app", None), vec![("repo", "my-registry/app")]);
+    assert_eq!(
+        image_tag_query("my-registry/app", None),
+        vec![("repo", "my-registry/app")]
+    );
 }
 
 #[cfg(windows)]
@@ -1208,6 +1228,7 @@ fn normalizes_log_tails_and_relative_times() {
     assert_eq!(relative_time(100, 100 + 3 * 86_400), "3 天前");
 }
 
+#[cfg(feature = "live-tests")]
 async fn local_connection() -> DockerConnection {
     for (raw, source) in endpoint_candidates(None) {
         if let Ok(transport) = parse_transport(&raw) {
@@ -1221,7 +1242,7 @@ async fn local_connection() -> DockerConnection {
 }
 
 #[tokio::test]
-#[ignore = "requires a running local Docker engine"]
+#[cfg(feature = "live-tests")]
 async fn smoke_local_engine_read_only() {
     let connection = local_connection().await;
     let containers: Vec<RawContainer> = connection
@@ -1307,7 +1328,7 @@ async fn smoke_local_engine_read_only() {
 }
 
 #[tokio::test]
-#[ignore = "requires a running local Docker engine"]
+#[cfg(feature = "live-tests")]
 async fn smoke_local_engine_build_image() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -1348,7 +1369,7 @@ async fn smoke_local_engine_build_image() {
 }
 
 #[tokio::test]
-#[ignore = "requires a running local Docker engine"]
+#[cfg(feature = "live-tests")]
 async fn smoke_local_engine_temp_volume_and_network() {
     let connection = local_connection().await;
     let suffix = Uuid::new_v4().simple().to_string();

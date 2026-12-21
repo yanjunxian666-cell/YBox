@@ -45,14 +45,6 @@ pub struct HttpResponse {
     duration_ms: u64,
 }
 
-pub(crate) fn http_client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .tls_info(true)
-        .build()
-}
-
 fn allowed_address(ip: std::net::IpAddr, private: bool) -> bool {
     match ip.to_canonical() {
         std::net::IpAddr::V4(ip) => {

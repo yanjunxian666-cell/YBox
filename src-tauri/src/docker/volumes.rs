@@ -59,7 +59,9 @@ pub async fn inspect_docker_volume(
 ) -> Result<DockerVolumeDetail, String> {
     let name = validate_volume_name(&name)?;
     let connection = docker_connection(&storage, &state).await?;
-    let raw: RawVolume = connection.get_json(&format!("/volumes/{name}"), &[]).await?;
+    let raw: RawVolume = connection
+        .get_json(&format!("/volumes/{name}"), &[])
+        .await?;
     Ok(DockerVolumeDetail {
         compose_project: compose_project_from_labels(&raw.labels),
         name: raw.name,
@@ -126,7 +128,7 @@ pub async fn list_docker_volumes(
         .into_iter()
         .map(map_volume)
         .collect();
-    volumes.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    volumes.sort_by_key(|volume| volume.name.to_lowercase());
     Ok(volumes)
 }
 

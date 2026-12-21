@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires internet access"]
+    #[cfg(feature = "live-tests")]
     async fn looks_up_public_ip_info_live() {
         let info = lookup_ip_info(None, None, None).await.unwrap();
         assert!(!info.ip.is_empty());

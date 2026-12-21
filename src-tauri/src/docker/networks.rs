@@ -219,7 +219,7 @@ pub async fn list_docker_networks(
     let connection = docker_connection(&storage, &state).await?;
     let raw: Vec<RawNetwork> = connection.get_json("/networks", &[]).await?;
     let mut networks: Vec<DockerNetwork> = raw.into_iter().map(map_network).collect();
-    networks.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    networks.sort_by_key(|network| network.name.to_lowercase());
     Ok(networks)
 }
 
