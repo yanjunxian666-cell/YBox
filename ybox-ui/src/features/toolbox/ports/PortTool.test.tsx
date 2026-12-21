@@ -128,4 +128,16 @@ describe("PortTool", () => {
     expect(await screen.findByText("mysqld.exe")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("结束进程前说明同一进程占用的其他端口", async () => {
+    const user = userEvent.setup();
+    vi.mocked(portToolsApi.list).mockResolvedValue([
+      ...entries,
+      { port: 8081, process_name: "node.exe", pid: 24808, local_address: "0.0.0.0:8081", state: "LISTENING", protocol: "TCP" },
+    ]);
+    render(<PortTool />);
+    const nodeRow = (await screen.findByText(":8080")).closest("tr")!;
+    await user.click(within(nodeRow).getByRole("button", { name: /结束进程/ }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(":8081");
+  });
 });

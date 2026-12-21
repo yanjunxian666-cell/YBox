@@ -18,7 +18,6 @@ import {
   Plus,
   SquarePen,
   Table2,
-  Zap,
 } from "lucide-react";
 import type { DatabaseType, RecentTable, SqlHistoryEntry } from "../types/domain";
 import { Input, Select } from "../components/ui/Input";
@@ -176,7 +175,7 @@ export function HomePage({
   ];
 
   return (
-    <div className="@container h-full overflow-y-auto bg-panel">
+    <div className="@container h-full overflow-y-auto bg-background">
       <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-5 py-5 @min-[820px]:px-7 @min-[820px]:py-6">
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">
@@ -244,19 +243,19 @@ export function HomePage({
           </section>
         ) : (
           <>
-            <section aria-label="工作台统计" className="grid grid-cols-2 gap-2.5 @min-[720px]:grid-cols-4">
+            <section aria-label="工作台统计" className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border shadow-xs @min-[720px]:grid-cols-4">
               {stats.map(({ label, value, note, icon: Icon }) => (
-                <div key={label} role="group" aria-label={label} className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-panel px-3.5 py-3 shadow-xs">
+                <div key={label} role="group" aria-label={label} className="flex min-w-0 items-center gap-3 bg-panel px-4 py-3">
                   <span className={cn(
-                    "grid size-9 shrink-0 place-items-center rounded-lg",
+                    "grid size-8 shrink-0 place-items-center rounded-lg",
                     label === "已连接" && value ? "bg-success-soft text-success" : "bg-panel-subtle text-muted-foreground",
                   )}>
-                    <Icon size={16} />
+                    <Icon size={15} />
                   </span>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0">
                     <p className="truncate text-[11px] text-muted-foreground">{label}</p>
-                    <div className="mt-0.5 flex items-baseline gap-2">
-                      <strong className="text-xl font-semibold leading-6 tabular-nums">{value}</strong>
+                    <div className="mt-0.5 flex items-baseline gap-1.5">
+                      <strong className="text-lg font-semibold leading-none tabular-nums">{value}</strong>
                       {note && <span className="truncate text-[11px] text-muted-foreground" title={note}>{note}</span>}
                     </div>
                   </div>
@@ -264,12 +263,12 @@ export function HomePage({
               ))}
             </section>
 
-            <div className="grid items-start gap-4 @min-[760px]:grid-cols-[minmax(0,1.6fr)_minmax(290px,1fr)]">
-              <div className="flex min-w-0 flex-col gap-4">
-                <section aria-label="我的连接" className="min-w-0 overflow-hidden rounded-xl border border-border bg-panel shadow-xs">
-                  <div className="flex flex-wrap items-center gap-2 border-b border-border p-3.5">
+            <section className="overflow-hidden rounded-xl border border-border bg-panel shadow-xs">
+              <div className="grid items-stretch @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.9fr)] @min-[760px]:divide-x @min-[760px]:divide-border">
+                <div className="flex min-w-0 flex-col">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-3">
                     <h2 className="mr-auto text-sm font-semibold">我的连接</h2>
-                    <div className="relative min-w-32 flex-1 @min-[760px]:max-w-[230px]">
+                    <div className="relative min-w-32 flex-1 @min-[760px]:max-w-[220px]">
                       <Search size={14} className="pointer-events-none absolute top-2 left-2.5 text-muted-foreground" />
                       <Input type="text" aria-label="搜索连接" placeholder="名称、地址或库名" className="h-7.5 pr-7 pl-8"
                         value={query} onChange={e => setQuery(e.target.value)}
@@ -277,31 +276,31 @@ export function HomePage({
                       {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery("")}
                         className="absolute inset-y-0 right-0 px-2 text-muted-foreground hover:text-foreground"><X size={13} /></button>}
                     </div>
-                    <Select aria-label="筛选连接" value={scope} onChange={e => setScope(e.target.value)} className="h-7.5 w-24 text-xs">
-                      <option value="all">全部连接</option>
+                    <Select aria-label="筛选连接" value={scope} onChange={e => setScope(e.target.value)} className="h-7.5 w-[5.5rem] text-xs">
+                      <option value="all">全部</option>
                       <option value="online">在线</option>
                       <option value="sql">SQL</option>
                       <option value="redis">Redis</option>
                     </Select>
                   </div>
-                  <div className="max-h-[380px] divide-y divide-border overflow-y-auto">
+                  <div aria-label="我的连接" className="min-h-0 flex-1 divide-y divide-border">
                     {filtered.map(item => {
                       const selected = target?.kind === item.kind && target.id === item.id;
                       const busy = busyFor(item);
                       return (
-                        <div key={item.kind + ":" + item.id} className={cn("flex items-center gap-2 px-3.5 py-3 transition-colors",
-                          selected ? "bg-primary-soft/50" : "hover:bg-panel-subtle")}>
+                        <div key={item.kind + ":" + item.id} className={cn("flex items-center gap-2 px-3.5 py-2.5 transition-colors",
+                          selected ? "bg-primary-soft/40" : "hover:bg-panel-subtle")}>
                           <button type="button" aria-label={"选择连接 " + item.name} aria-pressed={selected}
                             disabled={!onSelect} onClick={() => onSelect?.(item)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                             <ConnectionIcon type={item.tone} connected={item.connected} />
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5">
                                 <span className="truncate text-[13px] font-semibold" title={item.name}>{item.name}</span>
-                                {selected && <span className="shrink-0 rounded bg-primary-soft px-1.5 text-[11px] text-primary">当前</span>}
+                                {selected && <span className="shrink-0 rounded bg-primary-soft px-1.5 py-px text-[11px] leading-4 text-primary">当前</span>}
                                 {item.readonly && <span className="shrink-0 text-[11px] text-warning">只读</span>}
                                 {item.connected && <span className="shrink-0 text-[11px] text-success">已连接</span>}
                               </span>
-                              <span className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+                              <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                                 <span className="shrink-0">{item.engine ?? engineLabels[item.tone]}</span>
                                 <span className="truncate font-mono" title={item.address}>{item.address}</span>
                                 {item.database && <span className="truncate" title={item.database}>{item.database}</span>}
@@ -311,7 +310,7 @@ export function HomePage({
                           <Button variant="ghost" size="icon-sm" title="编辑连接" aria-label={"编辑连接 " + item.name} onClick={() => onEdit(item)}>
                             <SquarePen size={14} />
                           </Button>
-                          <Button variant={selected ? "default" : "secondary"} size="sm" disabled={busy}
+                          <Button variant="secondary" size="sm" disabled={busy}
                             aria-label={(item.connected ? "打开 " : "连接 ") + item.name} onClick={() => void onConnect(item)}>
                             {busy && <LoaderCircle className="size-3.5 animate-spin" />}
                             {busy ? "连接中…" : item.connected ? "打开" : "连接"}
@@ -324,98 +323,88 @@ export function HomePage({
                       <Button variant="ghost" size="sm" onClick={() => { setScope("all"); setQuery(""); }}>重置筛选</Button>
                     </div>}
                   </div>
-                </section>
-
-                <section className="@container rounded-xl border border-border bg-panel p-4 shadow-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="grid size-7 place-items-center rounded-lg bg-primary-soft text-primary">
-                        <Zap className="size-3.5" />
-                      </span>
-                      <div>
-                        <h2 className="text-sm font-semibold">快速新建</h2>
-                        <p className="text-[11px] text-muted-foreground">预选引擎，一步进入连接表单</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="打开连接类型选择"
-                      onClick={() => onNewConnection()}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      其他类型与 URI 导入
-                      <ArrowRight className="size-3.5" />
-                    </button>
-                  </div>
-                  <div className="mt-3 grid gap-2 @min-[490px]:grid-cols-3">
-                    {quickEngines.map((item) => (
+                  <div className="mt-auto border-t border-border bg-panel-subtle/40 p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold">快速新建</h3>
                       <button
-                        key={item.type}
                         type="button"
-                        aria-label={`新建 ${item.label} 连接`}
-                        onClick={() => onNewConnection(item.type)}
-                        className="group flex items-center gap-2 rounded-xl border border-border bg-panel-subtle/40 px-2.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-panel-subtle"
+                        aria-label="打开连接类型选择"
+                        onClick={() => onNewConnection()}
+                        className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <ConnectionIcon type={item.tone} size="md" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-medium">{item.label}</span>
-                          <span className="block truncate text-[10px] text-muted-foreground">{item.hint}</span>
-                        </span>
-                        <Plus className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+                        其他类型
+                        <ArrowRight className="size-3.5" />
                       </button>
-                    ))}
-                  </div>
-                </section>
-              </div>
-
-              <section aria-label="最近活动" className="min-w-0 overflow-hidden rounded-xl border border-border bg-panel shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3.5">
-                  <h2 className="flex items-center gap-2 text-sm font-semibold"><History size={15} />最近活动</h2>
-                  <Select aria-label="筛选最近活动" value={activity} onChange={e => setActivity(e.target.value)} className="h-7.5 w-24 text-xs">
-                    <option value="all">全部活动</option>
-                    <option value="table">数据表</option>
-                    <option value="sql">SQL 记录</option>
-                  </Select>
-                </div>
-                <div className="divide-y divide-border">
-                  {activities.map(row => {
-                    const table = row.type === "table" ? row.item : null;
-                    const sql = row.type === "sql" ? row.item : null;
-                    const title = row.type === "table" ? row.item.table : sqlPreview(row.item.sql);
-                    const location = table ? tableLocation(table) : [row.item.connection_name, row.item.database].filter(Boolean).join(" / ");
-                    const Icon = table ? Table2 : FileCode2;
-                    return (
-                      <button key={table ? JSON.stringify([table.connection_id, table.database, table.schema, table.table]) : sql?.id}
-                        type="button" disabled={table ? !onOpenRecentTable : !onOpenRecentSql}
-                        aria-label={table ? "打开最近表 " + title : "打开最近 SQL " + title.slice(0,40)}
-                        onClick={() => row.type === "table" ? void onOpenRecentTable?.(row.item) : void onOpenRecentSql?.(row.item)}
-                        className="flex w-full min-w-0 items-start gap-2.5 px-3.5 py-3 text-left transition-colors enabled:hover:bg-panel-subtle">
-                        <Icon size={15} className={cn("mt-0.5 shrink-0", table ? "text-primary" : "text-muted-foreground")} />
-                        <span className="min-w-0 flex-1">
-                          <span className={cn("block truncate text-xs font-medium", sql && "font-mono")} title={title}>{title}</span>
-                          <span className="mt-1 block truncate text-[11px] text-muted-foreground" title={location}>{location}</span>
-                        </span>
-                        <span className="shrink-0 text-right text-[11px] text-muted-foreground">
-                          <time dateTime={row.at}>{relativeTime(row.at)}</time>
-                          {sql && <span className={cn("mt-1 block tabular-nums", sql.status === "error" && "text-danger")}>
-                            {sql.status === "error" ? "执行失败" : sql.duration_ms + " ms"}
-                          </span>}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {!activities.length && (
-                    <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-xs leading-5 text-muted-foreground">
-                      <span className="mb-1 grid size-10 place-items-center rounded-xl bg-panel-subtle text-muted-foreground">
-                        <History size={18} />
-                      </span>
-                      {activity !== "sql" && <p>连接数据库并打开表后，最近访问会显示在这里。</p>}
-                      {activity !== "table" && <p>还没有执行记录，在 SQL 工作区查询后会显示在这里。</p>}
                     </div>
-                  )}
+                    <div className="grid gap-2 @min-[490px]:grid-cols-3">
+                      {quickEngines.map((item) => (
+                        <button
+                          key={item.type}
+                          type="button"
+                          aria-label={`新建 ${item.label} 连接`}
+                          onClick={() => onNewConnection(item.type)}
+                          className="group flex items-center gap-2 rounded-lg border border-border bg-panel px-2.5 py-2 text-left transition-colors hover:border-border-strong"
+                        >
+                          <ConnectionIcon type={item.tone} size="sm" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium">{item.label}</span>
+                            <span className="block truncate text-[10px] text-muted-foreground">{item.hint}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </section>
-            </div>
+
+                <div role="region" aria-label="最近活动" className="flex min-h-0 min-w-0 flex-col border-t border-border @min-[760px]:border-t-0">
+                  <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-3">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold"><History size={15} />最近活动</h2>
+                    <Select aria-label="筛选最近活动" value={activity} onChange={e => setActivity(e.target.value)} className="h-7.5 w-[5.5rem] text-xs">
+                      <option value="all">全部</option>
+                      <option value="table">数据表</option>
+                      <option value="sql">SQL</option>
+                    </Select>
+                  </div>
+                  <div className="max-h-[28rem] divide-y divide-border overflow-y-auto">
+                    {activities.map(row => {
+                      const table = row.type === "table" ? row.item : null;
+                      const sql = row.type === "sql" ? row.item : null;
+                      const title = row.type === "table" ? row.item.table : sqlPreview(row.item.sql);
+                      const location = table ? tableLocation(table) : [row.item.connection_name, row.item.database].filter(Boolean).join(" / ");
+                      const Icon = table ? Table2 : FileCode2;
+                      return (
+                        <button key={table ? JSON.stringify([table.connection_id, table.database, table.schema, table.table]) : sql?.id}
+                          type="button" disabled={table ? !onOpenRecentTable : !onOpenRecentSql}
+                          aria-label={table ? "打开最近表 " + title : "打开最近 SQL " + title.slice(0,40)}
+                          onClick={() => row.type === "table" ? void onOpenRecentTable?.(row.item) : void onOpenRecentSql?.(row.item)}
+                          className="flex w-full min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors enabled:hover:bg-panel-subtle">
+                          <Icon size={15} className={cn("shrink-0", table ? "text-primary" : "text-muted-foreground")} />
+                          <span className="min-w-0 flex-1">
+                            <span className={cn("block truncate text-xs font-medium", sql && "font-mono")} title={title}>{title}</span>
+                            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground" title={location}>{location}</span>
+                          </span>
+                          <span className="shrink-0 text-right text-[11px] text-muted-foreground">
+                            <time dateTime={row.at}>{relativeTime(row.at)}</time>
+                            {sql && <span className={cn("mt-0.5 block tabular-nums", sql.status === "error" && "text-danger")}>
+                              {sql.status === "error" ? "执行失败" : sql.duration_ms + " ms"}
+                            </span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {!activities.length && (
+                      <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-xs leading-5 text-muted-foreground">
+                        <span className="mb-1 grid size-10 place-items-center rounded-xl bg-panel-subtle text-muted-foreground">
+                          <History size={18} />
+                        </span>
+                        {activity !== "sql" && <p>连接数据库并打开表后，最近访问会显示在这里。</p>}
+                        {activity !== "table" && <p>还没有执行记录，在 SQL 工作区查询后会显示在这里。</p>}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
           </>
         )}
       </div>

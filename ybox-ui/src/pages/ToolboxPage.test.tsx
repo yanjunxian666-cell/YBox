@@ -209,6 +209,17 @@ describe("ToolboxPage", () => {
     }
   });
 
+  it("切换工具后保留地址生成器的选择", async () => {
+    const user = userEvent.setup();
+    render(<ToolboxPage />);
+    await user.click(screen.getByRole("button", { name: "地址生成器" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "国家/地区" }), "JP");
+    await user.click(screen.getByRole("button", { name: "二维码" }));
+    expect(screen.queryByRole("combobox", { name: "国家/地区" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "地址生成器" }));
+    expect(screen.getByRole("combobox", { name: "国家/地区" })).toHaveValue("JP");
+  });
+
   it("输入内容后实时生成二维码并可切换 PNG/SVG 格式", async () => {
     const user = userEvent.setup();
     render(<ToolboxPage />);

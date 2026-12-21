@@ -269,16 +269,23 @@ export function PortTool() {
         }
       >
         {pending && (
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-border bg-panel-subtle px-3.5 py-3 text-xs">
-            <dt className="text-muted-foreground">进程名</dt>
-            <dd className="font-medium">{pending.process_name}</dd>
-            <dt className="text-muted-foreground">PID</dt>
-            <dd className="font-mono">{pending.pid}</dd>
-            <dt className="text-muted-foreground">端口</dt>
-            <dd className="font-mono">:{pending.port}</dd>
-            <dt className="text-muted-foreground">本地地址</dt>
-            <dd className="break-all font-mono">{pending.local_address}</dd>
-          </dl>
+          <div className="space-y-3">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-border bg-panel-subtle px-3.5 py-3 text-xs">
+              <dt className="text-muted-foreground">进程名</dt>
+              <dd className="font-medium">{pending.process_name}</dd>
+              <dt className="text-muted-foreground">PID</dt>
+              <dd className="font-mono">{pending.pid}</dd>
+              <dt className="text-muted-foreground">端口</dt>
+              <dd className="font-mono">:{pending.port}</dd>
+              <dt className="text-muted-foreground">本地地址</dt>
+              <dd className="break-all font-mono">{pending.local_address}</dd>
+            </dl>
+            {ports.filter((item) => item.pid === pending.pid).length > 1 && (
+              <p className="text-xs leading-5 text-muted-foreground">
+                该进程还在监听{ports.filter((item) => item.pid === pending.pid && item.port !== pending.port).map((item) => `:${item.port}`).join("、")}，结束后这些端口会一起释放。
+              </p>
+            )}
+          </div>
         )}
       </Modal>
     </div>

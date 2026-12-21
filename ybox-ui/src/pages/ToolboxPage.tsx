@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Gauge, MapPin, Network, QrCode, Wrench } from "lucide-react";
 import { cn } from "../lib/utils";
 import { AddressGeneratorTool } from "@/features/toolbox/address/AddressGeneratorTool";
@@ -30,6 +30,10 @@ export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, sp
   useEffect(() => {
     if (active === "speed" && speedCommand) handledSpeedCommand.current = speedCommand.id;
   }, [active, speedCommand]);
+  const [visited, setVisited] = useState<ReadonlySet<ToolId>>(() => new Set([active]));
+  useEffect(() => {
+    setVisited((current) => current.has(active) ? current : new Set([...current, active]));
+  }, [active]);
   const setActive = (next: ToolId) => {
     if (onToolChange) onToolChange(next);
     else setLocal(next);
@@ -58,15 +62,30 @@ export function ToolboxPage({ tool, onToolChange, qrConfig, onQrConfigChange, sp
           ))}
         </nav>
       </header>
-      {active === "qrcode" ? (
-        <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} />
-      ) : active === "speed" ? (
-        <SpeedTestTool command={pending} />
-      ) : active === "ports" ? (
-        <PortTool />
-      ) : (
-        <AddressGeneratorTool />
+      {visited.has("qrcode") && (
+        <ToolPane active={active === "qrcode"}>
+          <QrCodeTool config={qrConfig} onConfigChange={onQrConfigChange} />
+        </ToolPane>
+      )}
+      {active === "speed" && (
+        <ToolPane active>
+          <SpeedTestTool command={pending} />
+        </ToolPane>
+      )}
+      {visited.has("ports") && (
+        <ToolPane active={active === "ports"}>
+          <PortTool />
+        </ToolPane>
+      )}
+      {visited.has("address") && (
+        <ToolPane active={active === "address"}>
+          <AddressGeneratorTool />
+        </ToolPane>
       )}
     </div>
   );
+}
+
+function ToolPane({ active, children }: { active: boolean; children: ReactNode }) {
+  return <div className={cn("min-h-0 flex-1", !active && "hidden")} hidden={active ? undefined : true}>{children}</div>;
 }
