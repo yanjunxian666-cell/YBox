@@ -171,7 +171,7 @@ export function evaluateCase(entry: SavedCase, outcome: Outcome): CaseResult {
 }
 
 export const caseExportFormat = "ybox-test-cases";
-const importedBodyTypes = ["none", "json", "text", "xml", "raw", "form-data", "urlencoded"] as const;
+const importedBodyTypes = ["none", "json", "merge-patch", "json-patch", "text", "xml", "raw", "form-data", "urlencoded"] as const;
 
 export function sanitizeTemplateDraft(draft: RequestDraft): RequestDraft {
   const rawUrl = draft.url.trim().split("#")[0];

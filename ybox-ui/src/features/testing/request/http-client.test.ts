@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, curlFromRequest, exportCurl, generateCode, importCurl, newDraft, parseRawRequest, type RequestDraft } from "./http-client";
+import { buildRequest, curlFromRequest, describeHttpResponse, exportCurl, generateCode, importCurl, newDraft, parseRawRequest, type RequestDraft } from "./http-client";
 
 function sample(overrides: Partial<RequestDraft> = {}): RequestDraft {
   return {
@@ -75,6 +75,43 @@ describe("request tools", () => {
     expect(buildRequest(draft).allow_private).toBe(true);
     expect(buildRequest({ ...draft, allowPrivate: undefined }).allow_private).toBe(true);
     expect(buildRequest({ ...draft, allowPrivate: false }).allow_private).toBe(false);
+  });
+
+  it("sends bodies only for methods that carry one", () => {
+    const withBody = { bodyType: "json" as const, body: "{\"a\":1}" };
+    for (const method of ["GET", "HEAD"] as const) {
+      const request = buildRequest(sample({ ...withBody, method }));
+      expect(request.body).toBeUndefined();
+      expect(request.headers.some(({ name }) => name.toLowerCase() === "content-type")).toBe(false);
+      expect(exportCurl(sample({ ...withBody, method }))).not.toContain("--data-raw");
+    }
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
+      const request = buildRequest(sample({ ...withBody, method }));
+      expect(request.body).toBe("{\"a\":1}");
+      expect(request.headers).toContainEqual({ name: "Content-Type", value: "application/json" });
+      expect(exportCurl(sample({ ...withBody, method }))).toContain(`curl -X ${method}`);
+      expect(exportCurl(sample({ ...withBody, method }))).toContain("--data-raw");
+    }
+  });
+
+  it("sends patch documents and an idempotency key for write methods", () => {
+    const patch = buildRequest(sample({
+      method: "PATCH",
+      bodyType: "merge-patch",
+      body: "{\"nickname\":\"Tom\",\"phone\":null}",
+      idempotencyKey: "order-1",
+    }));
+    expect(patch.headers).toContainEqual({ name: "Content-Type", value: "application/merge-patch+json" });
+    expect(patch.headers).toContainEqual({ name: "Idempotency-Key", value: "order-1" });
+    expect(buildRequest(sample({ method: "GET", idempotencyKey: "ignored" })).headers.some(({ name }) => name === "Idempotency-Key")).toBe(false);
+    expect(() => buildRequest(sample({ method: "PATCH", bodyType: "json-patch", body: "{\"op\":\"replace\"}" }))).toThrow("操作数组");
+  });
+
+  it("explains status codes that have no body or change the next request", () => {
+    const headers = [{ name: "Allow", value: "GET, HEAD" }, { name: "Location", value: "https://example.com/next" }];
+    expect(describeHttpResponse({ status: 204, status_text: "No Content", headers: [], body: "", bytes_received: 0, truncated: false, duration_ms: 1 })).toContain("204 表示处理成功，响应没有正文。");
+    expect(describeHttpResponse({ status: 405, status_text: "Method Not Allowed", headers, body: "", bytes_received: 0, truncated: false, duration_ms: 1 }, "POST")[0]).toContain("GET, HEAD");
+    expect(describeHttpResponse({ status: 307, status_text: "Temporary Redirect", headers, body: "", bytes_received: 0, truncated: false, duration_ms: 1 }, "POST")[0]).toContain("保持原方法");
   });
 
   it("rejects invalid raw requests", () => {

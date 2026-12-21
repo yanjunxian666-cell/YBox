@@ -4,9 +4,16 @@ import { readTestingSection } from "./testing-storage";
 
 export const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 export type HttpMethod = (typeof methods)[number];
+
+/** GET 与 HEAD 不发送请求体；其余方法在设置了请求体时发送。 */
+export function methodSendsBody(method: HttpMethod): boolean {
+  return method !== "GET" && method !== "HEAD";
+}
 export const bodyTypes = [
   { value: "none", label: "无" },
   { value: "json", label: "JSON" },
+  { value: "merge-patch", label: "JSON Merge Patch" },
+  { value: "json-patch", label: "JSON Patch" },
   { value: "text", label: "Text" },
   { value: "xml", label: "XML" },
   { value: "raw", label: "Raw" },
@@ -60,6 +67,7 @@ export interface RequestDraft {
   password: string;
   authHeaderName?: string;
   timeoutSeconds: number;
+  idempotencyKey?: string;
   allowPrivate?: boolean;
 }
 
@@ -173,20 +181,43 @@ function multipartPayload(fields: Header[]): RequestPayload {
   };
 }
 
+function assertJsonDocument(body: string, kind: "json" | "merge-patch" | "json-patch") {
+  if (!body.trim()) throw new Error(kind === "json" ? "请求体不是有效的 JSON。" : "请填写 patch 文档。");
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    throw new Error(kind === "json-patch" ? "JSON Patch 不是有效的 JSON。" : kind === "merge-patch" ? "JSON Merge Patch 不是有效的 JSON。" : "请求体不是有效的 JSON。");
+  }
+  if (kind === "merge-patch" && (!value || typeof value !== "object" || Array.isArray(value))) {
+    throw new Error("JSON Merge Patch 必须是对象。null 表示删除字段，数组会整体替换。");
+  }
+  if (kind === "json-patch") {
+    if (!Array.isArray(value)) throw new Error("JSON Patch 必须是操作数组。");
+    const operations = new Set(["add", "remove", "replace", "move", "copy", "test"]);
+    for (const item of value) {
+      const operation = item as { op?: unknown; path?: unknown };
+      if (!operation || typeof operation !== "object" || !operations.has(String(operation.op)) || typeof operation.path !== "string") {
+        throw new Error("JSON Patch 的每一项都需要 op 和 path。");
+      }
+    }
+  }
+}
+
 function buildPayload(draft: RequestDraft): RequestPayload {
-  if (draft.method === "GET" || draft.method === "HEAD") return {};
+  if (!methodSendsBody(draft.method)) return {};
   switch (draft.bodyType) {
     case "none":
       return {};
     case "json":
-      if (draft.body.trim()) {
-        try {
-          JSON.parse(draft.body);
-        } catch {
-          throw new Error("请求体不是有效的 JSON。");
-        }
-      }
+      if (draft.body.trim()) assertJsonDocument(draft.body, "json");
       return { body: draft.body, contentType: "application/json" };
+    case "merge-patch":
+      assertJsonDocument(draft.body, "merge-patch");
+      return { body: draft.body, contentType: "application/merge-patch+json" };
+    case "json-patch":
+      assertJsonDocument(draft.body, "json-patch");
+      return { body: draft.body, contentType: "application/json-patch+json" };
     case "text":
       return { body: draft.body, contentType: "text/plain; charset=utf-8" };
     case "xml":
@@ -261,6 +292,13 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
     }
     headers.push(authHeader);
   }
+  const idempotencyKey = draft.idempotencyKey?.trim();
+  if (idempotencyKey && methodSendsBody(draft.method) && draft.method !== "OPTIONS") {
+    if (headers.some(({ name }) => name.toLowerCase() === "idempotency-key")) {
+      throw new Error("已设置 Idempotency-Key 请求头，请只保留一处。");
+    }
+    headers.push({ name: "Idempotency-Key", value: idempotencyKey });
+  }
   return {
     url: url.href,
     method: draft.method,
@@ -272,6 +310,47 @@ export function buildRequest(draft: RequestDraft): HttpRequest {
   };
 }
 
+export function describeHttpResponse(response: HttpResponse, method?: HttpMethod): string[] {
+  const header = (name: string) => response.headers.find((item) => item.name.toLowerCase() === name)?.value;
+  const notes: string[] = [];
+  const allow = header("allow");
+  const location = header("location");
+  if (method === "HEAD") {
+    const length = header("content-length");
+    notes.push(length
+      ? `HEAD 不返回响应正文。Content-Length ${length} 表示对应 GET 的大小。`
+      : "HEAD 不返回响应正文，请查看响应头中的类型、长度和缓存信息。");
+  }
+  if (method === "OPTIONS" && allow) {
+    notes.push(`目标允许的方法：${allow}。Allow 不代表当前凭据已经获权调用。`);
+  }
+  if (response.status === 204) notes.push("204 表示处理成功，响应没有正文。");
+  if (response.status === 304) notes.push("304 表示缓存仍有效，响应没有正文。");
+  if (response.status === 405) {
+    notes.push(allow ? `该方法不被允许。服务器声明允许：${allow}。` : "该方法不被目标资源允许。");
+  }
+  if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+    const guidance = response.status === 307 || response.status === 308
+      ? "307/308 应保持原方法。"
+      : response.status === 303
+        ? "303 的后续请求应使用 GET。"
+        : "301/302 的历史客户端可能把 POST 改成 GET。";
+    notes.push(location
+      ? `重定向到 ${location}。${guidance}当前客户端不自动跟随。`
+      : `这是重定向响应，但没有 Location。${guidance}`);
+  }
+  if (response.status === 412) notes.push("条件请求未满足，例如 If-Match 与当前版本不一致，资源未被修改。");
+  if (response.status === 429) {
+    const retry = header("retry-after");
+    notes.push(retry ? `请求被限流，建议 ${retry} 后再试。` : "请求被限流。");
+  }
+  const challenge = header("www-authenticate");
+  if (response.status === 401 && challenge) notes.push(`需要认证：${challenge}`);
+  const corsMethods = header("access-control-allow-methods");
+  if (method === "OPTIONS" && corsMethods) notes.push(`跨源预检允许的方法：${corsMethods}。`);
+  return notes;
+}
+
 export async function sendRequest(request: HttpRequest): Promise<HttpResponse> {
   if (isTauri()) return invoke<HttpResponse>("send_http_request", { request });
   const started = performance.now();
@@ -279,16 +358,17 @@ export async function sendRequest(request: HttpRequest): Promise<HttpResponse> {
     const payload = request.body_base64 === undefined
       ? request.body
       : Uint8Array.from(atob(request.body_base64), (character) => character.charCodeAt(0));
+    const sendsBody = methodSendsBody(request.method);
     const response = await fetch(request.url, {
       method: request.method,
       headers: request.headers.map(({ name, value }): [string, string] => [name, value]),
-      body: payload,
+      body: sendsBody ? payload : undefined,
       credentials: "omit",
       redirect: "manual",
       signal: AbortSignal.timeout(request.timeout_ms),
     });
     if (response.type === "opaqueredirect") throw new Error("浏览器未公开重定向响应，请在桌面应用中查看。");
-    const reader = response.body?.getReader();
+    const reader = request.method === "HEAD" ? undefined : response.body?.getReader();
     const decoder = new TextDecoder();
     let body = "";
     let bytes_received = 0;
@@ -458,7 +538,7 @@ export function curlFromRequest(request: HttpRequest): string {
   for (const header of request.headers) {
     lines.push(`  -H ${shellQuote(`${header.name}: ${header.value}`)}`);
   }
-  if (request.body !== undefined) {
+  if (request.body !== undefined && methodSendsBody(request.method)) {
     lines.push(`  --data-raw ${shellQuote(request.body)}`);
   }
   return lines.join(" \\\n");
@@ -480,7 +560,7 @@ export type CodeLanguage = "curl" | "fetch" | "python";
 export function generateCode(draft: RequestDraft, language: CodeLanguage): string {
   if (language === "curl") return exportCurl(draft);
   const request = buildRequest(draft);
-  const hasBody = request.body !== undefined;
+  const hasBody = request.body !== undefined && methodSendsBody(request.method);
   if (language === "fetch") {
     const headers = request.headers.map(({ name, value }) => `    ${JSON.stringify(name)}: ${JSON.stringify(value)},`).join("\n");
     const body = hasBody ? `\n  body: ${JSON.stringify(request.body)},` : "";
@@ -517,7 +597,9 @@ export function parseRawRequest(text: string): RequestDraft {
   let bodyFields: Field[] = [];
   let bodyText = body;
   if (body) {
-    if (contentType.includes("application/json")) bodyType = "json";
+    if (contentType.includes("json-patch")) bodyType = "json-patch";
+    else if (contentType.includes("merge-patch")) bodyType = "merge-patch";
+    else if (contentType.includes("application/json")) bodyType = "json";
     else if (contentType.includes("xml")) bodyType = "xml";
     else if (contentType.includes("x-www-form-urlencoded")) {
       bodyType = "urlencoded";

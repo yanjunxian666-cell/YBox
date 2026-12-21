@@ -333,6 +333,10 @@ pub(crate) fn request_body(
     Ok(Some(bytes))
 }
 
+pub(crate) fn allows_request_body(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD)
+}
+
 #[tauri::command]
 pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     if request.url.len() > MAX_HTTP_URL_BYTES {
@@ -368,9 +372,11 @@ pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, Str
         .resolve(url.host_str().ok_or("缺少主机")?, destination)
         .build()
         .map_err(request_error)?;
-    let mut builder = client.request(method, url).headers(headers);
-    if let Some(body) = payload {
-        builder = builder.body(body);
+    let mut builder = client.request(method.clone(), url).headers(headers);
+    if allows_request_body(&method) {
+        if let Some(body) = payload {
+            builder = builder.body(body);
+        }
     }
     let started = Instant::now();
     let mut response = builder.send().await.map_err(request_error)?;
@@ -386,12 +392,15 @@ pub async fn send_http_request(request: HttpRequest) -> Result<HttpResponse, Str
         .collect();
     let mut body = Vec::new();
     let mut truncated = false;
-    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-        let remaining = MAX_HTTP_RESPONSE_BYTES - body.len();
-        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-        if chunk.len() > remaining {
-            truncated = true;
-            break;
+    // HEAD 的 Content-Length 表示对应 GET 的正文长度，响应本身没有正文。
+    if method != Method::HEAD {
+        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+            let remaining = MAX_HTTP_RESPONSE_BYTES - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            if chunk.len() > remaining {
+                truncated = true;
+                break;
+            }
         }
     }
 
@@ -464,6 +473,61 @@ mod tests {
         .unwrap();
         server.await.unwrap();
         assert_eq!(response.status, 204);
+    }
+
+    #[tokio::test]
+    async fn get_and_head_drop_request_bodies_and_head_keeps_the_response_empty() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for expected in ["GET", "HEAD"] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(expected), "{line}");
+                let mut saw_length = false;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let name = line.split(':').next().unwrap_or("");
+                    if name.eq_ignore_ascii_case("content-length") {
+                        saw_length = true;
+                    }
+                }
+                assert!(!saw_length, "{expected} 不应携带请求体");
+                let response: &[u8] = if expected == "HEAD" {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+                } else {
+                    b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                };
+                reader.get_mut().write_all(response).await.unwrap();
+            }
+        });
+        for method in ["GET", "HEAD"] {
+            let response = send_http_request(HttpRequest {
+                url: format!("http://{address}/item"),
+                method: method.into(),
+                headers: vec![],
+                body: Some("should-not-send".into()),
+                body_base64: None,
+                timeout_ms: 1_000,
+                allow_private: true,
+            })
+            .await
+            .unwrap();
+            assert!(response.body.is_empty(), "{method}");
+            if method == "HEAD" {
+                assert_eq!(response.status, 200);
+                assert!(response.headers.iter().any(|header| {
+                    header.name.eq_ignore_ascii_case("content-length") && header.value == "5"
+                }));
+            }
+        }
+        server.await.unwrap();
     }
 
     #[test]

@@ -15,7 +15,8 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::testing::http_tools::{
-    checked_destination, request_body, request_headers, HttpHeader, MAX_HTTP_URL_BYTES,
+    allows_request_body, checked_destination, request_body, request_headers, HttpHeader,
+    MAX_HTTP_URL_BYTES,
 };
 
 // This local benchmark has no target argument. It can only reach its own listener.
@@ -341,8 +342,10 @@ async fn measure_target(
         let mut builder = client
             .request(spec.method.clone(), spec.url.clone())
             .headers(spec.headers.clone());
-        if let Some(body) = &spec.body {
-            builder = builder.body(body.as_ref().clone());
+        if allows_request_body(&spec.method) {
+            if let Some(body) = &spec.body {
+                builder = builder.body(body.as_ref().clone());
+            }
         }
         let mut response = match builder.send().await {
             Ok(response) => response,
@@ -355,18 +358,20 @@ async fn measure_target(
             None
         };
         let mut received = 0usize;
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    received += chunk.len();
-                    if received >= TARGET_MAX_RESPONSE_BYTES {
+        if spec.method != Method::HEAD {
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        received += chunk.len();
+                        if received >= TARGET_MAX_RESPONSE_BYTES {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        error_message = Some(target_error(error));
                         break;
                     }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    error_message = Some(target_error(error));
-                    break;
                 }
             }
         }
@@ -415,7 +420,10 @@ async fn run_target(
         "OPTIONS" => Method::OPTIONS,
         _ => return Err("不支持此 HTTP 方法".to_owned()),
     };
-    let payload = request_body(request.body, request.body_base64)?;
+    let mut payload = request_body(request.body, request.body_base64)?;
+    if !allows_request_body(&method) {
+        payload = None;
+    }
     let headers = request_headers(request.headers)?;
     let options = validate_target_options(
         request.duration_ms,

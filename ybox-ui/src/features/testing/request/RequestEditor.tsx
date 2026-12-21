@@ -9,7 +9,7 @@ import { cn, downloadFile } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input, PasswordInput, Select, Textarea } from "@/components/ui/Input";
 import {
-  authTypes, bodyTypes, loadBodyFile, newField, type AuthType, type BodyType, type Field, type Header, type HttpMethod,
+  authTypes, bodyTypes, loadBodyFile, newField, describeHttpResponse, type AuthType, type BodyType, type Field, type Header, type HttpMethod,
   type HttpResponse, type RequestDraft,
 } from "./http-client";
 import { findResponseMatches, formatResponseJson, parseSetCookieHeaders, tokenizeJson, type JsonTokenKind } from "./request-response";
@@ -191,6 +191,14 @@ export function RequestDetails({ draft, update }: { draft: RequestDraft; update:
             <Select value={draft.timeoutSeconds} onChange={(event) => update({ timeoutSeconds: Number(event.target.value) })}>
               {[5, 10, 30, 60, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
             </Select>
+          </label>
+          <label className="grid max-w-md gap-2 px-4 pb-4 text-xs">
+            幂等键
+            <Input
+              value={draft.idempotencyKey ?? ""}
+              placeholder="仅 POST、PUT、PATCH、DELETE 会发送 Idempotency-Key"
+              onChange={(event) => update({ idempotencyKey: event.target.value })}
+            />
           </label></>
         )}
       </div>
@@ -203,6 +211,8 @@ function RequestBodyEditor({ draft, update }: { draft: RequestDraft; update: (pa
   const hasFields = draft.bodyType === "form-data" || draft.bodyType === "urlencoded";
   const placeholder = draft.bodyType === "json"
     ? '{\n  "key": "value"\n}'
+    : draft.bodyType === "merge-patch" ? '{\n  "nickname": "Tom",\n  "phone": null\n}'
+    : draft.bodyType === "json-patch" ? '[\n  {"op":"replace","path":"/nickname","value":"Tom"}\n]'
     : draft.bodyType === "xml" ? "<item>value</item>" : "输入请求体";
 
   const formatJson = () => {
@@ -241,12 +251,12 @@ function RequestBodyEditor({ draft, update }: { draft: RequestDraft; update: (pa
             </Dropdown.Content>
           </Dropdown.Portal>
         </Dropdown.Root>
-        {draft.bodyType === "json" && (
+        {(draft.bodyType === "json" || draft.bodyType === "merge-patch" || draft.bodyType === "json-patch") && (
           <Button size="sm" variant="ghost" className="ml-auto" disabled={!draft.body.trim()} onClick={formatJson}>格式化 JSON</Button>
         )}
       </div>
       {draft.bodyType !== "none" && (draft.method === "GET" || draft.method === "HEAD") && (
-        <p className="px-3 pb-3 text-xs text-muted-foreground">GET 和 HEAD 请求使用 URL 参数。</p>
+        <p className="px-3 pb-3 text-xs text-muted-foreground">GET 和 HEAD 不发送请求体，参数请放在 URL 中。POST、PUT、PATCH、DELETE 和 OPTIONS 会发送当前请求体。</p>
       )}
       {draft.bodyType === "none" && <div className="flex-1 content-center"><EmptyPanel>该请求没有 Body</EmptyPanel></div>}
       {hasFields && (
@@ -491,7 +501,7 @@ function RequestEmptyIllustration() {
   );
 }
 
-export function ResponsePanel({ result, error, loading }: { result?: HttpResponse; error?: string; loading?: boolean }) {
+export function ResponsePanel({ result, error, loading, method }: { result?: HttpResponse; error?: string; loading?: boolean; method?: HttpMethod }) {
   const [section, setSection] = useState<(typeof responseTabs)[number]["id"]>("body");
   const [bodyMode, setBodyMode] = useState<"pretty" | "raw">("pretty");
   const [wrapBody, setWrapBody] = useState(true);
@@ -640,6 +650,11 @@ export function ResponsePanel({ result, error, loading }: { result?: HttpRespons
           }}><ArrowDownToLine className="size-3.5" /></Button>
         </div>
       </div>
+      {describeHttpResponse(result, method).length > 0 && (
+        <ul className="shrink-0 space-y-1 border-b border-border bg-panel px-3 py-2 text-[11px] leading-5 text-muted-foreground">
+          {describeHttpResponse(result, method).map((note) => <li key={note}>{note}</li>)}
+        </ul>
+      )}
       <PanelTabs
         tabs={[
           responseTabs[0],

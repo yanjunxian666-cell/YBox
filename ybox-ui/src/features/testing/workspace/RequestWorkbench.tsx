@@ -222,7 +222,7 @@ export function RequestWorkbench({
       <RequestSplit
         focusResponse={focusResponse}
         request={<RequestDetails key={draft.id} draft={draft} update={onUpdate} />}
-        response={<ResponsePanel key={draft.id} result={result?.response} error={result?.error} loading={loadingId === draft.id} />}
+        response={<ResponsePanel key={draft.id} method={draft.method} result={result?.response} error={result?.error} loading={loadingId === draft.id} />}
       />
     </div>
   );
