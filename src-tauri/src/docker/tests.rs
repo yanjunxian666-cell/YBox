@@ -594,6 +594,41 @@ fn validates_container_creation_inputs() {
     assert!(validate_command_argument("bad\narg").is_err());
 }
 
+#[tokio::test]
+async fn opens_wsl_tcp_socket_and_wraps_connect_errors() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+    let socket = open_socket(
+        &DockerTransport::Wsl {
+            distro: "Ubuntu-22.04".into(),
+            port,
+        },
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap();
+    drop(socket);
+    let _ = accept.await;
+
+    let probe = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let closed_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let error = open_socket(
+        &DockerTransport::Wsl {
+            distro: "Ubuntu-22.04".into(),
+            port: closed_port,
+        },
+        Duration::from_secs(1),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.contains(&format!("端口 {closed_port}")));
+}
+
 #[test]
 fn validates_container_names() {
     assert!(validate_container_name("web").is_ok());

@@ -37,7 +37,8 @@ export function DockerOverview({
   const disk = useQuery({
     queryKey: ["docker", "disk-usage"],
     queryFn: dockerApi.diskUsage,
-    retry: false,
+    retry: 1,
+    retryDelay: 400,
     enabled: visible && Boolean(overview.data),
     staleTime: 15_000,
     refetchOnWindowFocus: false,

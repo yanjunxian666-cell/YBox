@@ -493,10 +493,13 @@ describe("DockerPage 概览与导航", () => {
 
   it("磁盘占用统计失败不影响概览并可单独重试", async () => {
     const user = userEvent.setup();
-    vi.mocked(dockerApi.diskUsage).mockRejectedValueOnce(new Error("system df timeout"));
+    vi.mocked(dockerApi.diskUsage)
+      .mockRejectedValueOnce(new Error("system df timeout"))
+      .mockRejectedValueOnce(new Error("system df timeout"));
     renderPage();
     expect(await screen.findByText("引擎信息")).toBeInTheDocument();
-    expect(await screen.findByText(/统计磁盘占用失败/)).toBeInTheDocument();
+    expect(await screen.findByText(/统计磁盘占用失败/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(dockerApi.diskUsage).toHaveBeenCalledTimes(2);
     expect(screen.getByText("29.1.3")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();

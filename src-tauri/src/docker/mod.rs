@@ -29,6 +29,9 @@ const SETTINGS_KEY: &str = "docker_preferences";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_ATTEMPTS: usize = 2;
+const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BUILD_OUTPUT: usize = 256 * 1024;
 const MAX_LOG_LENGTH: usize = 512 * 1024;
@@ -294,7 +297,35 @@ impl AsyncWrite for Socket {
     }
 }
 
-async fn open_socket(transport: &DockerTransport) -> Result<Socket, String> {
+enum ConnectError {
+    Timeout,
+    Io(io::Error),
+}
+
+async fn connect_with_retry<T, F, Fut>(
+    attempt_timeout: Duration,
+    mut connect: F,
+) -> Result<T, ConnectError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = io::Result<T>>,
+{
+    let mut last_error = ConnectError::Timeout;
+    for attempt in 0..CONNECT_ATTEMPTS {
+        match timeout(attempt_timeout, connect()).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => last_error = ConnectError::Io(error),
+            Err(_) => last_error = ConnectError::Timeout,
+        }
+        if attempt + 1 < CONNECT_ATTEMPTS {
+            tokio::time::sleep(CONNECT_RETRY_DELAY).await;
+        }
+    }
+    Err(last_error)
+}
+
+async fn open_socket(transport: &DockerTransport, limit: Duration) -> Result<Socket, String> {
+    let attempt_timeout = limit.min(CONNECT_TIMEOUT);
     match transport {
         #[cfg(windows)]
         DockerTransport::NamedPipe { path } => {
@@ -307,22 +338,33 @@ async fn open_socket(transport: &DockerTransport) -> Result<Socket, String> {
         DockerTransport::NamedPipe { .. } => Err("当前系统不支持 Windows 命名管道".into()),
         #[cfg(unix)]
         DockerTransport::UnixSocket { path } => {
-            timeout(PING_TIMEOUT, tokio::net::UnixStream::connect(path))
-                .await
-                .map_err(|_| format!("连接 Docker Unix Socket {path} 超时"))?
-                .map(Socket::Unix)
-                .map_err(|error| format!("无法连接 Docker Unix Socket {path}：{error}"))
+            match connect_with_retry(attempt_timeout, || tokio::net::UnixStream::connect(path)).await {
+                Ok(stream) => Ok(Socket::Unix(stream)),
+                Err(ConnectError::Timeout) => {
+                    Err(format!("连接 Docker Unix Socket {path} 超时"))
+                }
+                Err(ConnectError::Io(error)) => {
+                    Err(format!("无法连接 Docker Unix Socket {path}：{error}"))
+                }
+            }
         }
         #[cfg(not(unix))]
         DockerTransport::UnixSocket { .. } => Err("当前系统不支持 Unix Socket".into()),
-        DockerTransport::Wsl { port, .. } => timeout(
-            PING_TIMEOUT,
-            tokio::net::TcpStream::connect(("127.0.0.1", *port)),
-        )
-        .await
-        .map_err(|_| format!("连接 WSL 虚拟 Docker 引擎端口 {port} 超时"))?
-        .map(Socket::Tcp)
-        .map_err(|error| format!("无法连接 WSL 虚拟 Docker 引擎端口 {port}：{error}")),
+        DockerTransport::Wsl { port, .. } => {
+            match connect_with_retry(attempt_timeout, || {
+                tokio::net::TcpStream::connect(("127.0.0.1", *port))
+            })
+            .await
+            {
+                Ok(stream) => Ok(Socket::Tcp(stream)),
+                Err(ConnectError::Timeout) => {
+                    Err(format!("连接 WSL 虚拟 Docker 引擎端口 {port} 超时"))
+                }
+                Err(ConnectError::Io(error)) => {
+                    Err(format!("无法连接 WSL 虚拟 Docker 引擎端口 {port}：{error}"))
+                }
+            }
+        }
     }
 }
 
@@ -421,7 +463,7 @@ impl DockerConnection {
             target.push('?');
             target.push_str(&serializer.finish());
         }
-        let socket = open_socket(&self.transport).await?;
+        let socket = open_socket(&self.transport, limit).await?;
         let mut builder = Request::builder()
             .method(method)
             .uri(target)
