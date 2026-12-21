@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { AssistantPanel, useConversation } from "./AssistantPanel";
-import { assistantApi } from "./assistant-api";
+import { assistantApi, useAssistantConfig } from "./assistant-api";
 import { runAgent } from "./agent";
 
 vi.mock("@/services/tauri", () => ({ isTauri: () => true, api: {} }));
@@ -32,10 +32,7 @@ vi.mock("./assistant-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./assistant-api")>();
   return {
     ...actual,
-    useAssistantConfig: vi.fn(() => ({
-      data: { provider: "deepseek", baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", hasApiKey: true },
-      isPending: false,
-    })),
+    useAssistantConfig: vi.fn(),
     assistantApi: {
       ...actual.assistantApi,
       listModels: vi.fn(async () => []),
@@ -59,6 +56,10 @@ function renderPanel() {
 beforeEach(() => {
   localStorage.clear();
   useConversation.setState({ scope: "", messages: [], pending: false, streaming: undefined, error: undefined, stopped: false });
+  vi.mocked(useAssistantConfig).mockReturnValue({
+    data: { provider: "deepseek", baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", hasApiKey: true },
+    isPending: false,
+  } as unknown as ReturnType<typeof useAssistantConfig>);
   vi.mocked(assistantApi.listModels).mockResolvedValue([]);
   vi.mocked(assistantApi.cancel).mockResolvedValue(undefined);
   vi.mocked(assistantApi.send).mockReset();
@@ -97,6 +98,7 @@ describe("AssistantPanel", () => {
       [{ role: "user", content: "帮我看看\n补充" }],
       false,
       expect.any(String),
+      expect.any(Function),
       expect.any(Function),
     );
 
@@ -146,9 +148,11 @@ describe("AssistantPanel", () => {
   it("普通对话流式增量会实时展示并在完成后归入消息", async () => {
     const user = userEvent.setup();
     let pushDelta: (delta: string) => void = () => undefined;
+    let pushReasoning: (delta: string) => void = () => undefined;
     let resolveSend: (text: string) => void = () => undefined;
-    vi.mocked(assistantApi.send).mockImplementation((_config, _messages, _agent, _requestId, onDelta) => {
+    vi.mocked(assistantApi.send).mockImplementation((_config, _messages, _agent, _requestId, onDelta, onReasoning) => {
       pushDelta = onDelta ?? (() => undefined);
+      pushReasoning = onReasoning ?? (() => undefined);
       return new Promise<string>((resolve) => { resolveSend = resolve; });
     });
     renderPanel();
@@ -156,12 +160,18 @@ describe("AssistantPanel", () => {
     await user.keyboard("{Enter}");
     expect(await screen.findByText("正在等待模型回复…")).toBeInTheDocument();
 
+    act(() => { pushReasoning("先分析问题"); });
+    expect(await screen.findByText("先分析问题")).toBeInTheDocument();
+    expect(screen.getByText("正在思考…")).toBeInTheDocument();
+
     act(() => { pushDelta("正在"); pushDelta("生成"); });
     expect(await screen.findByText("正在生成")).toBeInTheDocument();
     expect(screen.getByText("正在生成回复…")).toBeInTheDocument();
 
     await act(async () => { resolveSend("正在生成，完成。"); });
     expect(await screen.findByText("正在生成，完成。")).toBeInTheDocument();
+    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("先分析问题")).toBeInTheDocument();
     expect(screen.queryByText("正在生成回复…")).not.toBeInTheDocument();
   });
 
@@ -188,6 +198,32 @@ describe("AssistantPanel", () => {
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   });
 
+  it("停止生成时保留已输出的部分回复并支持重新生成", async () => {
+    const user = userEvent.setup();
+    let pushDelta: (delta: string) => void = () => undefined;
+    let rejectRequest: (reason?: unknown) => void = () => undefined;
+    vi.mocked(assistantApi.send).mockImplementation((_config, _messages, _agent, _requestId, onDelta) => {
+      pushDelta = onDelta ?? (() => undefined);
+      return new Promise<string>((_resolve, reject) => { rejectRequest = reject; });
+    });
+    vi.mocked(assistantApi.cancel).mockImplementation(async () => {
+      rejectRequest(new Error("AI 请求已取消"));
+    });
+    renderPanel();
+
+    await user.type(screen.getByRole("textbox", { name: "给 AI 的消息" }), "写一段长回答");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("正在等待模型回复…")).toBeInTheDocument();
+    act(() => { pushDelta("这是已经生成的部分内容"); });
+    expect(await screen.findByText("这是已经生成的部分内容")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "停止生成" }));
+    expect(await screen.findByText("已停止生成")).toBeInTheDocument();
+    expect(screen.getByText("这是已经生成的部分内容")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新生成回复" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("支持复制单条回复并重新生成最后一条普通回复", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -212,12 +248,79 @@ describe("AssistantPanel", () => {
     expect(vi.mocked(assistantApi.send).mock.calls[1][1]).toEqual([{ role: "user", content: "问题一" }]);
   });
 
+  it("支持编辑已发送的用户消息并重新生成后续回复", async () => {
+    const user = userEvent.setup();
+    vi.mocked(assistantApi.send)
+      .mockResolvedValueOnce("第一次回答")
+      .mockResolvedValueOnce("第二次回答");
+    renderPanel();
+
+    const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
+    await user.type(input, "原始问题");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("第一次回答")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    expect(input).toHaveValue("原始问题");
+    expect(screen.getByText(/正在编辑已发送的消息/)).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, "修改后的问题");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(assistantApi.send).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(assistantApi.send).mock.calls[1][1]).toEqual([
+      { role: "user", content: "修改后的问题" },
+    ]);
+    expect(await screen.findByText("第二次回答")).toBeInTheDocument();
+    expect(screen.queryByText("第一次回答")).not.toBeInTheDocument();
+    expect(screen.queryByText("原始问题")).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在编辑已发送的消息/)).not.toBeInTheDocument();
+  });
+
   it("实时语音转写会按顺序追加到输入框", async () => {
     const user = userEvent.setup();
     renderPanel();
     const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
     await user.click(screen.getByRole("button", { name: "语音输入" }));
     await waitFor(() => expect(input).toHaveValue("第一句第二句"));
+  });
+
+  it("支持模型选择器键盘导航与输入字数提示", async () => {
+    const user = userEvent.setup();
+    vi.mocked(assistantApi.listModels).mockResolvedValue(["deepseek-chat", "deepseek-flash"]);
+    vi.mocked(assistantApi.saveConfig).mockImplementation(async (config) => ({ ...config, hasApiKey: true }));
+    renderPanel();
+
+    const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
+    await user.type(input, "你好");
+    expect(screen.getByText("2/6000")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "选择模型" }));
+    const search = await screen.findByLabelText("搜索模型");
+    await screen.findByRole("menuitemradio", { name: /DeepSeek Flash/ });
+    await user.click(search);
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(assistantApi.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "deepseek-flash" }),
+    ));
+  });
+
+  it("读取 AI 配置失败时展示错误并支持重试", async () => {
+    const user = userEvent.setup();
+    const refetch = vi.fn(async () => undefined);
+    vi.mocked(useAssistantConfig).mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isError: true,
+      error: new Error("storage failed"),
+      refetch,
+    } as unknown as ReturnType<typeof useAssistantConfig>);
+    renderPanel();
+
+    expect(screen.getByText("读取 AI 配置失败")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("storage failed");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(refetch).toHaveBeenCalled();
   });
 
   it("记住 Agent 模式并在发送后保持开启", async () => {

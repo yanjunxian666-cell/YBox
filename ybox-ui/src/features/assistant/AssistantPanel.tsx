@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { recentContext } from "./context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { runAgent, targetLabel, type AgentConfirmation, type AgentControl, type AgentRun, type Target } from "./agent";
 import {
-  AlertTriangle, ArrowUp, Bot, Box, Check, ChevronDown, Copy, Database, LoaderCircle, Mic, Pencil, RefreshCw, Search, Sparkles, SquarePen, X,
+  AlertTriangle, ArrowDown, ArrowUp, Bot, Box, Brain, Check, ChevronDown, Copy, Database, LoaderCircle, Mic, Pencil, RefreshCw, Search, Sparkles, SquarePen, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import { requiresAgentSqlConfirmation } from "@/features/sql-workspace/sql-utils";
-import { VoiceInputButton, formatVoiceClock, type VoiceInputState } from "./VoiceInputButton";
+import { VoiceInputButton, formatVoiceClock, type VoiceInputControls, type VoiceInputState } from "./VoiceInputButton";
 import {
   assistantApi, assistantConfigKey, assistantError, cleanAssistantConfig, modelLabel, providers,
   reasoningEffortLabels, useAssistantConfig, type AssistantConfig, type ChatMessage, type ReasoningEffort,
@@ -30,10 +30,12 @@ interface Conversation {
   messages: ChatMessage[];
   pending: boolean;
   streaming?: string;
+  streamingReasoning?: string;
   error?: string;
   stopped?: boolean;
   setScope: (scope: string) => void;
   send: (config: AssistantConfig, text?: string, run?: AgentRun, options?: ConversationOptions) => Promise<boolean>;
+  edit: (config: AssistantConfig, index: number, text: string, run?: AgentRun, options?: ConversationOptions) => Promise<boolean>;
   regenerate: (config: AssistantConfig, options?: ConversationOptions) => Promise<boolean>;
   editFailed: () => void;
   reset: () => void;
@@ -330,7 +332,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
   );
 }
 
-function MessageContent({ content }: { content: string }) {
+function MessageContentInner({ content }: { content: string }) {
   const blocks = content.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
   return (
     <div className="space-y-2 leading-6 break-words">
@@ -349,6 +351,8 @@ function MessageContent({ content }: { content: string }) {
     </div>
   );
 }
+
+const MessageContent = memo(MessageContentInner);
 
 function TraceLines({ lines }: { lines: string[] }) {
   return (
@@ -373,25 +377,45 @@ export const useConversation = create<Conversation>((set, get) => ({
   messages: [],
   pending: false,
   streaming: undefined,
+  streamingReasoning: undefined,
   stopped: false,
   setScope(scope) {
-    if (scope !== get().scope) set({ scope, messages: [], pending: false, streaming: undefined, error: undefined, stopped: false });
+    if (scope !== get().scope) {
+      set({
+        scope,
+        messages: [],
+        pending: false,
+        streaming: undefined,
+        streamingReasoning: undefined,
+        error: undefined,
+        stopped: false,
+      });
+    }
   },
   async send(config, text, run, options) {
     const { scope, pending, messages, error } = get();
     if (scope !== conversationScope(config) || pending) return false;
+    if (options?.signal?.aborted) return false;
     if (!text && !error && messages[messages.length - 1]?.role !== "user") return false;
     const context: ChatMessage[] = text
       ? [...(error ? messages.slice(0, -1) : messages), { role: "user", content: text }]
       : messages;
     const streamingReply = !(run && text);
-    set({ messages: context, pending: true, streaming: streamingReply ? "" : undefined, error: undefined, stopped: false });
+    set({
+      messages: context,
+      pending: true,
+      streaming: streamingReply ? "" : undefined,
+      streamingReasoning: streamingReply ? "" : undefined,
+      error: undefined,
+      stopped: false,
+    });
     const signal = options?.signal;
     const cancel = () => {
       if (options?.requestId) void assistantApi.cancel(options.requestId).catch(() => undefined);
     };
     signal?.addEventListener("abort", cancel, { once: true });
     let streamed = "";
+    let reasoningText = "";
     let flushTimer: number | undefined;
     const clearFlush = () => {
       if (flushTimer !== undefined) {
@@ -399,24 +423,42 @@ export const useConversation = create<Conversation>((set, get) => ({
         flushTimer = undefined;
       }
     };
-    const onDelta = (delta: string) => {
-      streamed += delta;
+    const scheduleFlush = () => {
       if (flushTimer !== undefined) return;
       flushTimer = window.setTimeout(() => {
         flushTimer = undefined;
-        if (get().messages === context) set({ streaming: streamed });
+        if (get().messages === context) {
+          set({ streaming: streamed, streamingReasoning: reasoningText });
+        }
       }, 40);
+    };
+    const onDelta = (delta: string) => {
+      streamed += delta;
+      scheduleFlush();
+    };
+    const onReasoning = (delta: string) => {
+      reasoningText += delta;
+      scheduleFlush();
     };
     try {
       const reply = run && text
         ? await runAgent(config, text, run)
-        : await assistantApi.send(config, recentContext(context), false, options?.requestId, onDelta);
+        : await assistantApi.send(config, recentContext(context), false, options?.requestId, onDelta, onReasoning);
       clearFlush();
       if (get().messages === context) {
         set({
-          messages: [...context, { role: "assistant", content: reply, trace: run?.trace.length ? [...run.trace] : undefined }],
+          messages: [
+            ...context,
+            {
+              role: "assistant",
+              content: reply,
+              reasoning: reasoningText || undefined,
+              trace: run?.trace.length ? [...run.trace] : undefined,
+            },
+          ],
           pending: false,
           streaming: undefined,
+          streamingReasoning: undefined,
         });
       }
       return true;
@@ -424,9 +466,29 @@ export const useConversation = create<Conversation>((set, get) => ({
       clearFlush();
       if (get().messages === context) {
         const aborted = Boolean(signal?.aborted || run?.signal.aborted);
+        if (aborted && !(run && text) && streamed.trim()) {
+          set({
+            messages: [
+              ...context,
+              {
+                role: "assistant",
+                content: streamed,
+                reasoning: reasoningText || undefined,
+                stopped: true,
+              },
+            ],
+            pending: false,
+            streaming: undefined,
+            streamingReasoning: undefined,
+            error: undefined,
+            stopped: false,
+          });
+          return false;
+        }
         set({
           pending: false,
           streaming: undefined,
+          streamingReasoning: undefined,
           error: aborted ? (run ? "任务已停止，已执行的操作不会回滚" : "已停止生成") : assistantError(reason),
           stopped: aborted,
         });
@@ -442,22 +504,47 @@ export const useConversation = create<Conversation>((set, get) => ({
     if (scope !== conversationScope(config) || pending || error || stopped) return false;
     const last = messages[messages.length - 1];
     if (!last || last.role !== "assistant" || last.trace?.length) return false;
-    set({ messages: messages.slice(0, -1), streaming: undefined, error: undefined, stopped: false });
+    set({ messages: messages.slice(0, -1), streaming: undefined, streamingReasoning: undefined, error: undefined, stopped: false });
     return get().send(config, undefined, undefined, options);
   },
+  async edit(config, index, text, run, options) {
+    const { scope, pending, messages } = get();
+    if (scope !== conversationScope(config) || pending) return false;
+    const target = messages[index];
+    if (!target || target.role !== "user" || !text.trim()) return false;
+    set({
+      messages: messages.slice(0, index),
+      streaming: undefined,
+      streamingReasoning: undefined,
+      error: undefined,
+      stopped: false,
+    });
+    return get().send(config, text, run, options);
+  },
   editFailed() {
-    if (get().error || get().stopped) set({ messages: get().messages.slice(0, -1), streaming: undefined, error: undefined, stopped: false });
+    if (get().error || get().stopped) {
+      set({
+        messages: get().messages.slice(0, -1),
+        streaming: undefined,
+        streamingReasoning: undefined,
+        error: undefined,
+        stopped: false,
+      });
+    }
   },
   reset() {
-    if (!get().pending) set({ messages: [], streaming: undefined, error: undefined, stopped: false });
+    if (!get().pending) {
+      set({ messages: [], streaming: undefined, streamingReasoning: undefined, error: undefined, stopped: false });
+    }
   },
 }));
 
-export function AssistantPanel({ onConfigure, onClose, target, control }: {
+export function AssistantPanel({ onConfigure, onClose, target, control, active = true }: {
   onConfigure: () => void;
   onClose?: () => void;
   target?: Target;
   control?: AgentControl;
+  active?: boolean;
 }) {
   const client = useQueryClient();
   const [enabled, setEnabled] = useState(readAgentMode);
@@ -468,50 +555,72 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ right: number; bottom: number } | null>(null);
   const [modelSearch, setModelSearch] = useState("");
+  const [activeModelIndex, setActiveModelIndex] = useState(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualModel, setManualModel] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({ status: "idle", seconds: 0, level: 0, pendingSegments: 0 });
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [showScrollButton, setShowScrollButton] = useState(false);
   const sqlConfirm = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
   const actionConfirm = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const voiceControls = useRef<VoiceInputControls | null>(null);
+  const scrollContainer = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
   const config = useAssistantConfig();
   const conversation = useConversation();
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
   const input = useRef<HTMLTextAreaElement>(null);
   const pendingSelection = useRef<number | null>(null);
-  const scrollTarget = useRef<HTMLDivElement>(null);
   const configured = config.data?.hasApiKey ? config.data : undefined;
+  const configError = config.isError ? assistantError(config.error) : null;
   const configuredConfig = configured ? cleanAssistantConfig(configured) : undefined;
   const scope = configured ? conversationScope(configured) : "";
   const currentConversation = conversation.scope === scope ? conversation : undefined;
-  const { messages = [], pending, streaming, error, stopped } = currentConversation ?? {};
+  const { messages = [], pending, streaming, streamingReasoning, error, stopped } = currentConversation ?? {};
   const setScope = conversation.setScope;
   const loading = isTauri() && config.isPending;
   const modelsQuery = useQuery({
     queryKey: ["assistant-models", configured?.provider, configured?.baseUrl],
     queryFn: () => assistantApi.listModels(configuredConfig!),
-    enabled: Boolean(configuredConfig) && isTauri(),
+    enabled: Boolean(configuredConfig) && isTauri() && active,
     retry: false,
     staleTime: 5 * 60_000,
   });
 
   useEffect(() => {
+    if (!active) {
+      voiceControls.current?.cancel();
+      setModelMenuOpen(false);
+      return;
+    }
+    const frame = requestAnimationFrame(() => input.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+
+  useEffect(() => {
     if (!loading) setScope(scope);
     setDraft("");
+    draftRef.current = "";
+    setEditingIndex(null);
     setTrace([]);
     setModelMenuOpen(false);
     setMenuPos(null);
     setVoiceState({ status: "idle", seconds: 0, level: 0, pendingSegments: 0 });
+    stickToBottom.current = true;
+    setShowScrollButton(false);
     return () => controller.current?.abort();
   }, [scope, loading, setScope]);
 
   useEffect(() => {
-    scrollTarget.current?.scrollIntoView?.({ block: "end" });
-  }, [messages, pending, streaming, error, stopped, trace, pendingSql]);
+    if (!stickToBottom.current) return;
+    const container = scrollContainer.current;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, [messages, pending, streaming, streamingReasoning, error, stopped, trace, pendingSql]);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -567,6 +676,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
       bottom: Math.max(8, window.innerHeight - rect.top + 8),
     });
     setModelSearch("");
+    setActiveModelIndex(0);
     setManualOpen(false);
     setManualModel(configured.model);
     setModelMenuOpen(true);
@@ -645,6 +755,8 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   function beginRequest() {
     const abort = new AbortController();
     controller.current = abort;
+    stickToBottom.current = true;
+    setShowScrollButton(false);
     abort.signal.addEventListener("abort", () => { settleSqlConfirm(false); settleActionConfirm(false); }, { once: true });
     return abort;
   }
@@ -655,15 +767,18 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
 
   function sendMessage(raw: string) {
     const text = raw.trim();
-    if (!configured || !text || pending) return;
+    if (!configured || !text || pending || voiceState.status !== "idle") return;
     setModelMenuOpen(false);
+    const editIndex = editingIndex;
+    setEditingIndex(null);
     setDraft("");
+    draftRef.current = "";
     if (enabled) {
       const abort = beginRequest();
       setRunId((id) => id + 1);
       const lines = [targetLabel(target)];
       setTrace(lines);
-      void conversation.send(configured, text, {
+      const run: AgentRun = {
         target,
         control,
         signal: abort.signal,
@@ -680,7 +795,11 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             void client.invalidateQueries({ queryKey: [key] });
           }
         },
-      }).then((done) => {
+      };
+      const pendingEdit = editIndex !== null
+        ? conversation.edit(configured, editIndex, text, run)
+        : conversation.send(configured, text, run);
+      void pendingEdit.then((done) => {
         // The finished run is rendered inside its reply, so drop the live copy.
         if (done) setTrace([]);
       }).finally(() => finishRequest(abort));
@@ -689,12 +808,40 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     const abort = beginRequest();
     setTrace([]);
     const requestId = crypto.randomUUID();
-    void conversation.send(configured, text, undefined, { requestId, signal: abort.signal })
-      .finally(() => finishRequest(abort));
+    const pendingSend = editIndex !== null
+      ? conversation.edit(configured, editIndex, text, undefined, { requestId, signal: abort.signal })
+      : conversation.send(configured, text, undefined, { requestId, signal: abort.signal });
+    void pendingSend.finally(() => finishRequest(abort));
+  }
+
+  function startEdit(index: number, content: string) {
+    if (pending || voiceState.status !== "idle") return;
+    const next = content.slice(0, 6_000);
+    const previous = draftRef.current;
+    setEditingIndex(index);
+    draftRef.current = next;
+    setDraft(next);
+    if (next === previous) {
+      pendingSelection.current = null;
+      const node = input.current;
+      if (node) {
+        node.focus();
+        node.setSelectionRange(next.length, next.length);
+      }
+    } else {
+      pendingSelection.current = next.length;
+    }
+  }
+
+  function cancelEdit() {
+    setEditingIndex(null);
+    draftRef.current = "";
+    pendingSelection.current = null;
+    setDraft("");
   }
 
   function retryLast() {
-    if (!configured || pending) return;
+    if (!configured || pending || voiceState.status !== "idle") return;
     const abort = beginRequest();
     const requestId = crypto.randomUUID();
     void conversation.send(configured, undefined, undefined, { requestId, signal: abort.signal })
@@ -702,7 +849,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   }
 
   function regenerateLast() {
-    if (!configured || pending) return;
+    if (!configured || pending || voiceState.status !== "idle") return;
     const abort = beginRequest();
     const requestId = crypto.randomUUID();
     void conversation.regenerate(configured, { requestId, signal: abort.signal })
@@ -757,6 +904,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
       if (leftIndex !== -1 || rightIndex !== -1) return (leftIndex === -1 ? 999 : leftIndex) - (rightIndex === -1 ? 999 : rightIndex);
       return left.localeCompare(right);
     });
+  const activeModelOption = modelOptions.length
+    ? modelOptions[Math.min(activeModelIndex, modelOptions.length - 1)]
+    : undefined;
   const suggestions = enabled
     ? target?.dialect === "redis"
       ? ["查看当前 Redis 库有哪些键", "查看当前连接状态", "切换到工具箱并识别公网 IP"]
@@ -777,7 +927,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           <div className="min-w-0">
             <h2 className="truncate text-xs font-semibold">{messages.length ? "AI 对话" : "新对话"}</h2>
             <p className="truncate text-[10px] leading-3 text-muted-foreground">
-              {configured ? `${providers[configured.provider].label} · ${configured.model}` : "尚未配置 AI 服务"}
+              {configured
+                ? `${providers[configured.provider].label} · ${configured.model}`
+                : configError ? "配置读取失败" : "尚未配置 AI 服务"}
             </p>
           </div>
         </div>
@@ -791,19 +943,43 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
             aria-label="新建 AI 对话"
             title="新建 AI 对话"
             disabled={!messages.length || pending}
-            onClick={() => { conversation.reset(); setDraft(""); setTrace([]); }}
+            onClick={() => {
+              voiceControls.current?.cancel();
+              conversation.reset();
+              cancelEdit();
+              setTrace([]);
+            }}
           >
             <SquarePen className="size-3.5" />
           </Button>
           {onClose && (
-            <Button variant="ghost" size="icon-sm" aria-label="关闭 AI 面板" title="关闭 AI 面板" onClick={onClose}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="关闭 AI 面板"
+              title="关闭 AI 面板"
+              onClick={() => {
+                voiceControls.current?.cancel();
+                onClose();
+              }}
+            >
               <X className="size-4" />
             </Button>
           )}
         </div>
       </header>
 
-      <div className="relative min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollContainer}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
+            stickToBottom.current = distance < 80;
+            setShowScrollButton(distance > 160);
+          }}
+          className="h-full overflow-y-auto"
+        >
         {!messages.length ? (
           <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-5 py-8 text-center">
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-primary/10 via-primary/5 to-transparent" />
@@ -827,7 +1003,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                       <button
                         key={suggestion}
                         type="button"
-                        disabled={pending}
+                        disabled={pending || voiceState.status !== "idle"}
                         title="点击直接发送"
                         onClick={() => sendMessage(suggestion)}
                         className="group flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-panel px-3 py-2.5 text-left text-xs text-muted-foreground shadow-xs transition-all hover:border-primary/30 hover:bg-primary-soft/30 hover:text-foreground disabled:opacity-50"
@@ -840,6 +1016,15 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   <p className="mt-4 inline-flex items-center gap-1.5 text-micro text-muted-foreground">
                     <Mic className="size-3" aria-hidden="true" />支持实时语音录入，说话时文字会自动写入输入框
                   </p>
+                </>
+              ) : configError ? (
+                <>
+                  <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-danger/20 bg-danger-soft text-danger">
+                    <AlertTriangle className="size-5" />
+                  </div>
+                  <h3 className="mt-4 text-[15px] font-semibold">读取 AI 配置失败</h3>
+                  <p role="alert" className="mt-2 break-words text-xs leading-5 text-danger">{configError}</p>
+                  <Button variant="secondary" size="sm" className="mt-4" onClick={() => void config.refetch()}>重试</Button>
                 </>
               ) : (
                 <>
@@ -857,10 +1042,20 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           <div className="space-y-5 px-4 py-4" role="log" aria-label="对话消息">
             {messages.map((message, index) => (
               message.role === "user" ? (
-                <div key={index} className="flex justify-end">
+                <div key={index} className="group flex flex-col items-end gap-1">
                   <div className="max-w-[88%] rounded-2xl rounded-br-md border border-primary/15 bg-primary-soft px-3.5 py-2.5 text-xs leading-6 break-words whitespace-pre-wrap text-foreground shadow-xs">
                     {message.content}
                   </div>
+                  {!pending && voiceState.status === "idle" && (
+                    <button
+                      type="button"
+                      title="编辑并重新发送"
+                      onClick={() => startEdit(index, message.content)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-muted hover:text-foreground"
+                    >
+                      <Pencil className="size-3" aria-hidden="true" />编辑
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div key={index} className="flex gap-2.5">
@@ -868,6 +1063,14 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                     <Bot className="size-3.5" />
                   </span>
                   <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle/70 px-3.5 py-3 text-xs shadow-xs">
+                    {message.reasoning && (
+                      <details className="mb-2 rounded-lg border border-border/70 bg-panel/60 px-2.5 py-2 text-caption">
+                        <summary className="flex cursor-pointer select-none items-center gap-1.5 font-medium text-muted-foreground">
+                          <Brain className="size-3.5" />思考过程
+                        </summary>
+                        <p className="mt-1.5 whitespace-pre-wrap break-words leading-5 text-muted-foreground">{message.reasoning}</p>
+                      </details>
+                    )}
                     <MessageContent content={message.content} />
                     {message.trace?.length ? (
                       <details className="mt-2 border-t border-border/70 pt-2 text-caption">
@@ -876,6 +1079,11 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                       </details>
                     ) : null}
                     <div className="mt-2.5 flex items-center gap-1 border-t border-border/70 pt-2 text-caption text-muted-foreground">
+                      {message.stopped && (
+                        <span className="mr-auto inline-flex items-center gap-1 rounded-md bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                          <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />已停止生成
+                        </span>
+                      )}
                       <button
                         type="button"
                         aria-label="复制回复"
@@ -905,15 +1113,24 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   <Bot className="size-3.5" />
                 </span>
                 <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border border-border bg-panel-subtle/70 px-3.5 py-3 text-xs shadow-xs">
+                  {streamingReasoning && (
+                    <details open={!streaming} className="mb-2 rounded-lg border border-border/70 bg-panel/60 px-2.5 py-2 text-caption">
+                      <summary className="flex cursor-pointer select-none items-center gap-1.5 font-medium text-muted-foreground">
+                        <Brain className="size-3.5" />思考过程
+                      </summary>
+                      <p className="mt-1.5 whitespace-pre-wrap break-words leading-5 text-muted-foreground">{streamingReasoning}</p>
+                    </details>
+                  )}
                   {streaming ? (
                     <MessageContent content={streaming} />
-                  ) : (
+                  ) : streamingReasoning ? null : (
                     <p className="flex items-center gap-2 text-xs text-muted-foreground">
                       <LoaderCircle className="size-3.5 animate-spin" />正在等待模型回复…
                     </p>
                   )}
                   <p className="mt-2 flex items-center gap-1.5 border-t border-border/70 pt-2 text-caption text-muted-foreground">
-                    <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-primary" />正在生成回复…
+                    <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-primary" />
+                    {streamingReasoning && !streaming ? "正在思考…" : "正在生成回复…"}
                   </p>
                 </div>
               </div>
@@ -951,15 +1168,51 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 </div>
               </div>
             )}
-            <div ref={scrollTarget} />
           </div>
+        )}
+        </div>
+        {showScrollButton && (
+          <button
+            type="button"
+            aria-label="滚动到底部"
+            title="滚动到底部"
+            onClick={() => {
+              stickToBottom.current = true;
+              setShowScrollButton(false);
+              const node = scrollContainer.current;
+              if (!node) return;
+              if (typeof node.scrollTo === "function") {
+                node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+              } else {
+                node.scrollTop = node.scrollHeight;
+              }
+            }}
+            className="absolute right-4 bottom-3 z-10 grid size-8 place-items-center rounded-full border border-border bg-panel text-muted-foreground shadow-lg transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <ArrowDown className="size-4" />
+          </button>
         )}
       </div>
 
       {configured && (
         <form onSubmit={submit} className="shrink-0 border-t border-border bg-panel px-3 pb-3 pt-2.5">
+          {editingIndex !== null && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary-soft/50 px-3 py-1.5 text-caption text-muted-foreground">
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <Pencil className="size-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">正在编辑已发送的消息，发送后将重新生成后续回复</span>
+              </span>
+              <button
+                type="button"
+                onClick={cancelEdit}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-primary transition-colors hover:bg-panel"
+              >
+                取消编辑
+              </button>
+            </div>
+          )}
           {voiceState.status === "recording" && (
-            <div role="status" className="mb-2 flex items-center gap-2 rounded-xl border border-danger/20 bg-danger-soft/70 px-3 py-2 text-caption text-danger">
+            <div role="status" className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-danger/20 bg-danger-soft/70 px-3 py-2 text-caption text-danger">
               <span className="relative flex size-2 shrink-0" aria-hidden="true">
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-danger opacity-50" />
                 <span className="relative inline-flex size-2 rounded-full bg-danger" />
@@ -975,8 +1228,24 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                   />
                 ))}
               </span>
-              <span className="ml-auto truncate text-[10px] text-muted-foreground">
-                {voiceState.pendingSegments > 0 ? `转写中（${voiceState.pendingSegments}）` : "停顿后自动写入文字"}
+              <span className="ml-auto flex shrink-0 items-center gap-1">
+                <span className="mr-1 text-[10px] text-muted-foreground">
+                  {voiceState.pendingSegments > 0 ? `转写中（${voiceState.pendingSegments}）` : "停顿后自动写入文字"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => voiceControls.current?.stop()}
+                  className="inline-flex h-6 items-center rounded-md bg-panel px-2 text-[10px] font-medium text-foreground ring-1 ring-inset ring-danger/20 transition-colors hover:bg-muted"
+                >
+                  完成
+                </button>
+                <button
+                  type="button"
+                  onClick={() => voiceControls.current?.cancel()}
+                  className="inline-flex h-6 items-center rounded-md px-2 text-[10px] text-muted-foreground transition-colors hover:bg-panel hover:text-foreground"
+                >
+                  取消
+                </button>
               </span>
             </div>
           )}
@@ -1041,6 +1310,8 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                     disabled={savingConfig}
                     onTranscript={appendTranscript}
                     onStateChange={setVoiceState}
+                    onControls={(controls) => { voiceControls.current = controls; }}
+                    showCancel={false}
                   />
                 )}
                 <button
@@ -1059,9 +1330,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 </button>
                 <button
                   type="submit"
-                  disabled={!draft.trim() || pending}
+                  disabled={!draft.trim() || pending || voiceState.status !== "idle"}
                   aria-label="发送消息"
-                  title="发送消息（Enter）"
+                  title={voiceState.status !== "idle" ? "请先完成语音录入" : "发送消息（Enter）"}
                   className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow disabled:opacity-35 disabled:shadow-none"
                 >
                   {pending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
@@ -1069,11 +1340,23 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               </div>
             </div>
           </div>
-          <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
-            {enabled
-              ? `Agent 可切换页面、操作数据库与工具箱，高风险操作会先请求确认。支持实时语音录入，语音会发送给 ${configured.model} 转写。`
-              : `Enter 发送，Shift+Enter 换行。支持实时语音录入（说话时自动转写并写入输入框），语音会发送给 ${configured.model} 转写。`}
-          </p>
+          <div className="mt-1.5 flex items-start justify-between gap-3 px-1">
+            <p className="text-micro leading-4 text-muted-foreground">
+              {enabled
+                ? `Agent 可切换页面、操作数据库与工具箱，高风险操作会先请求确认。支持实时语音录入，语音会发送给 ${configured.model} 转写。`
+                : `Enter 发送，Shift+Enter 换行。支持实时语音录入（说话时自动转写并写入输入框），语音会发送给 ${configured.model} 转写。`}
+            </p>
+            {draft.length > 0 && (
+              <span
+                className={cn(
+                  "shrink-0 font-mono text-[10px] tabular-nums",
+                  draft.length >= 5_700 ? "text-warning" : "text-muted-foreground/70",
+                )}
+              >
+                {draft.length}/6000
+              </span>
+            )}
+          </div>
         </form>
       )}
 
@@ -1090,7 +1373,26 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 value={modelSearch}
-                onChange={(event) => setModelSearch(event.target.value)}
+                onChange={(event) => {
+                  setModelSearch(event.target.value);
+                  setActiveModelIndex(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    if (!modelOptions.length) return;
+                    event.preventDefault();
+                    setActiveModelIndex((index) => {
+                      const current = Math.min(index, modelOptions.length - 1);
+                      return event.key === "ArrowDown"
+                        ? (current + 1) % modelOptions.length
+                        : (current - 1 + modelOptions.length) % modelOptions.length;
+                    });
+                  } else if (event.key === "Enter") {
+                    if (!activeModelOption) return;
+                    event.preventDefault();
+                    void selectModel(activeModelOption);
+                  }
+                }}
                 placeholder="搜索模型"
                 aria-label="搜索模型"
                 autoFocus
@@ -1128,7 +1430,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 <button type="button" onClick={() => void modelsQuery.refetch()} className="mt-1 font-medium underline">重试</button>
               </div>
             )}
-            {modelOptions.map((id) => (
+            {modelOptions.map((id, optionIndex) => (
               <button
                 key={id}
                 type="button"
@@ -1136,9 +1438,11 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 aria-checked={id === configured.model}
                 disabled={savingConfig}
                 onClick={() => void selectModel(id)}
+                onMouseEnter={() => setActiveModelIndex(optionIndex)}
                 className={cn(
                   "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-muted disabled:opacity-50",
                   id === configured.model && "bg-primary-soft/60 ring-1 ring-inset ring-primary/15",
+                  id !== configured.model && id === activeModelOption && "bg-muted/70",
                 )}
               >
                 <ModelAvatar id={id} size="sm" />

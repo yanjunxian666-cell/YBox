@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { VoiceInputButton } from "./VoiceInputButton";
+import { VoiceInputButton, type VoiceInputControls } from "./VoiceInputButton";
 import { assistantApi } from "./assistant-api";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
@@ -223,5 +223,67 @@ describe("VoiceInputButton", () => {
       await Promise.resolve();
     });
     expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it("实时分段返回空文本时静默忽略，不弹出识别失败", async () => {
+    const user = userEvent.setup();
+    fakeSampleRate = 16000;
+    vi.mocked(assistantApi.transcribe)
+      .mockResolvedValueOnce("   ")
+      .mockResolvedValueOnce("有效内容");
+    const onTranscript = vi.fn();
+    render(<VoiceInputButton config={config} onTranscript={onTranscript} />);
+
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("button", { name: "停止录音" });
+    feedAudio(8000, 0.25);
+    feedAudio(12000, 0);
+    await waitFor(() => expect(assistantApi.transcribe).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(onTranscript).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "停止录音" })).toBeInTheDocument();
+
+    feedAudio(8000, 0.25);
+    await user.click(screen.getByRole("button", { name: "停止录音" }));
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledWith("有效内容"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument());
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("全程未识别到语音时在停止后给出提示", async () => {
+    const user = userEvent.setup();
+    fakeSampleRate = 16000;
+    vi.mocked(assistantApi.transcribe).mockResolvedValue("  ");
+    const onTranscript = vi.fn();
+    render(<VoiceInputButton config={config} onTranscript={onTranscript} />);
+
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("button", { name: "停止录音" });
+    feedAudio(8000, 0.25);
+    await user.click(screen.getByRole("button", { name: "停止录音" }));
+
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("没有识别到语音内容"));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(onTranscript).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument());
+  });
+
+  it("录音时通过 onControls 暴露完成与取消控制", async () => {
+    const user = userEvent.setup();
+    let controls: VoiceInputControls | null = null;
+    render(
+      <VoiceInputButton
+        config={config}
+        onTranscript={vi.fn()}
+        onControls={(next) => { controls = next; }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("button", { name: "停止录音" });
+    expect(controls).not.toBeNull();
+    act(() => { controls?.cancel(); });
+    expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument();
   });
 });

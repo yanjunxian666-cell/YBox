@@ -14,6 +14,11 @@ export interface VoiceInputState {
   pendingSegments: number;
 }
 
+export interface VoiceInputControls {
+  stop: () => void;
+  cancel: () => void;
+}
+
 interface RecordingSession {
   stream: MediaStream;
   context: AudioContext;
@@ -28,8 +33,10 @@ interface RecordingSession {
   segmentHasSpeech: boolean;
   silenceSamples: number;
   level: number;
+  noiseFloor: number;
   pendingSegments: number;
   enqueuedSegments: number;
+  producedSegments: number;
   errorShown: boolean;
   chain: Promise<void>;
   cancelled: boolean;
@@ -47,6 +54,8 @@ const SHORT_PAUSE_MIN_SEGMENT_SECONDS = 1.6;
 const MAX_SEGMENT_SECONDS = 5;
 const PREROLL_SECONDS = 0.35;
 const SPEECH_RMS_THRESHOLD = 0.006;
+const NOISE_CEILING = 0.012;
+const MAX_SPEECH_THRESHOLD = 0.014;
 const LEVEL_INTERVAL_MS = 120;
 const BASE64_CHUNK = 0x8000;
 
@@ -197,11 +206,15 @@ export function VoiceInputButton({
   disabled = false,
   onTranscript,
   onStateChange,
+  onControls,
+  showCancel = true,
 }: {
   config: AssistantConfig;
   disabled?: boolean;
   onTranscript: (text: string) => void;
   onStateChange?: (state: VoiceInputState) => void;
+  onControls?: (controls: VoiceInputControls | null) => void;
+  showCancel?: boolean;
 }) {
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [seconds, setSeconds] = useState(0);
@@ -213,9 +226,12 @@ export function VoiceInputButton({
   const configRef = useRef(config);
   const onTranscriptRef = useRef(onTranscript);
   const onStateChangeRef = useRef(onStateChange);
+  const onControlsRef = useRef(onControls);
+  const controlsRef = useRef<VoiceInputControls>({ stop: () => undefined, cancel: () => undefined });
   configRef.current = config;
   onTranscriptRef.current = onTranscript;
   onStateChangeRef.current = onStateChange;
+  onControlsRef.current = onControls;
 
   function updateStatus(next: VoiceStatus) {
     statusRef.current = next;
@@ -244,6 +260,20 @@ export function VoiceInputButton({
     onStateChangeRef.current?.({ status, seconds, level, pendingSegments });
   }, [status, seconds, level, pendingSegments]);
 
+  useEffect(() => {
+    if (status === "recording") {
+      onControlsRef.current?.({
+        stop: () => controlsRef.current.stop(),
+        cancel: () => controlsRef.current.cancel(),
+      });
+    } else {
+      onControlsRef.current?.(null);
+    }
+    return () => {
+      onControlsRef.current?.(null);
+    };
+  }, [status]);
+
   function enqueueSegment(session: RecordingSession, segment: { chunks: Float32Array[]; total: number; hasSpeech: boolean }) {
     const duration = session.sampleRate > 0 ? segment.total / session.sampleRate : 0;
     if (!segment.hasSpeech || duration < MIN_SEGMENT_SECONDS) return false;
@@ -258,7 +288,10 @@ export function VoiceInputButton({
       try {
         if (session.cancelled) return;
         const text = (await assistantApi.transcribe(configSnapshot, audioBase64, language)).trim();
-        if (!session.cancelled && mountedRef.current && text) onTranscriptRef.current(text);
+        if (!session.cancelled && mountedRef.current && text) {
+          session.producedSegments += 1;
+          onTranscriptRef.current(text);
+        }
       } catch (reason) {
         if (!session.cancelled && mountedRef.current && !session.errorShown) {
           session.errorShown = true;
@@ -328,8 +361,10 @@ export function VoiceInputButton({
         segmentHasSpeech: false,
         silenceSamples: 0,
         level: 0,
+        noiseFloor: 0.002,
         pendingSegments: 0,
         enqueuedSegments: 0,
+        producedSegments: 0,
         errorShown: false,
         chain: Promise.resolve(),
         cancelled: false,
@@ -349,7 +384,14 @@ export function VoiceInputButton({
         }
         const rms = Math.sqrt(sum / frame.length);
         session.level = Math.max(rms, session.level * 0.78);
-        const speech = rms >= SPEECH_RMS_THRESHOLD;
+        if (rms <= NOISE_CEILING) {
+          session.noiseFloor = session.noiseFloor * 0.85 + rms * 0.15;
+        }
+        const threshold = Math.min(
+          MAX_SPEECH_THRESHOLD,
+          Math.max(SPEECH_RMS_THRESHOLD, session.noiseFloor * 2.2),
+        );
+        const speech = rms >= threshold;
         session.segmentChunks.push(frame);
         session.segmentTotal += frame.length;
         if (speech) {
@@ -437,6 +479,11 @@ export function VoiceInputButton({
       }
       return;
     }
+    const notifyIfEmpty = () => {
+      if (session.enqueuedSegments > 0 && session.producedSegments === 0 && !session.errorShown) {
+        toast.info("没有识别到语音内容");
+      }
+    };
     if (queuedFinal || session.pendingSegments > 0) {
       updateStatus("transcribing");
       setPendingSegments(session.pendingSegments);
@@ -447,10 +494,12 @@ export function VoiceInputButton({
         setPendingSegments(0);
         setSeconds(0);
       }
+      notifyIfEmpty();
     } else {
       updateStatus("idle");
       setPendingSegments(0);
       setSeconds(0);
+      notifyIfEmpty();
     }
   }
 
@@ -470,6 +519,11 @@ export function VoiceInputButton({
     if (status === "recording") void stopRecording();
     else if (status === "idle") void startRecording();
   }
+
+  controlsRef.current = {
+    stop: () => { void stopRecording(); },
+    cancel: cancelRecording,
+  };
 
   const busy = status === "requesting" || status === "transcribing";
   const recording = status === "recording";
@@ -528,7 +582,7 @@ export function VoiceInputButton({
           <span>语音</span>
         )}
       </button>
-      {recording && (
+      {recording && showCancel && (
         <button
           type="button"
           aria-label="取消录音"

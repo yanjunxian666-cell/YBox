@@ -1,6 +1,6 @@
 use crate::error::{AppError, AppResult};
-use crate::testing::http_tools::{http_client, MAX_HTTP_RESPONSE_BYTES};
 use crate::storage::Storage;
+use crate::testing::http_tools::MAX_HTTP_RESPONSE_BYTES;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
@@ -189,11 +189,13 @@ impl AssistantConfig {
     }
 
     fn transcription_model(&self) -> &str {
-        self.transcription_model.as_deref().unwrap_or(match self.provider {
-            Provider::Openai | Provider::Custom => "whisper-1",
-            Provider::Qwen => "qwen3-asr-flash",
-            Provider::Deepseek => "",
-        })
+        self.transcription_model
+            .as_deref()
+            .unwrap_or(match self.provider {
+                Provider::Openai | Provider::Custom => "whisper-1",
+                Provider::Qwen => "qwen3-asr-flash",
+                Provider::Deepseek => "",
+            })
     }
 
     fn credential_account(&self) -> AppResult<String> {
@@ -353,6 +355,22 @@ fn network_error(error: reqwest::Error) -> AppError {
     AppError::Message(message.into())
 }
 
+static AI_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn ai_http_client() -> AppResult<reqwest::Client> {
+    if let Some(client) = AI_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .tls_info(true)
+        .build()
+        .map_err(network_error)?;
+    let _ = AI_HTTP_CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn api_error_summary(response: &mut reqwest::Response) -> String {
     const MAX_ERROR_BYTES: usize = 8 * 1024;
     let mut payload = Vec::new();
@@ -427,9 +445,10 @@ async fn complete(
     messages: &[ChatMessage],
     timeout: Duration,
 ) -> AppResult<String> {
-    let client = http_client(timeout).map_err(network_error)?;
+    let client = ai_http_client()?;
     let mut response = client
         .post(config.completion_url()?)
+        .timeout(timeout)
         .bearer_auth(key)
         .json(&ChatRequest {
             model: &config.model,
@@ -455,27 +474,28 @@ async fn complete(
 
 #[derive(Debug, PartialEq, Eq)]
 enum ChatStreamEvent {
+    Reasoning(String),
     Delta(String),
     Done,
 }
 
-fn parse_chat_stream_line(line: &str) -> AppResult<Option<ChatStreamEvent>> {
+fn parse_chat_stream_line(line: &str) -> AppResult<Vec<ChatStreamEvent>> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Some(payload) = trimmed.strip_prefix("data:") else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let payload = payload.trim();
     if payload.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if payload == "[DONE]" {
-        return Ok(Some(ChatStreamEvent::Done));
+        return Ok(vec![ChatStreamEvent::Done]);
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if value.get("error").is_some() {
         let summary = extract_error_message(&serde_json::to_vec(&value).unwrap_or_default());
@@ -485,18 +505,30 @@ fn parse_chat_stream_line(line: &str) -> AppResult<Option<ChatStreamEvent>> {
             format!("AI 服务返回错误：{summary}")
         }));
     }
-    let content = value
+    let delta = value
         .get("choices")
         .and_then(|choices| choices.get(0))
-        .and_then(|choice| choice.get("delta"))
+        .and_then(|choice| choice.get("delta"));
+    let mut events = Vec::new();
+    if let Some(reasoning) = delta
+        .and_then(|delta| {
+            delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+        })
+        .and_then(|reasoning| reasoning.as_str())
+        .filter(|text| !text.is_empty())
+    {
+        events.push(ChatStreamEvent::Reasoning(reasoning.to_owned()));
+    }
+    if let Some(content) = delta
         .and_then(|delta| delta.get("content"))
         .and_then(|content| content.as_str())
-        .unwrap_or("");
-    if content.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(ChatStreamEvent::Delta(content.to_owned())))
+        .filter(|text| !text.is_empty())
+    {
+        events.push(ChatStreamEvent::Delta(content.to_owned()));
     }
+    Ok(events)
 }
 
 #[derive(Default)]
@@ -511,12 +543,13 @@ impl ChatStreamDecoder {
         while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
             let line = self.buffer.drain(..=position).collect::<Vec<_>>();
             let line = String::from_utf8_lossy(&line);
-            if let Some(event) = parse_chat_stream_line(&line)? {
-                let done = matches!(event, ChatStreamEvent::Done);
-                events.push(event);
-                if done {
-                    break;
-                }
+            let parsed = parse_chat_stream_line(&line)?;
+            let done = parsed
+                .iter()
+                .any(|event| matches!(event, ChatStreamEvent::Done));
+            events.extend(parsed);
+            if done {
+                break;
             }
         }
         Ok(events)
@@ -528,7 +561,7 @@ impl ChatStreamDecoder {
         }
         let line = std::mem::take(&mut self.buffer);
         let line = String::from_utf8_lossy(&line);
-        Ok(parse_chat_stream_line(&line)?.into_iter().collect())
+        parse_chat_stream_line(&line)
     }
 }
 
@@ -539,9 +572,10 @@ async fn complete_stream(
     timeout: Duration,
     token: &CancellationToken,
     mut on_delta: impl FnMut(&str),
+    mut on_reasoning: impl FnMut(&str),
 ) -> AppResult<String> {
-    let client = http_client(timeout).map_err(network_error)?;
-    let mut response = client
+    let client = ai_http_client()?;
+    let request = client
         .post(config.completion_url()?)
         .bearer_auth(key)
         .header(reqwest::header::ACCEPT, "text/event-stream")
@@ -550,10 +584,15 @@ async fn complete_stream(
             messages,
             stream: true,
             reasoning_effort: config.reasoning_effort.as_deref(),
-        })
-        .send()
-        .await
-        .map_err(network_error)?;
+        });
+    let mut response = tokio::select! {
+        biased;
+        _ = token.cancelled() => return Err(AppError::Message("AI 请求已取消".into())),
+        result = tokio::time::timeout(timeout, request.send()) => match result {
+            Ok(response) => response.map_err(network_error)?,
+            Err(_) => return Err(AppError::Message("请求 AI 服务超时".into())),
+        },
+    };
 
     if !response.status().is_success() {
         return Err(chat_error(&mut response).await);
@@ -565,7 +604,14 @@ async fn complete_stream(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
     if !is_event_stream {
-        let payload = read_limited_response(&mut response).await?;
+        let payload = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::Message("AI 请求已取消".into())),
+            result = tokio::time::timeout(timeout, read_limited_response(&mut response)) => match result {
+                Ok(payload) => payload?,
+                Err(_) => return Err(AppError::Message("AI 服务响应超时".into())),
+            },
+        };
         return extract_chat_content(
             &payload,
             "AI 服务返回了无法识别的对话响应",
@@ -580,13 +626,17 @@ async fn complete_stream(
         let next = tokio::select! {
             biased;
             _ = token.cancelled() => return Err(AppError::Message("AI 请求已取消".into())),
-            chunk = response.chunk() => chunk,
+            result = tokio::time::timeout(timeout, response.chunk()) => match result {
+                Ok(chunk) => chunk,
+                Err(_) => return Err(AppError::Message("AI 服务响应超时".into())),
+            },
         };
         let Some(chunk) = next.map_err(network_error)? else {
             break;
         };
         for event in decoder.push(&chunk)? {
             match event {
+                ChatStreamEvent::Reasoning(text) => on_reasoning(&text),
                 ChatStreamEvent::Delta(delta) => {
                     full.push_str(&delta);
                     on_delta(&delta);
@@ -600,9 +650,13 @@ async fn complete_stream(
     }
     if !done {
         for event in decoder.finish()? {
-            if let ChatStreamEvent::Delta(delta) = event {
-                full.push_str(&delta);
-                on_delta(&delta);
+            match event {
+                ChatStreamEvent::Reasoning(text) => on_reasoning(&text),
+                ChatStreamEvent::Delta(delta) => {
+                    full.push_str(&delta);
+                    on_delta(&delta);
+                }
+                ChatStreamEvent::Done => {}
             }
         }
     }
@@ -612,19 +666,23 @@ async fn complete_stream(
     Ok(full)
 }
 
-fn extract_chat_content(payload: &[u8], parse_error: &str, empty_error: &str) -> AppResult<String> {
+fn extract_chat_text(payload: &[u8], parse_error: &str) -> AppResult<String> {
     let result: ChatResponse =
         serde_json::from_slice(payload).map_err(|_| AppError::Message(parse_error.into()))?;
-    result
+    Ok(result
         .choices
         .into_iter()
-        .find_map(|choice| {
-            choice
-                .message
-                .content
-                .filter(|text| !text.trim().is_empty())
-        })
-        .ok_or_else(|| AppError::Message(empty_error.into()))
+        .find_map(|choice| choice.message.content)
+        .unwrap_or_default())
+}
+
+fn extract_chat_content(payload: &[u8], parse_error: &str, empty_error: &str) -> AppResult<String> {
+    let text = extract_chat_text(payload, parse_error)?;
+    if text.trim().is_empty() {
+        Err(AppError::Message(empty_error.into()))
+    } else {
+        Ok(text)
+    }
 }
 
 const MAX_AUDIO_BYTES: usize = 8 * 1024 * 1024;
@@ -740,9 +798,7 @@ fn normalize_transcription_language(value: Option<String>) -> AppResult<Option<S
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !(2..=3).contains(&primary.len())
-        || !primary.bytes().all(|byte| byte.is_ascii_lowercase())
-    {
+    if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|byte| byte.is_ascii_lowercase()) {
         return Err(AppError::validation("语音识别语言参数无效"));
     }
     Ok(Some(primary))
@@ -785,18 +841,7 @@ fn build_transcription_multipart(
 
 #[derive(Deserialize)]
 struct TranscriptionResponse {
-    text: Option<String>,
-}
-
-static TRANSCRIPTION_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
-fn transcription_client() -> AppResult<reqwest::Client> {
-    if let Some(client) = TRANSCRIPTION_CLIENT.get() {
-        return Ok(client.clone());
-    }
-    let client = http_client(Duration::from_secs(120)).map_err(network_error)?;
-    let _ = TRANSCRIPTION_CLIENT.set(client.clone());
-    Ok(client)
+    text: String,
 }
 
 async fn transcribe_audio(
@@ -805,7 +850,7 @@ async fn transcribe_audio(
     wav: &[u8],
     language: Option<&str>,
 ) -> AppResult<String> {
-    let client = transcription_client()?;
+    let client = ai_http_client()?;
     let url = config.transcription_url()?;
     let mut response = if config.provider == Provider::Qwen {
         if wav.len().div_ceil(3) * 4 + 32 > 10 * 1024 * 1024 {
@@ -835,6 +880,7 @@ async fn transcribe_audio(
         });
         client
             .post(url)
+            .timeout(Duration::from_secs(120))
             .bearer_auth(key)
             .json(&payload)
             .send()
@@ -843,10 +889,13 @@ async fn transcribe_audio(
     } else {
         let boundary = format!("----YBoxAudio{}", uuid::Uuid::new_v4().simple());
         let model = (config.provider != Provider::Deepseek).then(|| config.transcription_model());
-        let language = (config.provider != Provider::Deepseek).then_some(language).flatten();
+        let language = (config.provider != Provider::Deepseek)
+            .then_some(language)
+            .flatten();
         let body = build_transcription_multipart(&boundary, wav, model, language);
         client
             .post(url)
+            .timeout(Duration::from_secs(120))
             .bearer_auth(key)
             .header(
                 reqwest::header::CONTENT_TYPE,
@@ -885,20 +934,12 @@ async fn transcribe_audio(
         payload.extend_from_slice(&chunk);
     }
     if config.provider == Provider::Qwen {
-        return extract_chat_content(
-            &payload,
-            "语音识别服务返回了无法识别的响应",
-            "没有识别到语音内容，请重试",
-        )
-        .map(|text| text.trim().to_owned());
+        return extract_chat_text(&payload, "语音识别服务返回了无法识别的响应")
+            .map(|text| text.trim().to_owned());
     }
     let parsed: TranscriptionResponse = serde_json::from_slice(&payload)
         .map_err(|_| AppError::Message("语音识别服务返回了无法识别的响应".into()))?;
-    parsed
-        .text
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .ok_or_else(|| AppError::Message("没有识别到语音内容，请重试".into()))
+    Ok(parsed.text.trim().to_owned())
 }
 
 #[tauri::command]
@@ -909,8 +950,7 @@ pub async fn transcribe_ai_audio(
     language: Option<String>,
 ) -> AppResult<String> {
     let config = config.validated()?;
-    let saved =
-        load_config(&storage)?.ok_or_else(|| AppError::validation("请先配置 AI 服务"))?;
+    let saved = load_config(&storage)?.ok_or_else(|| AppError::validation("请先配置 AI 服务"))?;
     if config != saved {
         return Err(AppError::validation("AI 配置已变化，请重新打开对话"));
     }
@@ -1001,9 +1041,10 @@ pub async fn list_ai_models(
 ) -> AppResult<Vec<String>> {
     let config = config.validated()?;
     let key = required_key(&config, api_key)?;
-    let client = http_client(Duration::from_secs(20)).map_err(network_error)?;
+    let client = ai_http_client()?;
     let mut response = client
         .get(config.models_url()?)
+        .timeout(Duration::from_secs(20))
         .bearer_auth(&key)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -1083,12 +1124,27 @@ pub async fn send_ai_chat(
             } else {
                 let emit_app = app.clone();
                 let emit_id = request_id.clone();
-                complete_stream(&config, &key, &messages, Duration::from_secs(90), &token, move |delta| {
-                    let _ = emit_app.emit(
-                        "ai-chat-delta",
-                        serde_json::json!({ "requestId": emit_id, "delta": delta }),
-                    );
-                })
+                let reasoning_app = app.clone();
+                let reasoning_id = request_id.clone();
+                complete_stream(
+                    &config,
+                    &key,
+                    &messages,
+                    Duration::from_secs(90),
+                    &token,
+                    move |delta| {
+                        let _ = emit_app.emit(
+                            "ai-chat-delta",
+                            serde_json::json!({ "requestId": emit_id, "delta": delta }),
+                        );
+                    },
+                    move |reasoning| {
+                        let _ = reasoning_app.emit(
+                            "ai-chat-reasoning",
+                            serde_json::json!({ "requestId": reasoning_id, "delta": reasoning }),
+                        );
+                    },
+                )
                 .await
             }
         } => reply,
@@ -1394,10 +1450,7 @@ mod tests {
         }
         .validated()
         .unwrap();
-        assert_eq!(
-            custom.transcription_model(),
-            "gpt-4o-mini-transcribe"
-        );
+        assert_eq!(custom.transcription_model(), "gpt-4o-mini-transcribe");
 
         let multipart =
             build_transcription_multipart("BOUNDARY", b"RIFFDATA", Some("whisper-1"), Some("zh"));
@@ -1474,6 +1527,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn treats_empty_transcription_as_silence() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            model: "example-model".into(),
+            reasoning_effort: None,
+            transcription_model: None,
+        }
+        .validated()
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut content_length = None;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().ok();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            let response = r#"{"text":"   "}"#;
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            );
+            reader.get_mut().write_all(http.as_bytes()).await.unwrap();
+        });
+        let wav = wav_fixture(16000, 1, 16, 16000 * 2);
+        let reply = transcribe_audio(&config, "test-credential", &wav, None)
+            .await
+            .unwrap();
+        assert_eq!(reply, "");
+        server.await.unwrap();
+        assert_eq!(
+            extract_chat_text(br#"{"choices":[{"message":{"content":"   "}}]}"#, "parse").unwrap(),
+            "   "
+        );
+        assert_eq!(
+            extract_chat_text(br#"{"choices":[]}"#, "parse").unwrap(),
+            ""
+        );
+    }
+
+    #[tokio::test]
     async fn sends_a_chat_completion_to_a_configured_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config = AssistantConfig {
@@ -1545,6 +1653,7 @@ mod tests {
     fn decodes_chat_stream_events_across_utf8_chunks() {
         let stream = concat!(
             "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先分析\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"，世界\"}}]}\n\n",
             "data: [DONE]\n\n"
@@ -1557,12 +1666,19 @@ mod tests {
         assert_eq!(
             events,
             vec![
+                ChatStreamEvent::Reasoning("先分析".into()),
                 ChatStreamEvent::Delta("你好".into()),
                 ChatStreamEvent::Delta("，世界".into()),
                 ChatStreamEvent::Done,
             ]
         );
         assert!(decoder.finish().unwrap().is_empty());
+
+        assert_eq!(
+            parse_chat_stream_line("data: {\"choices\":[{\"delta\":{\"reasoning\":\"推理\"}}]}")
+                .unwrap(),
+            vec![ChatStreamEvent::Reasoning("推理".into())]
+        );
 
         let error =
             parse_chat_stream_line("data: {\"error\":{\"message\":\"rate limited\"}}").unwrap_err();
@@ -1606,6 +1722,7 @@ mod tests {
             assert_eq!(json["model"], "stream-model");
             assert_eq!(json["stream"], true);
             let response = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考\"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
                 "data: [DONE]\n\n"
@@ -1625,6 +1742,7 @@ mod tests {
         )
         .unwrap();
         let mut deltas = Vec::new();
+        let mut reasoning = Vec::new();
         let reply = complete_stream(
             &config,
             "test-credential",
@@ -1632,11 +1750,94 @@ mod tests {
             Duration::from_secs(5),
             &CancellationToken::new(),
             |delta| deltas.push(delta.to_owned()),
+            |text| reasoning.push(text.to_owned()),
         )
         .await
         .unwrap();
         assert_eq!(reply, "Hello world");
         assert_eq!(deltas, vec!["Hello".to_owned(), " world".to_owned()]);
+        assert_eq!(reasoning, vec!["思考".to_owned()]);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn streaming_survives_longer_than_one_idle_timeout_span() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: format!("http://{}/v1/", listener.local_addr().unwrap()),
+            model: "stream-model".into(),
+            reasoning_effort: None,
+            transcription_model: None,
+        }
+        .validated()
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut content_length = None;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().ok();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            reader
+                .get_mut()
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n")
+                .await
+                .unwrap();
+            reader.get_mut().flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            reader
+                .get_mut()
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n")
+                .await
+                .unwrap();
+            reader.get_mut().flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            reader
+                .get_mut()
+                .write_all(b"data: [DONE]\n\n")
+                .await
+                .unwrap();
+            reader.get_mut().flush().await.unwrap();
+        });
+        let messages = prepare_chat(
+            vec![ChatMessage {
+                role: Role::User,
+                content: "Hello".into(),
+            }],
+            false,
+        )
+        .unwrap();
+        let reply = complete_stream(
+            &config,
+            "test-credential",
+            &messages,
+            Duration::from_millis(250),
+            &CancellationToken::new(),
+            |_| {},
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, "Hello world");
         server.await.unwrap();
     }
 }

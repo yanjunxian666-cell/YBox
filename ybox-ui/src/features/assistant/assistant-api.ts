@@ -57,6 +57,10 @@ export function cleanAssistantConfig(config: AssistantConfig): AssistantConfig {
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Reasoning/thinking stream shown beside the reply; never sent to the AI service. */
+  reasoning?: string;
+  /** The reply was stopped by the user mid-stream; kept locally only. */
+  stopped?: boolean;
   /** Agent execution log kept beside the message; never sent to the AI service. */
   trace?: string[];
 }
@@ -94,16 +98,27 @@ export const assistantApi = {
     agent = false,
     requestId?: string,
     onDelta?: (delta: string) => void,
+    onReasoning?: (delta: string) => void,
   ) => {
-    let unlisten: (() => void) | undefined;
-    if (onDelta && requestId && !agent) {
-      try {
-        unlisten = await listen<ChatDeltaEvent>("ai-chat-delta", (event) => {
-          if (event.payload?.requestId === requestId && event.payload.delta) onDelta(event.payload.delta);
-        });
-      } catch {
-        // 非 Tauri 环境或事件系统不可用时退回一次性返回完整回复。
-        unlisten = undefined;
+    const unlisteners: Array<() => void> = [];
+    if (requestId && !agent) {
+      if (onDelta) {
+        try {
+          unlisteners.push(await listen<ChatDeltaEvent>("ai-chat-delta", (event) => {
+            if (event.payload?.requestId === requestId && event.payload.delta) onDelta(event.payload.delta);
+          }));
+        } catch {
+          // 非 Tauri 环境或事件系统不可用时退回一次性返回完整回复。
+        }
+      }
+      if (onReasoning) {
+        try {
+          unlisteners.push(await listen<ChatDeltaEvent>("ai-chat-reasoning", (event) => {
+            if (event.payload?.requestId === requestId && event.payload.delta) onReasoning(event.payload.delta);
+          }));
+        } catch {
+          // 忽略推理增量事件不可用的情况。
+        }
       }
     }
     try {
@@ -114,7 +129,7 @@ export const assistantApi = {
         requestId,
       });
     } finally {
-      unlisten?.();
+      for (const stop of unlisteners) stop();
     }
   },
   cancel: (requestId: string) => invoke<void>("cancel_ai_chat", { requestId }),
