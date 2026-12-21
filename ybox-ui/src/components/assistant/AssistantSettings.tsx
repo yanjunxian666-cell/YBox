@@ -25,8 +25,15 @@ export function AssistantSettings() {
   const [showKey, setShowKey] = useState(false);
   const [pending, setPending] = useState<"save" | "test" | "clear">();
   const [notice, setNotice] = useState<{ text: string; success: boolean }>();
-  const { provider, baseUrl, model, reasoningEffort } = draft ?? saved.data ?? configFor("deepseek");
-  const config: AssistantConfig = { provider, baseUrl, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+  const { provider, baseUrl, model, reasoningEffort, transcriptionModel } = draft ?? saved.data ?? configFor("deepseek");
+  const transcriptionModelValue = transcriptionModel ?? "";
+  const config: AssistantConfig = {
+    provider,
+    baseUrl,
+    model,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(provider !== "deepseek" && transcriptionModelValue.trim() ? { transcriptionModel: transcriptionModelValue.trim() } : {}),
+  };
   const hasSavedKey = Boolean(
     saved.data?.hasApiKey && saved.data.provider === provider
       && saved.data.baseUrl === baseUrl.trim().replace(/\/+$/, ""),
@@ -115,6 +122,19 @@ export function AssistantSettings() {
             <Input required value={model} disabled={Boolean(pending)} placeholder="模型名称" onChange={(event) => updateConfig({ ...config, model: event.target.value })} />
           </label>
         </div>
+
+        <label className="block min-w-0 space-y-1.5">
+          <span className="block text-xs text-muted-foreground">语音识别模型（可选）</span>
+          <Input
+            value={provider === "deepseek" ? "" : transcriptionModelValue}
+            disabled={Boolean(pending) || provider === "deepseek"}
+            placeholder={provider === "deepseek" ? "DeepSeek 使用内置语音识别，无需填写" : provider === "qwen" ? "qwen3-asr-flash" : "whisper-1"}
+            onChange={(event) => updateConfig({ ...config, transcriptionModel: event.target.value })}
+          />
+          <span className="block text-[11px] leading-5 text-muted-foreground">
+            留空使用默认模型；AI 对话中的语音输入会发送到当前服务商进行转写。
+          </span>
+        </label>
 
         <div className="space-y-1.5">
           <label className="block text-xs text-muted-foreground" htmlFor="ybox-ai-key">API Key</label>

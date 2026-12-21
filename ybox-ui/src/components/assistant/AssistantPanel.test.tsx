@@ -28,6 +28,7 @@ vi.mock("./assistant-api", async (importOriginal) => {
       send: vi.fn(),
       cancel: vi.fn(async () => undefined),
       saveConfig: vi.fn(),
+      transcribe: vi.fn(async () => "语音识别结果"),
     },
   };
 });
@@ -67,6 +68,7 @@ describe("AssistantPanel", () => {
     ].join("\n"));
     renderPanel();
 
+    expect(screen.getByRole("button", { name: "语音输入" })).toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
     await user.type(input, "帮我看看");
     await user.keyboard("{Shift>}{Enter}{/Shift}");

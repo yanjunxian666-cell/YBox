@@ -14,6 +14,7 @@ import { cn } from "../../lib/utils";
 import { isTauri } from "../../services/tauri";
 import { useWorkspace } from "../../stores/workspace";
 import { requiresAgentSqlConfirmation } from "../sql-workspace/sql-utils";
+import { VoiceInputButton } from "./VoiceInputButton";
 import {
   assistantApi, assistantConfigKey, assistantError, cleanAssistantConfig, modelLabel, providers,
   reasoningEffortLabels, useAssistantConfig, type AssistantConfig, type ChatMessage, type ReasoningEffort,
@@ -396,6 +397,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
   const conversation = useConversation();
   const [draft, setDraft] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  const pendingSelection = useRef<number | null>(null);
   const scrollTarget = useRef<HTMLDivElement>(null);
   const configured = config.data?.hasApiKey ? config.data : undefined;
   const configuredConfig = configured ? cleanAssistantConfig(configured) : undefined;
@@ -430,6 +432,17 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     if (!node) return;
     node.style.height = "auto";
     node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
+  }, [draft]);
+
+  useEffect(() => {
+    const position = pendingSelection.current;
+    if (position === null) return;
+    pendingSelection.current = null;
+    const node = input.current;
+    if (!node) return;
+    node.focus();
+    const end = Math.min(position, node.value.length);
+    node.setSelectionRange(end, end);
   }, [draft]);
 
   useEffect(() => {
@@ -603,6 +616,22 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
     const requestId = crypto.randomUUID();
     void conversation.regenerate(configured, { requestId, signal: abort.signal })
       .finally(() => finishRequest(abort));
+  }
+
+  function appendTranscript(raw: string) {
+    const text = raw.trim();
+    if (!text) return;
+    const node = input.current;
+    const atCurrentValue = Boolean(node && node.value === draft);
+    const rawStart = atCurrentValue ? node?.selectionStart ?? draft.length : draft.length;
+    const rawEnd = atCurrentValue ? node?.selectionEnd ?? rawStart : draft.length;
+    const start = Math.min(rawStart, draft.length);
+    const end = Math.min(Math.max(rawEnd, start), draft.length);
+    const needsSpace = start > 0 && !/\s/.test(draft[start - 1] ?? "") && !/^[，。；：、,.!?！？]/.test(text);
+    const inserted = `${needsSpace ? " " : ""}${text}`;
+    const next = `${draft.slice(0, start)}${inserted}${draft.slice(end)}`.slice(0, 6_000);
+    pendingSelection.current = Math.min(start + inserted.length, next.length);
+    setDraft(next);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -854,6 +883,9 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
                 </Button>
               )}
               <div className="ml-auto flex items-center gap-1">
+                {configuredConfig && (
+                  <VoiceInputButton config={configuredConfig} disabled={savingConfig} onTranscript={appendTranscript} />
+                )}
                 <button
                   ref={modelButtonRef}
                   type="button"
@@ -882,8 +914,8 @@ export function AssistantPanel({ onConfigure, onClose, target, control }: {
           </div>
           <p className="mt-1.5 px-1 text-micro leading-4 text-muted-foreground">
             {enabled
-              ? `Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。结果会发送给 ${configured.model}。`
-              : `Enter 发送，Shift+Enter 换行。普通对话不会读取工作区或数据库，结果会发送给 ${configured.model}。`}
+              ? `Agent 可切换页面、连接数据库、操作工作区、调用 SQL/Redis/HTTP/运维与工具箱能力；高风险操作会请求确认。支持语音输入，结果会发送给 ${configured.model}。`
+              : `Enter 发送，Shift+Enter 换行。点击麦克风可语音输入（录音会发送到当前 AI 服务转写），结果会发送给 ${configured.model}。`}
           </p>
         </form>
       )}

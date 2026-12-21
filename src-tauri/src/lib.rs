@@ -29,6 +29,12 @@ pub fn run() {
     sqlx::any::install_default_drivers();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => {
+                tauri::webview::PermissionResponse::Allow
+            }
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .setup(|app| {
             let directory = app
                 .path()
@@ -144,6 +150,7 @@ pub fn run() {
             assistant::test_ai_connection,
             assistant::send_ai_chat,
             assistant::cancel_ai_chat,
+            assistant::transcribe_ai_audio,
             operations::agent_diagnostic,
             operations::terminal::terminal_open,
             operations::terminal::terminal_read,

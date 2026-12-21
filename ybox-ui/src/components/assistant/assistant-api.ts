@@ -17,6 +17,7 @@ export interface AssistantConfig {
   baseUrl: string;
   model: string;
   reasoningEffort?: ReasoningEffort | null;
+  transcriptionModel?: string | null;
 }
 
 export interface SavedAssistantConfig extends AssistantConfig {
@@ -42,11 +43,13 @@ export function modelLabel(id: string) {
 }
 
 export function cleanAssistantConfig(config: AssistantConfig): AssistantConfig {
+  const transcriptionModel = config.transcriptionModel?.trim();
   return {
     provider: config.provider,
     baseUrl: config.baseUrl,
     model: config.model,
     ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+    ...(transcriptionModel ? { transcriptionModel } : {}),
   };
 }
 
@@ -87,6 +90,12 @@ export const assistantApi = {
       requestId,
     }),
   cancel: (requestId: string) => invoke<void>("cancel_ai_chat", { requestId }),
+  transcribe: (config: AssistantConfig, audioBase64: string, language?: string) =>
+    invoke<string>("transcribe_ai_audio", {
+      config: cleanAssistantConfig(config),
+      audioBase64,
+      language: language ?? null,
+    }),
 };
 
 export function assistantError(error: unknown) {

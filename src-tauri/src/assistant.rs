@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::http_tools::{http_client, MAX_HTTP_RESPONSE_BYTES};
 use crate::storage::Storage;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -72,6 +73,8 @@ pub struct AssistantConfig {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transcription_model: Option<String>,
 }
 
 impl AssistantConfig {
@@ -111,6 +114,18 @@ impl AssistantConfig {
         {
             return Err(AppError::validation("推理强度仅支持 low、medium 或 high"));
         }
+        self.transcription_model = self
+            .transcription_model
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if self
+            .transcription_model
+            .as_deref()
+            .is_some_and(|value| value.len() > 200 || value.chars().any(char::is_control))
+        {
+            return Err(AppError::validation("请输入有效的语音识别模型名称"));
+        }
         Ok(self)
     }
 
@@ -138,6 +153,46 @@ impl AssistantConfig {
         };
         endpoint.set_path(&models_path);
         Ok(endpoint)
+    }
+
+    fn transcription_url(&self) -> AppResult<Url> {
+        let mut endpoint = self.base_url.parse::<Url>()?;
+        match self.provider {
+            Provider::Deepseek => {
+                let path = endpoint.path().trim_end_matches('/').to_owned();
+                let base = path.strip_suffix("/chat/completions").unwrap_or(&path);
+                let target = if base.ends_with("/tools/asr") {
+                    base.to_owned()
+                } else if base.ends_with("/v1") {
+                    format!("{base}/tools/asr")
+                } else {
+                    format!("{base}/v1/tools/asr")
+                };
+                endpoint.set_path(&target);
+            }
+            Provider::Qwen => {
+                endpoint = self.completion_url()?;
+            }
+            Provider::Openai | Provider::Custom => {
+                let path = endpoint.path().trim_end_matches('/').to_owned();
+                let base = path.strip_suffix("/chat/completions").unwrap_or(&path);
+                let target = if base.ends_with("/audio/transcriptions") {
+                    base.to_owned()
+                } else {
+                    format!("{base}/audio/transcriptions")
+                };
+                endpoint.set_path(&target);
+            }
+        }
+        Ok(endpoint)
+    }
+
+    fn transcription_model(&self) -> &str {
+        self.transcription_model.as_deref().unwrap_or(match self.provider {
+            Provider::Openai | Provider::Custom => "whisper-1",
+            Provider::Qwen => "qwen3-asr-flash",
+            Provider::Deepseek => "",
+        })
     }
 
     fn credential_account(&self) -> AppResult<String> {
@@ -381,8 +436,16 @@ async fn complete(
         }
         payload.extend_from_slice(&chunk);
     }
-    let result: ChatResponse = serde_json::from_slice(&payload)
-        .map_err(|_| AppError::Message("AI 服务返回了无法识别的对话响应".into()))?;
+    extract_chat_content(
+        &payload,
+        "AI 服务返回了无法识别的对话响应",
+        "AI 服务没有返回文本回复",
+    )
+}
+
+fn extract_chat_content(payload: &[u8], parse_error: &str, empty_error: &str) -> AppResult<String> {
+    let result: ChatResponse =
+        serde_json::from_slice(payload).map_err(|_| AppError::Message(parse_error.into()))?;
     result
         .choices
         .into_iter()
@@ -392,7 +455,289 @@ async fn complete(
                 .content
                 .filter(|text| !text.trim().is_empty())
         })
-        .ok_or_else(|| AppError::Message("AI 服务没有返回文本回复".into()))
+        .ok_or_else(|| AppError::Message(empty_error.into()))
+}
+
+const MAX_AUDIO_BYTES: usize = 8 * 1024 * 1024;
+const MAX_AUDIO_BASE64_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
+const MIN_AUDIO_DURATION_MS: u64 = 150;
+const MAX_AUDIO_DURATION_MS: u64 = 120_000;
+
+fn validate_wav_audio(bytes: &[u8]) -> AppResult<()> {
+    if bytes.len() > MAX_AUDIO_BYTES {
+        return Err(AppError::validation("录音文件超过 8 MiB，请缩短录音"));
+    }
+    if bytes.len() < 44 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(AppError::validation("语音数据需为 16 位 PCM WAV 格式"));
+    }
+    let mut offset = 12usize;
+    let mut format = None;
+    let mut data_len = None;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let start = offset + 8;
+        let end = start
+            .checked_add(size)
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| AppError::validation("语音 WAV 数据结构无效"))?;
+        if id == b"fmt " {
+            if size < 16 {
+                return Err(AppError::validation("语音 WAV 格式信息无效"));
+            }
+            let audio_format = u16::from_le_bytes([bytes[start], bytes[start + 1]]);
+            let channels = u16::from_le_bytes([bytes[start + 2], bytes[start + 3]]);
+            let sample_rate = u32::from_le_bytes([
+                bytes[start + 4],
+                bytes[start + 5],
+                bytes[start + 6],
+                bytes[start + 7],
+            ]);
+            let bits = u16::from_le_bytes([bytes[start + 14], bytes[start + 15]]);
+            format = Some((audio_format, channels, sample_rate, bits));
+        } else if id == b"data" {
+            data_len = Some(size);
+        }
+        offset = end + (size & 1);
+    }
+    let (audio_format, channels, sample_rate, bits) =
+        format.ok_or_else(|| AppError::validation("语音 WAV 缺少格式信息"))?;
+    if audio_format != 1 || bits != 16 {
+        return Err(AppError::validation("语音数据需为 16 位 PCM WAV 格式"));
+    }
+    if !(1..=2).contains(&channels)
+        || !matches!(
+            sample_rate,
+            8000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000
+        )
+    {
+        return Err(AppError::validation("语音 WAV 采样率或声道不受支持"));
+    }
+    let data_len = data_len.ok_or_else(|| AppError::validation("语音 WAV 缺少音频数据"))?;
+    if data_len == 0 {
+        return Err(AppError::validation("录音时间太短，请重新录制"));
+    }
+    let frame_bytes = u32::from(channels) * 2;
+    if data_len % frame_bytes as usize != 0 {
+        return Err(AppError::validation("语音 WAV 数据不完整"));
+    }
+    let bytes_per_second = sample_rate * frame_bytes;
+    let duration_ms = (data_len as u64 * 1000) / u64::from(bytes_per_second);
+    if duration_ms < MIN_AUDIO_DURATION_MS {
+        return Err(AppError::validation("录音时间太短，请重新录制"));
+    }
+    if duration_ms > MAX_AUDIO_DURATION_MS {
+        return Err(AppError::validation("录音超过 120 秒，请缩短后重试"));
+    }
+    Ok(())
+}
+
+fn decode_wav_base64(input: &str) -> AppResult<Vec<u8>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::validation("没有可识别的录音数据"));
+    }
+    if trimmed.len() > MAX_AUDIO_BASE64_BYTES {
+        return Err(AppError::validation("录音时间过长，请缩短后重试"));
+    }
+    let bytes = STANDARD
+        .decode(trimmed)
+        .map_err(|_| AppError::validation("语音数据编码无效"))?;
+    validate_wav_audio(&bytes)?;
+    Ok(bytes)
+}
+
+fn normalize_transcription_language(value: Option<String>) -> AppResult<Option<String>> {
+    let Some(value) = value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    if value.len() > 16
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic() || byte == b'-' || byte == b'_')
+    {
+        return Err(AppError::validation("语音识别语言参数无效"));
+    }
+    let primary = value
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !(2..=3).contains(&primary.len())
+        || !primary.bytes().all(|byte| byte.is_ascii_lowercase())
+    {
+        return Err(AppError::validation("语音识别语言参数无效"));
+    }
+    Ok(Some(primary))
+}
+
+fn build_transcription_multipart(
+    boundary: &str,
+    wav: &[u8],
+    model: Option<&str>,
+    language: Option<&str>,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(wav.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(wav);
+    body.extend_from_slice(b"\r\n");
+    if let Some(model) = model {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    if let Some(language) = language {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[derive(Deserialize)]
+struct TranscriptionResponse {
+    text: Option<String>,
+}
+
+async fn transcribe_audio(
+    config: &AssistantConfig,
+    key: &str,
+    wav: &[u8],
+    language: Option<&str>,
+) -> AppResult<String> {
+    let client = http_client(Duration::from_secs(120)).map_err(network_error)?;
+    let url = config.transcription_url()?;
+    let mut response = if config.provider == Provider::Qwen {
+        if wav.len().div_ceil(3) * 4 + 32 > 10 * 1024 * 1024 {
+            return Err(AppError::validation("录音过大，请缩短后重试"));
+        }
+        let mut asr_options = serde_json::Map::new();
+        asr_options.insert("enable_itn".into(), serde_json::Value::Bool(true));
+        if let Some(language) = language {
+            asr_options.insert(
+                "language".into(),
+                serde_json::Value::String(language.to_owned()),
+            );
+        }
+        let payload = serde_json::json!({
+            "model": config.transcription_model(),
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": format!("data:audio/wav;base64,{}", STANDARD.encode(wav))
+                    }
+                }]
+            }],
+            "stream": false,
+            "asr_options": serde_json::Value::Object(asr_options),
+        });
+        client
+            .post(url)
+            .bearer_auth(key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(network_error)?
+    } else {
+        let boundary = format!("----YBoxAudio{}", uuid::Uuid::new_v4().simple());
+        let model = (config.provider != Provider::Deepseek).then(|| config.transcription_model());
+        let language = (config.provider != Provider::Deepseek).then_some(language).flatten();
+        let body = build_transcription_multipart(&boundary, wav, model, language);
+        client
+            .post(url)
+            .bearer_auth(key)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(network_error)?
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        let summary = api_error_summary(&mut response).await;
+        let detail = match status.as_u16() {
+            401 | 403 => "请检查 API Key 及语音识别权限",
+            404 => "请检查服务是否支持语音识别及模型名称",
+            408 => "语音上传超时，请重试",
+            413 => "录音文件过大，请缩短录音",
+            429 => "请检查服务限额或稍后再试",
+            _ => "请检查服务设置",
+        };
+        let base = format!("语音识别失败：HTTP {}，{detail}", status.as_u16());
+        return Err(AppError::Message(if summary.is_empty() {
+            base
+        } else {
+            format!("{base}：{summary}")
+        }));
+    }
+
+    let mut payload = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if chunk.len() > MAX_HTTP_RESPONSE_BYTES - payload.len() {
+            return Err(AppError::Message("语音识别响应超过大小限制".into()));
+        }
+        payload.extend_from_slice(&chunk);
+    }
+    if config.provider == Provider::Qwen {
+        return extract_chat_content(
+            &payload,
+            "语音识别服务返回了无法识别的响应",
+            "没有识别到语音内容，请重试",
+        )
+        .map(|text| text.trim().to_owned());
+    }
+    let parsed: TranscriptionResponse = serde_json::from_slice(&payload)
+        .map_err(|_| AppError::Message("语音识别服务返回了无法识别的响应".into()))?;
+    parsed
+        .text
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| AppError::Message("没有识别到语音内容，请重试".into()))
+}
+
+#[tauri::command]
+pub async fn transcribe_ai_audio(
+    storage: State<'_, Storage>,
+    config: AssistantConfig,
+    audio_base64: String,
+    language: Option<String>,
+) -> AppResult<String> {
+    let config = config.validated()?;
+    let saved =
+        load_config(&storage)?.ok_or_else(|| AppError::validation("请先配置 AI 服务"))?;
+    if config != saved {
+        return Err(AppError::validation("AI 配置已变化，请重新打开对话"));
+    }
+    let key = required_key(&config, None)?;
+    let wav = decode_wav_base64(&audio_base64)?;
+    let language = normalize_transcription_language(language)?;
+    transcribe_audio(&config, &key, &wav, language.as_deref()).await
 }
 
 #[tauri::command]
@@ -578,6 +923,26 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
+    fn wav_fixture(sample_rate: u32, channels: u16, bits: u16, data_bytes: u32) -> Vec<u8> {
+        let block_align = channels * (bits / 8);
+        let byte_rate = sample_rate * u32::from(block_align);
+        let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&byte_rate.to_le_bytes());
+        bytes.extend_from_slice(&block_align.to_le_bytes());
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        bytes.resize(44 + data_bytes as usize, 0);
+        bytes
+    }
+
     #[test]
     fn rejects_external_http_and_embedded_credentials() {
         for base_url in [
@@ -589,6 +954,7 @@ mod tests {
                 base_url: base_url.to_owned(),
                 model: "test-model".to_owned(),
                 reasoning_effort: None,
+                transcription_model: None,
             }
             .validated()
             .is_err());
@@ -623,6 +989,7 @@ mod tests {
             base_url: "https://api.example.com/v1/".into(),
             model: "example-model".into(),
             reasoning_effort: None,
+            transcription_model: None,
         }
         .validated()
         .unwrap();
@@ -639,6 +1006,7 @@ mod tests {
             base_url: url.into(),
             model: "m".into(),
             reasoning_effort: None,
+            transcription_model: None,
         };
         assert_eq!(
             base("https://api.deepseek.com")
@@ -671,6 +1039,7 @@ mod tests {
             base_url: "https://api.example.com/v1".into(),
             model: "m".into(),
             reasoning_effort: Some("high".into()),
+            transcription_model: None,
         }
         .validated()
         .is_ok());
@@ -679,6 +1048,7 @@ mod tests {
             base_url: "https://api.example.com/v1".into(),
             model: "m".into(),
             reasoning_effort: Some("extreme".into()),
+            transcription_model: None,
         }
         .validated()
         .is_err());
@@ -722,6 +1092,191 @@ mod tests {
         assert!(parse_models(b"not-json").is_err());
     }
 
+    #[test]
+    fn validates_voice_wav_and_language() {
+        let valid = wav_fixture(16000, 1, 16, 16000 * 2);
+        let encoded = STANDARD.encode(&valid);
+        assert_eq!(decode_wav_base64(&encoded).unwrap(), valid);
+        assert!(decode_wav_base64("").is_err());
+        assert!(decode_wav_base64("not-base64").is_err());
+        assert!(validate_wav_audio(&wav_fixture(16000, 1, 8, 3200)).is_err());
+        assert!(validate_wav_audio(&wav_fixture(12345, 1, 16, 64000)).is_err());
+        assert!(validate_wav_audio(&wav_fixture(16000, 3, 16, 64000)).is_err());
+        assert!(validate_wav_audio(&wav_fixture(16000, 1, 16, 100)).is_err());
+        assert!(validate_wav_audio(&wav_fixture(16000, 1, 16, 16001)).is_err());
+        assert!(validate_wav_audio(&wav_fixture(16000, 1, 16, 16000 * 2 * 121)).is_err());
+        assert!(validate_wav_audio(b"RIFFxxxxWAVE").is_err());
+
+        assert_eq!(
+            normalize_transcription_language(Some("zh-CN".into()))
+                .unwrap()
+                .as_deref(),
+            Some("zh")
+        );
+        assert_eq!(
+            normalize_transcription_language(Some(" EN ".into()))
+                .unwrap()
+                .as_deref(),
+            Some("en")
+        );
+        assert!(normalize_transcription_language(Some("zh CN".into())).is_err());
+        assert_eq!(normalize_transcription_language(None).unwrap(), None);
+    }
+
+    #[test]
+    fn builds_transcription_endpoints_and_multipart() {
+        let config = |provider: Provider, url: &str| {
+            AssistantConfig {
+                provider,
+                base_url: url.into(),
+                model: "m".into(),
+                reasoning_effort: None,
+                transcription_model: None,
+            }
+            .validated()
+            .unwrap()
+        };
+        assert_eq!(
+            config(Provider::Deepseek, "https://api.deepseek.com")
+                .transcription_url()
+                .unwrap()
+                .as_str(),
+            "https://api.deepseek.com/v1/tools/asr"
+        );
+        assert_eq!(
+            config(Provider::Deepseek, "https://api.deepseek.com/v1")
+                .transcription_url()
+                .unwrap()
+                .as_str(),
+            "https://api.deepseek.com/v1/tools/asr"
+        );
+        assert_eq!(
+            config(Provider::Openai, "https://api.openai.com/v1")
+                .transcription_url()
+                .unwrap()
+                .as_str(),
+            "https://api.openai.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            config(
+                Provider::Custom,
+                "https://api.example.com/v1/chat/completions"
+            )
+            .transcription_url()
+            .unwrap()
+            .as_str(),
+            "https://api.example.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            config(
+                Provider::Qwen,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            )
+            .transcription_url()
+            .unwrap()
+            .as_str(),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        );
+        assert_eq!(
+            config(Provider::Openai, "https://api.openai.com/v1").transcription_model(),
+            "whisper-1"
+        );
+        assert_eq!(
+            config(
+                Provider::Qwen,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            )
+            .transcription_model(),
+            "qwen3-asr-flash"
+        );
+        let custom = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: "https://api.example.com/v1".into(),
+            model: "m".into(),
+            reasoning_effort: None,
+            transcription_model: Some(" gpt-4o-mini-transcribe ".into()),
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(
+            custom.transcription_model(),
+            "gpt-4o-mini-transcribe"
+        );
+
+        let multipart =
+            build_transcription_multipart("BOUNDARY", b"RIFFDATA", Some("whisper-1"), Some("zh"));
+        let text = String::from_utf8_lossy(&multipart);
+        assert!(text.contains("name=\"file\"; filename=\"speech.wav\""));
+        assert!(text.contains("Content-Type: audio/wav"));
+        assert!(text.contains("name=\"model\"\r\n\r\nwhisper-1"));
+        assert!(text.contains("name=\"language\"\r\n\r\nzh"));
+        assert!(text.ends_with("--BOUNDARY--\r\n"));
+        let deepseek = build_transcription_multipart("B", b"RIFFDATA", None, None);
+        assert!(!String::from_utf8_lossy(&deepseek).contains("name=\"model\""));
+    }
+
+    #[tokio::test]
+    async fn transcribes_audio_through_configured_provider() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AssistantConfig {
+            provider: Provider::Custom,
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            model: "example-model".into(),
+            reasoning_effort: None,
+            transcription_model: Some("whisper-1".into()),
+        }
+        .validated()
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            assert_eq!(request_line, "POST /v1/audio/transcriptions HTTP/1.1\r\n");
+            let mut content_length = None;
+            let mut authorized = false;
+            let mut content_type = String::new();
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("authorization") {
+                        authorized = value.trim() == "Bearer test-credential";
+                    }
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().ok();
+                    }
+                    if name.eq_ignore_ascii_case("content-type") {
+                        content_type = value.trim().to_owned();
+                    }
+                }
+            }
+            assert!(authorized);
+            assert!(content_type.starts_with("multipart/form-data; boundary="));
+            let mut body = vec![0; content_length.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains("name=\"file\"; filename=\"speech.wav\""));
+            assert!(text.contains("name=\"model\"\r\n\r\nwhisper-1"));
+            assert!(text.contains("name=\"language\"\r\n\r\nzh"));
+            let response = r#"{"text":"  帮我查看数据库  "}"#;
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            );
+            reader.get_mut().write_all(http.as_bytes()).await.unwrap();
+        });
+        let wav = wav_fixture(16000, 1, 16, 16000 * 2);
+        let reply = transcribe_audio(&config, "test-credential", &wav, Some("zh"))
+            .await
+            .unwrap();
+        assert_eq!(reply, "帮我查看数据库");
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn sends_a_chat_completion_to_a_configured_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -730,6 +1285,7 @@ mod tests {
             base_url: format!("http://{}/v1/", listener.local_addr().unwrap()),
             model: "example-model".into(),
             reasoning_effort: None,
+            transcription_model: None,
         }
         .validated()
         .unwrap();
