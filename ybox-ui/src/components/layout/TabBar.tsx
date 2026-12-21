@@ -3,12 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { BarChart3, Code2, List, MoreHorizontal, Network, Settings2, Table2, X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { api, isTauri } from "../../services/tauri";
-import { useWorkspace, type WorkspaceTab } from "../../stores/workspace";
-import { useRedisUi } from "../../stores/redis";
-import { cn } from "../../lib/utils";
-import { ConnectionIcon, type ConnectionTone } from "../connections/ConnectionIcon";
-import { redisKey, useRedisStatus } from "../redis/redis-api";
+import { api, isTauri } from "@/services/tauri";
+import { useWorkspace, type WorkspaceTab } from "@/stores/workspace";
+import { useRedisUi } from "@/stores/redis";
+import { cn } from "@/lib/utils";
+import { ConnectionIcon, type ConnectionTone } from "@/features/connections/ConnectionIcon";
+import { redisKey, useRedisStatus } from "@/features/redis/redis-api";
 
 const icons = {
   overview: BarChart3,

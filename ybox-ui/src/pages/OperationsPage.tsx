@@ -8,7 +8,7 @@ import { Button } from "../components/ui/Button";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Input } from "../components/ui/Input";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { ServerEditor } from "../components/operations/ServerEditor";
+import { ServerEditor } from "@/features/operations/ServerEditor";
 import {
   createProfile,
   normalizeProfile,
@@ -17,20 +17,20 @@ import {
   supportsFiles,
   type Profile,
   type Protocol,
-} from "../components/operations/profiles";
+} from "@/features/operations/profiles";
 import { cn } from "../lib/utils";
-import { ops, readSavedList, type RemoteMode, type SshEndpoint } from "../components/operations/operations-api";
-import { reportFailure } from "../components/operations/OperationsUi";
+import { ops, readSavedList, type RemoteMode, type SshEndpoint } from "@/features/operations/operations-api";
+import { reportFailure } from "@/features/operations/OperationsUi";
 import {
   CertificateWorkspace,
   DeploymentWorkspace,
   DockerWorkspace,
   MonitorWorkspace,
   TunnelWorkspace,
-} from "../components/operations/OperationPanes";
+} from "@/features/operations/OperationPanes";
 
-import type { SessionTab } from "../components/operations/EmbeddedTerminal";
-const EmbeddedTerminal = lazy(() => import("../components/operations/EmbeddedTerminal"));
+import type { SessionTab } from "@/features/operations/EmbeddedTerminal";
+const EmbeddedTerminal = lazy(() => import("@/features/operations/EmbeddedTerminal"));
 
 const modules = [
   { id: "servers", label: "服务器" },

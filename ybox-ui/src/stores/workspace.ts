@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { WorkspaceSnapshot } from "../types/domain";
-import type { TerminalThemeId } from "../components/operations/terminal-themes";
+import type { TerminalThemeId } from "@/features/operations/terminal-themes";
 
 export type TabKind = WorkspaceSnapshot["tabs"][number]["kind"];
 export type Accent = "neutral" | "slate" | "indigo" | "blue" | "teal" | "green" | "amber" | "orange" | "red" | "pink" | "purple";

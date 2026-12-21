@@ -14,7 +14,7 @@ import {
 import { api } from "../services/tauri";
 import type { SavedConnection } from "../types/domain";
 import { cn, formatBytes, formatDuration, formatNumber } from "../lib/utils";
-import { databaseMeta } from "../components/connections/connection-catalog";
+import { databaseMeta } from "@/features/connections/connection-catalog";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";

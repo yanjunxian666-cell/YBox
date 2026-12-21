@@ -13,10 +13,10 @@ import {
   Unplug,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../../services/tauri";
-import type { SavedConnection } from "../../types/domain";
+import { api } from "@/services/tauri";
+import type { SavedConnection } from "@/types/domain";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { CreateDatabaseDialog } from "../database/CreateDatabaseDialog";
+import { CreateDatabaseDialog } from "@/features/database/CreateDatabaseDialog";
 
 export function ConnectionContextMenu({
   connection,

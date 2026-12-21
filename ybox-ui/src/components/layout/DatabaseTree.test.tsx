@@ -3,12 +3,12 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import type { SavedConnection, SessionInfo } from "../../types/domain";
+import { api } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import type { SavedConnection, SessionInfo } from "@/types/domain";
 import { DatabaseTree } from "./DatabaseTree";
 
-vi.mock("../../services/tauri", () => ({
+vi.mock("@/services/tauri", () => ({
   api: {
     listSessions: vi.fn(),
     listDatabases: vi.fn(),

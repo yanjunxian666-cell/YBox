@@ -1,5 +1,5 @@
 import { ChevronRight, Database, LayoutDashboard, Network, PanelLeft, PanelRight, Search, TerminalSquare } from "lucide-react";
-import { useWorkspace } from "../../stores/workspace";
+import { useWorkspace } from "@/stores/workspace";
 import { Button } from "../ui/Button";
 
 export function Topbar({ onSearch, onOverview, onSql, onEr, showInspectorToggle, databaseReady, connectionName, database, schema }: {

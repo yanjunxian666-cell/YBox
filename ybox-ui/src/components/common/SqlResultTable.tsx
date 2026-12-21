@@ -1,8 +1,8 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronLeft, ChevronRight, Copy, Search } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { SqlResult } from "../../types/domain";
-import { cn, displayCell } from "../../lib/utils";
+import type { SqlResult } from "@/types/domain";
+import { cn, displayCell } from "@/lib/utils";
 
 interface SqlResultTableProps {
   result: SqlResult;

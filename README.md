@@ -37,7 +37,7 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 | 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
 | 运维 | 内置终端与服务器编辑器、SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
 | API 测试 | 请求编辑、多种授权方式、cURL 导入、JSON 语法高亮响应、Set-Cookies 与性能视图、抓包调试、Cookie Jar、多环境变量、应用内请求记录、本地测试用例、断言、变量提取、数据驱动与压测 |
-| Docker 容器管理 | 基于 WSL Ubuntu 的虚拟 Docker 环境（只需安装 WSL2 Ubuntu，无需 Docker Desktop）：默认自动检测 Ubuntu 发行版并在其中准备 Docker Engine（首次连接通过 apt 安装 docker.io，配置并启动 dockerd，仅监听 WSL 回环地址）；连接设置支持 WSL 虚拟环境（默认）/ 自动（WSL 或 Docker Desktop）/ 自定义端点，可查看环境状态并初始化/启动、重启、停止引擎（停止后不会自动重启）；页面头部实时连接状态、概览（引擎信息、容器/镜像/网络/卷统计，磁盘占用单独异步统计）、项目环境（按 Docker Compose 标签自动识别项目，聚合展示项目容器/镜像/数据卷/网络，支持项目级启动/停止/重启与项目日志，未分组容器单独展示）、容器列表（最近 200 个，10 秒兜底刷新并监听 Docker Events 即时刷新）与详情（Compose 项目信息、端口映射、挂载、网络、脱敏环境变量）、启动/停止/重启/删除（删除前确认）、实时日志流（后端长轮询等待新日志，支持搜索、仅显示匹配、暂停/继续、自动滚动、复制、导出、重新读取）、资源统计（CPU、内存、网络、块 I/O、进程）、容器终端（WSL 内 docker exec，xterm 按需懒加载）、镜像（列表、可取消的拉取进度、WSL 内可取消且实时输出的构建、删除）、网络（查看、新建驱动/子网/内部网络、删除）、数据卷（查看、新建、删除），连接缓存按 TTL 自动复核；AI Agent 可通过受控工具查询与操作 Docker 资源 |
+| Docker 容器管理 | 基于 WSL Ubuntu 的虚拟 Docker 环境（只需安装 WSL2 Ubuntu，无需 Docker Desktop）：默认自动检测 Ubuntu 发行版并在其中准备 Docker Engine（首次连接通过 apt 安装 docker.io，配置并启动 dockerd，仅监听 WSL 回环地址）；连接设置支持 WSL 虚拟环境（默认）/ 自动（WSL 或 Docker Desktop）/ 自定义端点，可查看环境状态并初始化/启动、重启、停止引擎（停止后不会自动重启）；页面头部实时连接状态、概览（引擎信息、容器/镜像/网络/卷统计，磁盘占用单独异步统计）、项目环境（按 Docker Compose 标签自动识别项目，聚合展示项目容器/镜像/数据卷/网络，支持项目级启动/停止/重启与项目日志，可在项目目录直接执行 Compose 启停与查看输出，未分组容器单独展示）、容器列表（最近 200 个，10 秒兜底刷新并监听 Docker Events 即时刷新，支持多选批量启停与从本机镜像新建容器并配置端口/环境变量/挂载/资源限制/重启策略）与详情（Compose 项目信息、端口映射、挂载、网络、脱敏环境变量，可查看并编辑 CPU/内存/内存交换/PID 资源限制）、启动/停止/暂停/恢复/重启/重命名/删除（删除前确认）、实时日志流（后端长轮询等待新日志，支持搜索、仅显示匹配、暂停/继续、自动滚动、复制、导出、重新读取）、资源统计（CPU、内存、网络、块 I/O、进程）、容器终端（WSL 内 docker exec，xterm 按需懒加载）、镜像（列表、可取消的拉取进度、WSL 内可取消且实时输出的构建、分层构建历史、标签管理、删除、清理悬空镜像）、网络（查看、新建驱动/子网/内部网络、删除）、数据卷（查看、详情、新建、删除）、实时事件流（按类型筛选与搜索），连接缓存按 TTL 自动复核；AI Agent 可通过受控工具查询与操作 Docker 资源 |
 | 工具箱 | 二维码生成（PNG/SVG）、网络测速（Windows 支持 代理出口识别、持续 Ping、路由追踪、多 DNS 对比和网络质量分级；支持多地区下载优选、自定义 HTTPS 节点、IPv4/IPv6、三轮中位数、负载延迟和签约带宽对比；腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线、阶段进度与失败阶段重试、当前出口识别与本地测速历史趋势/导出；支持从本机检测目标域名/IP/URL（保留路径与查询参数，仅接受 http/https）的 DNS 记录（A/AAAA/CNAME/MX/TXT、TTL、CNAME 链、自定义 DNS 服务器）、ICMP Ping（抖动与实际 IP）、TCP 80/443 与多自定义公网端口（最多 8 个，非 80/443 端口同时用于 HTTP/HTTPS 与 TLS 探测）、HTTP/HTTPS 详情（状态、HTTP 版本、页面标题、响应头、分阶段耗时、多次采样、重定向与 TLS 证书协议/加密套件/SAN 匹配/证书链）、双栈 IPv4/IPv6 对比，可配置超时/HTTP 方法/IP 协议、Host 头/SNI、采样次数与检测项开关并取消检测，检测中显示阶段进度，给出诊断建议与上次检测对比，检测历史与趋势可查看/重测/导出 JSON 或 Markdown，所有探测直连目标不经过系统代理）、清除端口占用（实时筛选监听端口与结束进程）、地址生成器（美国/中国/日本/英国/加拿大/澳大利亚/德国/法国/意大利/西班牙/韩国/新加坡/巴西格式，本机随机生成） |
 | AI 与桌面设置 | OpenAI 兼容对话、语音输入（麦克风录音转写并写入输入框，支持 DeepSeek / OpenAI / 通义千问 / 自定义服务）、Agent 应用操控（页面导航、连接管理、工作区标签、偏好设置、SQL/Redis、HTTP、Docker、运维与工具箱）与本机诊断、AI SQL 二次确认、SQL 编辑器与格式化偏好、可选配色、顶部或侧边导航、系统托盘和 Windows 登录启动 |
 
@@ -62,33 +62,14 @@ YBox/
 │   └── src/
 │       ├── main.rs                          # 桌面程序入口，调用 lib.rs 中的 run()
 │       ├── lib.rs                           # 初始化本地存储、会话和插件，并注册 IPC 命令
-│       ├── commands.rs                      # 连接、元数据、表数据、SQL、导出与工作区的 IPC 接口
-│       ├── models.rs                        # IPC 请求、结果与领域数据结构
-│       ├── error.rs                         # 应用错误类型与 IPC 错误序列化
-│       ├── storage.rs                       # 本地 ybox.db，保存连接配置、历史、设置和工作区快照
-│       ├── security.rs                      # 通过操作系统的凭据管理器保存数据库密码
-│       ├── assistant.rs                     # AI 服务配置、密钥存储、连接测试、对话与语音转写请求及 Agent 系统提示
-│       ├── desktop.rs                       # 系统托盘、Windows 登录启动与本机软件检测
-│       ├── http_tools.rs                    # API 测试模块的桌面端 HTTP 请求
-│       ├── local_benchmark.rs               # 本地基准测试与耗时统计
-│       ├── network_live.rs                  # Windows 网卡、实时流量及 ICMP 任务
-│       ├── adapter_details.ps1              # 网关延迟与 DNS、代理配置
-│       ├── network_ping.ps1                 # 内嵌 ICMP 采样与路由追踪脚本
-│       ├── speed_test.rs                    # 网络测速（HTTP 延迟、抖动、下载、上传）
-│       ├── network_check.rs                 # 本机目标连通性检测（TCP 80/443、HTTP/HTTPS、自定义端口）
-│       ├── port_tools.rs                    # 本机监听端口查询与结束占用进程
-│       ├── docker.rs                        # WSL 虚拟 Docker 环境管理、Engine API 客户端、容器/镜像/网络/卷/日志/统计与连接设置
-│       ├── operations.rs                    # SSH、SFTP、站点状态与证书操作
-│       ├── operations/                      # 嵌入式终端、会话、代理与串口辅助模块
-│       └── db/
-│           ├── mod.rs                       # 按连接和数据库管理会话与连接池，分发读写操作
-│           ├── mysql.rs                     # MySQL 表、字段、索引、外键和对象统计
-│           ├── mysql_rows.rs                # MySQL 原生结果解码，处理日期、二进制和高精度数值
-│           ├── postgres.rs                  # PostgreSQL 元数据及方言逻辑
-│           ├── sqlite.rs                    # SQLite 元数据及方言逻辑
-│           ├── query.rs                     # SQL 语句分类、只读检查、执行、超时和取消
-│           ├── ddl.rs                       # 建表、加字段与创建索引的 SQL 生成
-│           └── export.rs                    # 按表数据筛选条件生成 CSV 或 JSON 导出
+│       ├── core/                            # 核心基础模块：error, models, security, storage, desktop
+│       ├── db/                              # 数据库模块：mod, commands, mysql, mysql_rows, postgres, postgres_rows, sqlite, query, ddl, export
+│       ├── redis_store/                     # Redis 会话、凭据与命令（mod.rs, tests.rs）
+│       ├── operations/                      # SSH、SFTP、站点状态、证书、嵌入式终端、代理与串口（scripts/serial.ps1）
+│       ├── docker/                          # WSL 虚拟 Docker 环境管理、Engine API 客户端、容器/镜像/网络/卷/日志/统计与连接设置
+│       ├── network/                         # 网络诊断与测速：check, live, speed_test, speed_route, ip_info, port_tools, scripts/*.ps1
+│       ├── testing/                         # API 测试、目标压测与测试数据持久化：http_tools, local_benchmark, storage
+│       └── assistant/                       # AI 服务配置、密钥存储、连接测试、对话与语音转写请求及 Agent 系统提示
 ├── ybox-ui/                                 # React、TypeScript 和 Vite 前端
 │   ├── package.json                         # 前端依赖及开发、构建、测试命令
 │   ├── package-lock.json                    # 前端 npm 依赖锁定文件
@@ -113,12 +94,15 @@ YBox/
 │       │   ├── DockerPage.tsx               # Docker 容器管理：概览、项目、容器、镜像、网络、卷与日志
 │       │   ├── ToolboxPage.tsx              # 工具箱：二维码、网络测速、清除端口与地址生成器标签页
 │       │   └── SettingsPage.tsx             # 外观、查询偏好、AI 和桌面设置
-│       ├── components/
+│       ├── components/                      # 共享与外壳组件（通过 @/components/* 引用）
 │       │   ├── layout/                      # 应用导航、侧栏、数据库树、标签页和属性面板
 │       │   │   ├── AppShell.tsx             # 模块切换、工作区恢复与面板布局
 │       │   │   ├── Sidebar.tsx              # 统一连接侧栏（SQL 数据库树与 Redis DB/键树）
 │       │   │   ├── DatabaseTree.tsx         # 数据库独立连接、对象分组与右键菜单
 │       │   │   └── WorkspaceResizeHandle.tsx # 拖动、键盘调宽与双击复位
+│       │   ├── common/                      # 通用结果表和错误边界
+│       │   └── ui/                          # 按钮、输入框、对话框等基础组件
+│       ├── features/                        # 业务特性模块（通过 @/features/* 引用）
 │       │   ├── connections/                 # 连接向导、连接图标、连接类型目录和 URI 解析
 │       │   ├── redis/                       # Redis 会话封装、连接弹窗、DB/键树与 INFO 解析
 │       │   ├── database/                    # 表结构查看、建表对话框与新建数据库对话框
@@ -127,11 +111,9 @@ YBox/
 │       │   ├── er-diagram/                  # 表关系图、图布局与导出
 │       │   ├── assistant/                   # AI 对话、语音输入、Agent 执行循环、上下文裁剪和服务配置
 │       │   ├── operations/                  # 运维操作面板与 IPC 封装
-│       │   ├── testing/                     # HTTP 请求编辑、响应、记录、断言和基准结果
-│       │   ├── toolbox/                     # 本地二维码、网络测速、清除端口与地址生成器界面
-│       │   ├── docker/                      # Docker 概览、项目环境、容器详情/日志/监控/终端、镜像、网络、卷与连接设置
-│       │   ├── common/                      # 通用结果表和错误边界
-│       │   └── ui/                          # 按钮、输入框、对话框等基础组件
+│       │   ├── testing/                     # API 测试：request/, assertions/, capture/, cases/, benchmark/
+│       │   ├── toolbox/                     # 工具箱：speed-test/, network-check/, ports/, address/, qrcode/
+│       │   └── docker/                      # Docker 概览、项目环境、容器详情/日志/监控/终端、镜像、网络、卷与连接设置
 │       ├── services/tauri.ts                # 数据库与工作区 IPC 客户端，统一处理调用错误
 │       ├── stores/workspace.ts              # Zustand 标签、活动库、主题与面板宽度状态
 │       ├── stores/redis.ts                  # Redis 侧栏与工作区共享的选中键和匹配模式
@@ -155,13 +137,13 @@ YBox/
 | 要改的功能 | 从哪里开始 |
 | --- | --- |
 | 调整 AI、资源栏或属性面板的布局 | `AppShell.tsx` 布置面板，`WorkspaceResizeHandle.tsx` 处理输入，`workspace.ts` 保存宽度。 |
-| 修改单个库的连接和断开 | `DatabaseTree.tsx` 发起操作，`services/tauri.ts` 调用 IPC，`commands.rs` 通过 `db/mod.rs` 管理对应库的连接池。 |
-| 排查数据表中的字段或记录 | `DataBrowser.tsx` 构造读取请求，`commands.rs` 找到目标库，`db/mod.rs` 执行分页查询。MySQL 的字段值由 `mysql_rows.rs` 解码。 |
-| 调整 SQL 查询流程 | `SqlWorkspace.tsx` 提交查询并显示结果，`commands.rs` 记录执行历史，`db/query.rs` 负责分类、执行和取消。 |
-| 修改 API 测试界面和请求 | `TestingPage.tsx` 组织面板，`components/testing/` 管理请求和用例，`http_tools.rs` 在桌面端发出请求。 |
-| 调整 AI 对话、语音输入或 Agent 执行 | `AssistantPanel.tsx` 管理对话状态，`VoiceInputButton.tsx` 采集麦克风并编码 WAV，`components/assistant/agent.ts` 执行工具循环，`agent-control.ts` 实现应用操控动作，`assistant.rs` 组装系统提示、转发对话与语音转写请求。 |
-| 调整设置页分类、搜索或偏好 | `SettingsPage.tsx` 管理分类导航与设置项，`AssistantSettings.tsx` 管理 AI 配置，`workspace.ts` 与 `desktop.rs` 保存偏好。 |
-| 修改 Docker 容器管理 | `DockerPage.tsx` 组织概览、项目、容器、镜像、网络、卷与日志视图，`components/docker/` 管理交互（`DockerProjects.tsx` 按 Compose 标签自动聚合并展示项目环境），`src-tauri/src/docker.rs` 管理 WSL 虚拟 Docker 环境、映射 Compose 标签并通过 Docker Engine API 执行操作，终端与镜像构建在 WSL 内执行（自动/自定义模式使用本机 Docker CLI）。 |
+| 修改单个库的连接和断开 | `DatabaseTree.tsx` 发起操作，`services/tauri.ts` 调用 IPC，`db/commands.rs` 通过 `db/mod.rs` 管理对应库的连接池。 |
+| 排查数据表中的字段或记录 | `DataBrowser.tsx` 构造读取请求，`db/commands.rs` 找到目标库，`db/mod.rs` 执行分页查询。MySQL 的字段值由 `db/mysql_rows.rs` 解码。 |
+| 调整 SQL 查询流程 | `SqlWorkspace.tsx` 提交查询并显示结果，`db/commands.rs` 记录执行历史，`db/query.rs` 负责分类、执行和取消。 |
+| 修改 API 测试界面和请求 | `TestingPage.tsx` 组织面板，`features/testing/` 管理请求和用例，`testing/http_tools.rs` 在桌面端发出请求。 |
+| 调整 AI 对话、语音输入或 Agent 执行 | `AssistantPanel.tsx` 管理对话状态，`VoiceInputButton.tsx` 采集麦克风并编码 WAV，`features/assistant/agent.ts` 执行工具循环，`agent-control.ts` 实现应用操控动作，`assistant/mod.rs` 组装系统提示、转发对话与语音转写请求。 |
+| 调整设置页分类、搜索或偏好 | `SettingsPage.tsx` 管理分类导航与设置项，`AssistantSettings.tsx` 管理 AI 配置，`workspace.ts` 与 `core/desktop.rs` 保存偏好。 |
+| 修改 Docker 容器管理 | `DockerPage.tsx` 组织概览、项目、容器、镜像、网络、卷与日志视图，`features/docker/` 管理交互（`DockerProjects.tsx` 按 Compose 标签自动聚合并展示项目环境），`src-tauri/src/docker/mod.rs` 管理 WSL 虚拟 Docker 环境、映射 Compose 标签并通过 Docker Engine API 执行操作，终端与镜像构建在 WSL 内执行（自动/自定义模式使用本机 Docker CLI）。 |
 
 ## Windows 环境要求
 
@@ -234,8 +216,14 @@ npm run dev
 # 前端类型检查
 npm run typecheck
 
+# 前端单元测试（Vitest）
+npm run test:ui
+
 # Rust 单元测试
 npm test
+
+# 一键校验（类型检查 + 前端测试 + Rust 测试）
+npm run check
 
 # 构建 Windows NSIS 安装包
 npm run build
@@ -246,11 +234,14 @@ npm run build
 ## 常用开发命令
 
 ```powershell
+npm run setup              # 一键安装根目录与前端依赖
 npm run tauri dev          # 桌面开发模式
 npm run tauri build        # 仅执行 Tauri 构建流程
 npm run dev                # 仅前端 Vite
 npm run typecheck          # TypeScript 严格检查
-npm test                   # Cargo 测试
+npm run test:ui            # 前端 Vitest 单元测试
+npm test                   # Cargo 单元测试
+npm run check              # 依次执行 typecheck、test:ui、test
 npm run sample:db          # 重新生成示例数据库
 npm run icons              # 重新生成 Tauri 图标
 ```
@@ -263,7 +254,7 @@ npm run icons              # 重新生成 Tauri 图标
 
 - **普通对话**：只发送对话文本，以及为控制长度而节选的最近若干轮内容。模型无法读取工作区、数据库或本机状态。回复支持 Markdown 渲染（标题、列表、引用、代码块、链接复制等），可复制单条回复或重新生成最后一条回复；等待回复期间可点击「停止生成」取消请求。
 - **AI 输入区**：底部输入卡片显示当前连接与数据库上下文，提供 **对话 / Agent · 自动** 模式切换（选择会保存在本机，重新打开应用后继续生效）、**语音** 按钮（点击开始录音，再次点击停止并转写到输入框光标位置，可取消录音，最长 60 秒，录音会发送到当前 AI 服务转写）、模型选择器（自动获取服务商模型列表，支持搜索、手动输入模型 ID、推理强度选择）和发送按钮；支持 `Enter` 发送、`Shift+Enter` 换行，空状态推荐问题点击后直接发送。
-- **Agent 模式**：切换到「Agent · 自动」后提交，模型可以在本次任务内逐步调用工具，操控整个应用：查看当前页面/连接/标签/偏好、切换页面与子视图、列出/连接/断开/删除 SQL 与 Redis 连接、切换数据库或 Redis DB、新建数据库、切换 Schema、打开/激活/关闭工作区标签、打开键详情、更新外观/编辑器/格式化等本地偏好、设置二维码内容与样式、选择测速节点并启动或停止 网络测速、发送 HTTP 请求、运行已保存的接口测试用例、查看 SSH 服务器列表/Docker 容器与日志/网页与证书状态/SSH 隧道、打开 SSH 终端或 SFTP 会话、启动或停止本地转发、查看公网 IP、执行 Redis 命令，以及列出当前库表名、查看字段、执行单条 SQL、读取本机只读诊断信息，最后返回总结。
+- **Agent 模式**：切换到「Agent · 自动」后提交，模型可以在本次任务内逐步调用工具，操控整个应用：查看当前页面/连接/标签/偏好、切换页面与子视图、列出/连接/断开/删除 SQL 与 Redis 连接、切换数据库或 Redis DB、新建数据库、切换 Schema、打开/激活/关闭工作区标签、打开键详情、更新外观/编辑器/格式化等本地偏好、设置二维码内容与样式、选择测速节点并启动或停止网络测速、发送 HTTP 请求、运行已保存的接口测试用例、查看 SSH 服务器列表/Docker 容器与日志/网页与证书状态/SSH 隧道、打开 SSH 终端或 SFTP 会话、启动或停止本地转发、查看公网 IP、执行 Redis 命令，以及列出当前库表名、查看字段、执行单条 SQL、读取本机只读诊断信息，最后返回总结。
 - Agent 最多执行 12 步，SQL 结果每次最多回传 20 行；忽略空白差异后重复的 SQL 会被拦截，模型需要改写语句才能继续。连接或切换目标后，后续步骤会自动使用当前活动目标。
 - 工具报错会作为一步结果回传给模型，由模型自行修正；数据库会话断开或重连、用户拒绝确认时会直接终止任务。
 - Agent 执行的 SQL 仍走正常执行链路：只读连接保持只读保护，写入和删除会真实执行，且没有自动回滚。「设置 → 数据库 → AI SQL 二次确认」可分别控制查询、新增、修改、删除在执行前是否弹出确认框（默认写操作开启、查询关闭）；结构变更、含写入的多语句和无法识别的操作始终需要确认。
@@ -301,7 +292,7 @@ npm run icons              # 重新生成 Tauri 图标
 - 数据浏览的初始每页记录数和 SQL 执行超时已接入设置偏好；当前已打开页面中的手动每页条数选择仍优先生效，SQL 结果表仍按每页 100 行展示。
 - ER 图主要依据真实外键生成；没有外键的业务关联不会自动推断。
 - 建表对话框暂不支持外键、联合索引和复合主键的可视化定义；这些结构可通过 SQL 或后续增强能力处理。
-- Docker 模块默认在 Windows 的 WSL2 Ubuntu 发行版（自动选择名称以 Ubuntu 开头或连接设置中指定，推荐启用 systemd）中运行真实 Docker Engine：首次连接会通过 apt 安装 docker.io（需要网络），配置 dockerd 监听 Unix Socket 与 WSL 回环 `127.0.0.1:23750`；未启用 systemd 时回退为后台直接启动 dockerd。停止引擎会停止其中所有容器，手动停止后不会自动重启，需在连接设置中重新初始化/启动。支持自动识别 Docker Compose 项目环境并按项目展示与管理其容器（依赖 Compose 写入的容器/数据卷/网络标签；暂不支持在应用内创建、编辑或执行 Compose 文件/`docker compose` 命令），暂不支持 Swarm、Kubernetes、镜像推送、私有仓库登录界面或多发行版并行管理；自动/自定义模式可回退到本机 Docker Desktop 命名管道或 Unix Socket，TCP 远程引擎当前直接拒绝。
+- Docker 模块默认在 Windows 的 WSL2 Ubuntu 发行版（自动选择名称以 Ubuntu 开头或连接设置中指定，推荐启用 systemd）中运行真实 Docker Engine：首次连接会通过 apt 安装 docker.io（需要网络），配置 dockerd 监听 Unix Socket 与 WSL 回环 `127.0.0.1:23750`；未启用 systemd 时回退为后台直接启动 dockerd。停止引擎会停止其中所有容器，手动停止后不会自动重启，需在连接设置中重新初始化/启动。支持自动识别 Docker Compose 项目环境并按项目展示与管理其容器（依赖 Compose 写入的容器/数据卷/网络标签），并可在项目工作目录执行 `docker compose up/down/logs`；暂不支持在应用内创建或编辑 Compose 文件，暂不支持 Swarm、Kubernetes、镜像推送、私有仓库登录界面或多发行版并行管理；自动/自定义模式可回退到本机 Docker Desktop 命名管道或 Unix Socket，TCP 远程引擎当前直接拒绝。
 - 尚未包含迁移管理、备份调度、扩展插件体系或云端同步。
 
 ## 路线图

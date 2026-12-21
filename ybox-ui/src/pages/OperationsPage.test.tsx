@@ -4,16 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { OperationsPage } from "./OperationsPage";
-import { createProfile, profileKey } from "../components/operations/profiles";
-import { ops } from "../components/operations/operations-api";
+import { createProfile, profileKey } from "@/features/operations/profiles";
+import { ops } from "@/features/operations/operations-api";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-vi.mock("../components/operations/EmbeddedTerminal", () => ({
+vi.mock("@/features/operations/EmbeddedTerminal", () => ({
   default: ({ tab }: { tab: { endpoint: { name: string } } }) => <div data-testid="embedded-terminal">{tab.endpoint.name}</div>,
 }));
-vi.mock("../components/operations/operations-api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../components/operations/operations-api")>();
+vi.mock("@/features/operations/operations-api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/operations/operations-api")>();
   return {
     ...actual,
     ops: {

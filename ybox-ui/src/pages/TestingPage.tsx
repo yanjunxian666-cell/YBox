@@ -13,31 +13,31 @@ import {
   buildRequest, exportCurl, generateCode, importCurl, isCurl, methods, newDraft, parseRawRequest, readRequestHistory, readSavedRequests, sendRequest,
   stripClientManagedHeaders,
   type CodeLanguage, type HttpMethod, type RequestDraft, type RequestHistoryEntry, type SavedRequest,
-} from "../components/testing/http-client";
+} from "@/features/testing/request/http-client";
 import {
   EmptyPanel, MethodLabel, PanelTabs, RequestDetails, RequestStrip, ResponsePanel, ResponseStatus, methodColor,
-} from "../components/testing/RequestEditor";
-import { CaptureWorkspace, createCaptureEntry, type CaptureEntry } from "../components/testing/CaptureWorkspace";
-import { BenchmarkWorkspace } from "../components/testing/BenchmarkWorkspace";
-import { CasesWorkspace } from "../components/testing/CasesWorkspace";
-import { AssertionEditor } from "../components/testing/AssertionEditor";
-import { ExtractionEditor } from "../components/testing/ExtractionEditor";
-import { RequestSplit } from "../components/testing/RequestSplit";
+} from "@/features/testing/request/RequestEditor";
+import { CaptureWorkspace, createCaptureEntry, type CaptureEntry } from "@/features/testing/capture/CaptureWorkspace";
+import { BenchmarkWorkspace } from "@/features/testing/benchmark/BenchmarkWorkspace";
+import { CasesWorkspace } from "@/features/testing/cases/CasesWorkspace";
+import { AssertionEditor } from "@/features/testing/assertions/AssertionEditor";
+import { ExtractionEditor } from "@/features/testing/assertions/ExtractionEditor";
+import { RequestSplit } from "@/features/testing/request/RequestSplit";
 import {
   cloneAssertions, evaluateAssertions, newAssertion, validateAssertions,
   type Assertion,
-} from "../components/testing/assertions";
-import { applyExtractions, cloneExtractions, validateExtractions, type Extraction } from "../components/testing/extractions";
-import { activeEnvironment, activeVariables, readEnvironments, type EnvironmentState } from "../components/testing/environments";
-import { collectSetCookies, mergeCookies, readCookies, type StoredCookie } from "../components/testing/cookies";
-import { mask, maskUrl } from "../components/testing/capture-mask";
-import { writeTestingSection } from "../components/testing/testing-storage";
-import { exportSavedRequests, parseSavedRequests } from "../components/testing/collection";
-import type { DataRow } from "../components/testing/data-driven";
+} from "@/features/testing/assertions/assertions";
+import { applyExtractions, cloneExtractions, validateExtractions, type Extraction } from "@/features/testing/assertions/extractions";
+import { activeEnvironment, activeVariables, readEnvironments, type EnvironmentState } from "@/features/testing/request/environments";
+import { collectSetCookies, mergeCookies, readCookies, type StoredCookie } from "@/features/testing/request/cookies";
+import { mask, maskUrl } from "@/features/testing/capture/capture-mask";
+import { writeTestingSection } from "@/features/testing/request/testing-storage";
+import { exportSavedRequests, parseSavedRequests } from "@/features/testing/request/collection";
+import type { DataRow } from "@/features/testing/request/data-driven";
 import {
   caseAssertions, caseGroups, evaluateCase, maskDataRow, readCaseReports, readCases, resolveDraft, sanitizeReport, snapshotCaseDraft, variableNamePattern,
   type CaseGroup, type CaseReport, type CaseResult, type Environment, type Outcome, type RunOptions, type SavedCase,
-} from "../components/testing/test-cases";
+} from "@/features/testing/cases/test-cases";
 
 const views = [
   { id: "inspect", label: "抓包调试", icon: Activity },

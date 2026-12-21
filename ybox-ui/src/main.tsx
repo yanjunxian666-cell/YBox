@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import App from "./App";
-import { hydrateTestingStorage } from "./components/testing/testing-storage";
+import { hydrateTestingStorage } from "@/features/testing/request/testing-storage";
 import "./styles/globals.css";
 
 const queryClient = new QueryClient({

@@ -1,6 +1,6 @@
 import { Database, Plus } from "lucide-react";
-import type { DatabaseType } from "../../types/domain";
-import { databaseMeta } from "../connections/connection-catalog";
+import type { DatabaseType } from "@/types/domain";
+import { databaseMeta } from "@/features/connections/connection-catalog";
 import { EmptyState } from "../ui/EmptyState";
 import { Button } from "../ui/Button";
 

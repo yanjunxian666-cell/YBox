@@ -17,14 +17,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import yboxLogo from "../assets/ybox-logo.png";
 import { toast } from "sonner";
 import { useWorkspace, type Accent } from "../stores/workspace";
-import { useRedisPermission, agentKey, permission } from "../components/redis/redis-api";
+import { useRedisPermission, agentKey, permission } from "@/features/redis/redis-api";
 import { api, isTauri } from "../services/tauri";
 import { cn } from "../lib/utils";
-import { AssistantSettings } from "../components/assistant";
-import { formatSql } from "../components/sql-workspace/sql-utils";
+import { AssistantSettings } from "@/features/assistant";
+import { formatSql } from "@/features/sql-workspace/sql-utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select } from "../components/ui/Input";
-import { terminalThemes, type TerminalThemeId } from "../components/operations/terminal-themes";
+import { terminalThemes, type TerminalThemeId } from "@/features/operations/terminal-themes";
 
 const accentOptions: { value: Accent; title: string; color: string }[] = [
   { value: "neutral", title: "墨黑", color: "#171717" },
@@ -90,7 +90,7 @@ const searchableSettings: { category: SettingsCategory; key: string; title: stri
   { category: "database", key: "query_timeout", title: "默认查询超时", keywords: "数据库 默认查询超时 超时 查询 秒" },
   { category: "database", key: "default_readonly", title: "新连接默认只读", keywords: "数据库 新连接默认只读 只读 保护 连接" },
   { category: "assistant", key: "assistant", title: "AI 配置", keywords: "AI 助手 服务商 Base URL 模型 API Key 密钥 对话 DeepSeek OpenAI 通义千问" },
-  { category: "about", key: "about", title: "关于 YBox", keywords: "关于我们 关于 版本 YBox 技术栈 本地数据" },
+  { category: "about", key: "about", title: "关于 YBox", keywords: "关于我们 关于 版本 YBox 技术栈 本地数据 快捷键 Docker AI 语音 工作模块" },
 ];
 
 interface DesktopPreferences {
@@ -753,6 +753,8 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
             <span className="text-xs text-muted-foreground">{version ? `v${version}` : "—"}</span>
           </SettingRow>
           <SettingRow label="本地数据" description="连接配置、SQL 历史、工作区快照和设置保存在本机 ybox.db；数据库密码和 AI 密钥保存在系统凭据管理器。" />
+          <SettingRow label="工作模块" description="数据库与 SQL/Redis、Docker 虚拟环境与 Compose 项目、API 测试、服务器运维、工具箱，以及支持语音输入的 AI 对话。" />
+          <SettingRow label="快捷键" description="Ctrl/Cmd+K 打开全局搜索；SQL 工作区用 F5 或 Ctrl/Cmd+Enter 执行；AI 输入用 Enter 发送、Shift+Enter 换行。" />
           <SettingRow label="技术栈" description="Tauri 2、React、Rust。" />
         </div>
       </SettingsSection>

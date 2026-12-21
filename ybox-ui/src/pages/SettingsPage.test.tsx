@@ -70,6 +70,8 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("button", { name: "关于我们" }));
     expect(screen.getByText("本地数据")).toBeInTheDocument();
+    expect(screen.getByText("工作模块")).toBeInTheDocument();
+    expect(screen.getByText(/Ctrl\/Cmd\+K/)).toBeInTheDocument();
   });
 
   it("按关键词跨分类筛选设置", async () => {

@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Columns3, Database, KeyRound, Link2, PanelRightClose, Table2 } from "lucide-react";
-import { api } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import { cn } from "../../lib/utils";
+import { api } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import { cn } from "@/lib/utils";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";

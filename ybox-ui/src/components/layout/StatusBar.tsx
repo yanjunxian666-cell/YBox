@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Database } from "lucide-react";
-import { api } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import { cn } from "../../lib/utils";
+import { api } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import { cn } from "@/lib/utils";
 
 export function StatusBar() {
   const { activeConnectionId, database, schema } = useWorkspace();

@@ -8,7 +8,7 @@ import { Input, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
 import { cn } from "../lib/utils";
 import { useRedisUi } from "../stores/redis";
-import { command, parseCommand, readKey, ttlLabel, useRedisInfo, useRedisStatus, type Session } from "../components/redis/redis-api";
+import { command, parseCommand, readKey, ttlLabel, useRedisInfo, useRedisStatus, type Session } from "@/features/redis/redis-api";
 
 export function RedisPage({ profileId }: { profileId?: string } = {}) {
   const status = useRedisStatus();

@@ -7,6 +7,7 @@ import {
   Search,
   Send,
   Server,
+  Sparkles,
   X,
   Clock3,
   Database,
@@ -22,7 +23,7 @@ import {
 import type { DatabaseType, RecentTable, SqlHistoryEntry } from "../types/domain";
 import { Input, Select } from "../components/ui/Input";
 import { Button } from "../components/ui/Button";
-import { ConnectionIcon, type ConnectionTone } from "../components/connections/ConnectionIcon";
+import { ConnectionIcon, type ConnectionTone } from "@/features/connections/ConnectionIcon";
 import { cn } from "../lib/utils";
 
 export interface WorkbenchTarget {
@@ -41,10 +42,11 @@ export interface HomeConnection extends WorkbenchTarget {
 }
 
 const shortcuts = [
-  { section: "testing", view: "request", label: "API 请求", hint: "调试 HTTP 接口", icon: Send, color: "bg-sky-500/10 text-sky-600 dark:text-sky-400" },
-  { section: "operations", view: "servers", label: "服务器", hint: "管理 SSH 连接", icon: Server, color: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" },
-  { section: "docker", view: "containers", label: "Docker 容器", hint: "查看容器状态", icon: Boxes, color: "bg-violet-500/10 text-violet-600 dark:text-violet-400" },
-  { section: "toolbox", view: "speed", label: "网络测速", hint: "查看出口与延迟", icon: Gauge, color: "bg-orange-500/10 text-orange-600 dark:text-orange-400" },
+  { id: "testing", section: "testing", view: "request", label: "API 请求", hint: "调试 HTTP 接口", icon: Send, color: "bg-sky-500/10 text-sky-600 dark:text-sky-400" },
+  { id: "operations", section: "operations", view: "servers", label: "服务器", hint: "管理 SSH 连接", icon: Server, color: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" },
+  { id: "docker", section: "docker", view: "projects", label: "Docker 项目", hint: "识别 Compose 环境", icon: Boxes, color: "bg-violet-500/10 text-violet-600 dark:text-violet-400" },
+  { id: "toolbox", section: "toolbox", view: "speed", label: "网络测速", hint: "查看出口与延迟", icon: Gauge, color: "bg-orange-500/10 text-orange-600 dark:text-orange-400" },
+  { id: "assistant", label: "AI 对话", hint: "对话、Agent 与语音", icon: Sparkles, color: "bg-primary/10 text-primary" },
 ] as const;
 
 const engineLabels: Record<ConnectionTone, string> = {
@@ -119,8 +121,10 @@ export function HomePage({
   onSelect,
   onOpenRecentTable,
   onOpenRecentSql,
+  onOpenAssistant,
 }: {
   onNavigate?: (section: string, view?: string) => void;
+  onOpenAssistant?: () => void;
   resumeTitle?: string;
   target?: WorkbenchTarget;
   connections?: HomeConnection[];
@@ -193,9 +197,14 @@ export function HomePage({
         </header>
 
         {onNavigate && (
-          <nav aria-label="常用工具" className="grid grid-cols-2 gap-2.5 @min-[680px]:grid-cols-4">
-            {shortcuts.map(({ section, view, label, hint, icon: Icon, color }) => (
-              <button key={section} type="button" aria-label={label} onClick={() => onNavigate(section, view)}
+          <nav aria-label="常用工具" className="grid grid-cols-2 gap-2.5 @min-[680px]:grid-cols-3 @min-[980px]:grid-cols-5">
+            {shortcuts.filter((item) => item.id !== "assistant" || onOpenAssistant).map((item) => {
+              const { id, label, hint, icon: Icon, color } = item;
+              return (
+              <button key={id} type="button" aria-label={label} onClick={() => {
+                if (id === "assistant") onOpenAssistant?.();
+                else onNavigate(item.section, item.view);
+              }}
                 className="group flex min-w-0 items-center gap-2.5 rounded-xl border border-border bg-panel px-3 py-3 text-left transition-colors hover:border-border-strong hover:bg-panel-subtle focus-visible:outline-primary">
                 <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg", color)}><Icon size={18} /></span>
                 <span className="min-w-0 flex-1">
@@ -204,7 +213,8 @@ export function HomePage({
                 </span>
                 <ArrowUpRight size={14} className="hidden shrink-0 text-muted-foreground group-hover:text-primary @min-[830px]:block" />
               </button>
-            ))}
+              );
+            })}
           </nav>
         )}
 

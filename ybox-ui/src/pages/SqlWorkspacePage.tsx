@@ -1,5 +1,5 @@
 import type { TableMetadata } from "../types/domain";
-import { SqlWorkspace } from "../components/sql-workspace/SqlWorkspace";
+import { SqlWorkspace } from "@/features/sql-workspace/SqlWorkspace";
 import { useWorkspace } from "../stores/workspace";
 
 export interface SqlWorkspacePageProps {

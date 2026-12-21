@@ -83,17 +83,20 @@ describe("HomePage", () => {
   it("首页无连接也可进入常用工具", async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
-    renderHome({ connections: [], target: undefined, onNavigate });
+    const onOpenAssistant = vi.fn();
+    renderHome({ connections: [], target: undefined, onNavigate, onOpenAssistant });
     expect(screen.queryByRole("button", { name: /继续工作/ })).not.toBeInTheDocument();
     for (const [name, section, view] of [
       ["API 请求", "testing", "request"],
       ["服务器", "operations", "servers"],
-      ["Docker 容器", "docker", "containers"],
+      ["Docker 项目", "docker", "projects"],
       ["网络测速", "toolbox", "speed"],
     ]) {
       await user.click(screen.getByRole("button", { name }));
       expect(onNavigate).toHaveBeenLastCalledWith(section, view);
     }
+    await user.click(screen.getByRole("button", { name: "AI 对话" }));
+    expect(onOpenAssistant).toHaveBeenCalledTimes(1);
   });
 
   it("首页可以返回打开的工作区", async () => {

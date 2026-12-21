@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Command, History, Search, Table2 } from "lucide-react";
-import { api } from "../../services/tauri";
-import type { TableSummary } from "../../types/domain";
-import { useWorkspace } from "../../stores/workspace";
+import { api } from "@/services/tauri";
+import type { TableSummary } from "@/types/domain";
+import { useWorkspace } from "@/stores/workspace";
 import { Input } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import { Spinner } from "../ui/Spinner";

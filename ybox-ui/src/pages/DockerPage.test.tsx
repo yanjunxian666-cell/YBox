@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { DockerPage, type DockerView } from "./DockerPage";
+import { dockerEventStore } from "@/features/docker/docker-event-store";
+import { splitImageLabel } from "@/features/docker/DockerImages";
 import {
   dockerApi,
   type DockerContainer,
@@ -15,24 +17,30 @@ import {
   type DockerInspect,
   type DockerLogChunk,
   type DockerNetwork,
+  type DockerNetworkDetail,
   type DockerOverview,
   type DockerVolume,
   type WslDockerStatus,
-} from "../components/docker/docker-api";
+} from "@/features/docker/docker-api";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
 vi.mock("../services/tauri", () => ({ isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
-vi.mock("../components/docker/DockerTerminal", () => ({
+vi.mock("@/features/docker/DockerTerminal", () => ({
   DockerTerminal: ({ containerId, containerName, running }: { containerId: string; containerName: string; running: boolean }) => (
     <div data-testid="docker-terminal">{containerName} · {containerId.slice(0, 12)} · {running ? "running" : "stopped"}</div>
   ),
 }));
-vi.mock("../components/docker/docker-api", () => ({
+vi.mock("@/features/docker/docker-api", () => ({
   dockerApi: {
     list: vi.fn(),
     action: vi.fn(),
+    rename: vi.fn(),
+    update: vi.fn(),
+    imageHistory: vi.fn(),
+    create: vi.fn(),
+    prune: vi.fn(),
     logs: vi.fn(),
     inspect: vi.fn(),
     stats: vi.fn(),
@@ -41,14 +49,21 @@ vi.mock("../components/docker/docker-api", () => ({
     stopLogs: vi.fn(),
     images: vi.fn(),
     removeImage: vi.fn(),
+    tagImage: vi.fn(),
+    untagImage: vi.fn(),
     pullImage: vi.fn(),
     cancelPull: vi.fn(),
     buildImage: vi.fn(),
     cancelBuild: vi.fn(),
+    compose: vi.fn(),
     networks: vi.fn(),
+    network: vi.fn(),
     createNetwork: vi.fn(),
     removeNetwork: vi.fn(),
+    connectNetwork: vi.fn(),
+    disconnectNetwork: vi.fn(),
     volumes: vi.fn(),
+    volume: vi.fn(),
     createVolume: vi.fn(),
     removeVolume: vi.fn(),
     overview: vi.fn(),
@@ -105,12 +120,24 @@ const inspectData: DockerInspect = {
   exitCode: 0,
   restartCount: 2,
   restartPolicy: "always",
+  restartMaxRetries: 3,
+  cpuShares: 512,
+  cpuQuota: 150000,
+  cpuPeriod: 100000,
+  memoryLimit: 536870912,
+  memorySwap: 1073741824,
+  pidsLimit: 100,
   ports: [
     { containerPort: "80/tcp", hostIp: "0.0.0.0", hostPort: "8080" },
     { containerPort: "443/tcp", hostIp: null, hostPort: null },
   ],
   mounts: [{ type: "bind", source: "/data", destination: "/usr/share/nginx/html", readOnly: true }],
-  networks: [{ name: "bridge", ipAddress: "172.17.0.2", gateway: "172.17.0.1" }],
+  networks: [{
+    name: "bridge",
+    networkId: "bfc505b6d65aae2c2d5d2088433a5a4cb0eb1c14428fa8cf2a3aaa7e622eae6e",
+    ipAddress: "172.17.0.2",
+    gateway: "172.17.0.1",
+  }],
   environment: [
     { key: "NODE_ENV", value: "production", masked: false },
     { key: "SECRET_TOKEN", value: "••••••••", masked: true },
@@ -181,6 +208,34 @@ const networksData: DockerNetwork[] = [
     containers: [],
   },
 ];
+
+const networkDetailData: DockerNetworkDetail = {
+  id: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  name: "app_net",
+  driver: "bridge",
+  scope: "local",
+  internal: true,
+  attachable: true,
+  ipv6: false,
+  created: "2026-12-19T12:30:00Z",
+  ipam: [
+    { subnet: "172.30.0.0/16", gateway: "172.30.0.1" },
+    { subnet: "fd00::/64", gateway: "fd00::1" },
+  ],
+  labels: [["com.docker.compose.project", "backend"]],
+  options: [["com.docker.network.bridge.name", "docker1"]],
+  containers: [
+    {
+      id: "a1b2c3d4e5f6a1b2c3d4e5f6",
+      name: "web",
+      endpointId: "ep1",
+      macAddress: "02:42:ac:1e:00:02",
+      ipv4Address: "172.30.0.2/16",
+      ipv6Address: "fd00::2/64",
+    },
+  ],
+  composeProject: "backend",
+};
 
 const volumesData: DockerVolume[] = [
   {
@@ -261,22 +316,48 @@ function mockLogStream(chunks: DockerLogChunk[] = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  dockerEventStore.clear();
   vi.mocked(dockerApi.list).mockResolvedValue(containers);
   vi.mocked(dockerApi.action).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.rename).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.update).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.imageHistory).mockResolvedValue([
+    { id: "sha256:layer1", created: 1_797_600_000, size: 5_242_880, comment: "COPY app /app", createdBy: "" },
+    { id: "sha256:layer2", created: 1_797_600_100, size: 1_048_576, comment: "", createdBy: "/bin/sh -c #(nop) CMD [\"/nginx\"]" },
+  ]);
+  vi.mocked(dockerApi.create).mockResolvedValue("f0e1d2c3b4a5968778695a4b3c2d1e0f");
+  vi.mocked(dockerApi.prune).mockResolvedValue("已清理 2 个镜像，释放 1.0 MB。");
   vi.mocked(dockerApi.logs).mockResolvedValue("2026-12-19T10:00:01Z started\n");
   vi.mocked(dockerApi.inspect).mockResolvedValue(inspectData);
   vi.mocked(dockerApi.stats).mockResolvedValue(statsData);
   mockLogStream();
   vi.mocked(dockerApi.images).mockResolvedValue(imagesData);
   vi.mocked(dockerApi.removeImage).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.tagImage).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.untagImage).mockResolvedValue(undefined);
   vi.mocked(dockerApi.pullImage).mockResolvedValue("Status: Downloaded newer image");
   vi.mocked(dockerApi.cancelPull).mockResolvedValue(undefined);
   vi.mocked(dockerApi.buildImage).mockResolvedValue({ success: true, output: "#1 [internal] load build definition" });
   vi.mocked(dockerApi.cancelBuild).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.compose).mockResolvedValue({ success: true, output: "Container backend-web-1  Started" });
   vi.mocked(dockerApi.networks).mockResolvedValue(networksData);
+  vi.mocked(dockerApi.network).mockResolvedValue(networkDetailData);
   vi.mocked(dockerApi.createNetwork).mockResolvedValue("new-network-id");
   vi.mocked(dockerApi.removeNetwork).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.connectNetwork).mockResolvedValue(undefined);
+  vi.mocked(dockerApi.disconnectNetwork).mockResolvedValue(undefined);
   vi.mocked(dockerApi.volumes).mockResolvedValue(volumesData);
+  vi.mocked(dockerApi.volume).mockResolvedValue({
+    name: "pgdata",
+    driver: "local",
+    mountpoint: "/var/lib/docker/volumes/pgdata/_data",
+    createdAt: "2026-12-19T10:00:00Z",
+    scope: "local",
+    labels: [["com.docker.compose.project", "backend"]],
+    options: [["type", "none"]],
+    usageData: { size: 4096, refCount: 2 },
+    composeProject: "backend",
+  });
   vi.mocked(dockerApi.createVolume).mockResolvedValue("newvol");
   vi.mocked(dockerApi.removeVolume).mockResolvedValue(undefined);
   vi.mocked(dockerApi.overview).mockResolvedValue(overviewData);
@@ -322,6 +403,9 @@ describe("DockerPage 概览与导航", () => {
     expect(screen.getByText("运行中 / 共 2 · 已停止 1")).toBeInTheDocument();
     expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();
     expect(screen.getByText("磁盘占用")).toBeInTheDocument();
+    const breakdown = screen.getByRole("region", { name: "容器状态分布" });
+    expect(within(breakdown).getByText("运行中")).toBeInTheDocument();
+    expect(within(breakdown).getByText("共 2 个容器")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "容器" }));
     expect(await screen.findByText("web")).toBeInTheDocument();
@@ -375,6 +459,38 @@ describe("DockerPage 概览与导航", () => {
     await waitFor(() => expect(dockerApi.stopEvents).toHaveBeenCalled());
   });
 
+  it("事件视图实时展示 Docker 事件并支持筛选与清空", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (name, handler) => {
+      handlers.set(name, handler as (event: { payload: unknown }) => void);
+      return () => undefined;
+    });
+    renderPage("events");
+    expect(await screen.findByText("暂无事件。Docker 页面保持打开时，容器、镜像、网络与卷的变化会实时出现在这里。")).toBeInTheDocument();
+
+    await act(async () => {
+      handlers.get("docker-event")?.({
+        payload: {
+          type: "container",
+          action: "start",
+          id: "abc123",
+          name: "backend-web-1",
+          image: "nginx:latest",
+          project: "backend",
+          time: 1_700_000_000,
+        },
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    });
+
+    expect(await screen.findByText("backend-web-1")).toBeInTheDocument();
+    expect(screen.getByText("nginx:latest")).toBeInTheDocument();
+    expect(screen.getByText("start")).toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "清空" }));
+    expect(await screen.findByText("暂无事件。Docker 页面保持打开时，容器、镜像、网络与卷的变化会实时出现在这里。")).toBeInTheDocument();
+  });
+
   it("磁盘占用统计失败不影响概览并可单独重试", async () => {
     const user = userEvent.setup();
     vi.mocked(dockerApi.diskUsage).mockRejectedValueOnce(new Error("system df timeout"));
@@ -384,6 +500,31 @@ describe("DockerPage 概览与导航", () => {
     expect(screen.getByText("29.1.3")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();
+  });
+
+  it("概览支持选择资源类型并清理磁盘占用", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText("合计 232.6 MB")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "清理磁盘资源" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("清理磁盘资源")).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: /悬空镜像/ })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: /构建缓存/ })).toBeChecked();
+
+    await user.click(within(dialog).getByRole("checkbox", { name: /已停止容器/ }));
+    await user.click(within(dialog).getByRole("checkbox", { name: /未使用数据卷/ }));
+    await user.click(within(dialog).getByRole("checkbox", { name: /未使用网络/ }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("清理数据卷会永久删除卷内数据");
+    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
+
+    await waitFor(() => expect(dockerApi.prune).toHaveBeenCalledWith(true, true, {
+      volumes: true,
+      networks: true,
+      buildCache: true,
+    }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
 
@@ -508,6 +649,46 @@ describe("DockerPage 项目环境", () => {
     expect(await screen.findByText("backend / web")).toBeInTheDocument();
   });
 
+  it("项目卡片可用 Compose 启动与停止项目，并展示 Compose 输出", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.list).mockResolvedValue(composeContainers);
+    vi.mocked(dockerApi.images).mockResolvedValue(composeImages);
+    vi.mocked(dockerApi.volumes).mockResolvedValue(composeVolumes);
+    vi.mocked(dockerApi.networks).mockResolvedValue(composeNetworks);
+    renderPage("projects");
+
+    const project = await screen.findByRole("region", { name: "项目 backend" });
+    await user.click(within(project).getByRole("button", { name: "使用 Compose 启动 backend" }));
+    await waitFor(() => expect(dockerApi.compose).toHaveBeenCalledWith({
+      project: "backend",
+      workingDir: "C:\\projects\\backend",
+      file: "C:\\projects\\backend\\docker-compose.yml",
+    }, "up"));
+    expect(toast.success).toHaveBeenCalledWith("项目 backend 已启动");
+
+    await user.click(within(project).getByRole("button", { name: "使用 Compose 停止 backend" }));
+    await waitFor(() => expect(dockerApi.compose).toHaveBeenCalledWith(expect.objectContaining({ project: "backend" }), "down"));
+    expect(toast.success).toHaveBeenCalledWith("项目 backend 已停止");
+  });
+
+  it("项目卡片可查看并关闭 Compose 日志输出", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.list).mockResolvedValue(composeContainers);
+    vi.mocked(dockerApi.images).mockResolvedValue(composeImages);
+    vi.mocked(dockerApi.volumes).mockResolvedValue(composeVolumes);
+    vi.mocked(dockerApi.networks).mockResolvedValue(composeNetworks);
+    vi.mocked(dockerApi.compose).mockResolvedValue({ success: true, output: "web-1  | ybox-compose-hello" });
+    renderPage("projects");
+
+    const project = await screen.findByRole("region", { name: "项目 backend" });
+    await user.click(within(project).getByRole("button", { name: "查看 backend 的 Compose 日志" }));
+    await waitFor(() => expect(dockerApi.compose).toHaveBeenCalledWith(expect.objectContaining({ project: "backend" }), "logs"));
+    expect(await screen.findByText("web-1 | ybox-compose-hello")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "关闭 backend 的 Compose 输出" }));
+    await waitFor(() => expect(screen.queryByText("web-1 | ybox-compose-hello")).not.toBeInTheDocument());
+  });
+
   it("项目卡片可直接打开容器详情，并在资源同步期间显示加载状态", async () => {
     const user = userEvent.setup();
     let resolveImages!: (value: DockerImage[]) => void;
@@ -551,6 +732,132 @@ describe("DockerPage 项目环境", () => {
 });
 
 describe("DockerPage 容器管理", () => {
+  it("支持从镜像新建容器并携带端口、环境变量、资源限制与 Compose 标签", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "新建容器" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("容器镜像"), "nginx:latest");
+    await user.type(within(dialog).getByLabelText("新容器名称"), "probe");
+    await user.type(within(dialog).getByLabelText("容器端口映射"), "8080:80");
+    await user.type(within(dialog).getByLabelText("容器环境变量"), "NODE_ENV=production");
+    await user.type(within(dialog).getByLabelText("CPU 限制（核）"), "1.5");
+    await user.type(within(dialog).getByLabelText("CPU 权重"), "512");
+    await user.type(within(dialog).getByLabelText("内存限制（MB）"), "512");
+    await user.type(within(dialog).getByLabelText("内存交换上限（MB）"), "-1");
+    await user.type(within(dialog).getByLabelText("PID 限制"), "256");
+    await user.type(within(dialog).getByLabelText("Compose 项目名"), "backend");
+    await user.type(within(dialog).getByLabelText("Compose 服务名"), "web");
+    await user.click(within(dialog).getByRole("button", { name: "创建容器" }));
+
+    await waitFor(() => expect(dockerApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      image: "nginx:latest",
+      name: "probe",
+      ports: ["8080:80"],
+      environment: ["NODE_ENV=production"],
+      composeProject: "backend",
+      composeService: "web",
+      nanoCpus: 1_500_000_000,
+      cpuShares: 512,
+      memory: 536_870_912,
+      memorySwap: -1,
+      pidsLimit: 256,
+    })));
+    expect(toast.success).toHaveBeenCalledWith("容器已创建：f0e1d2c3b4a5");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("新建容器时校验资源限制输入", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "新建容器" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("容器镜像"), "nginx:latest");
+    await user.type(within(dialog).getByLabelText("内存限制（MB）"), "256");
+    await user.type(within(dialog).getByLabelText("内存交换上限（MB）"), "128");
+    await user.click(within(dialog).getByRole("button", { name: "创建容器" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("内存交换上限不能小于内存限制");
+    expect(dockerApi.create).not.toHaveBeenCalled();
+  });
+
+  it("支持重命名容器", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "重命名 web" }));
+    const dialog = await screen.findByRole("dialog");
+    const input = within(dialog).getByLabelText("新容器名称");
+    await user.clear(input);
+    await user.type(input, "web-renamed");
+    await user.click(within(dialog).getByRole("button", { name: "确认重命名" }));
+    await waitFor(() => expect(dockerApi.rename).toHaveBeenCalledWith(containers[0].id, "web-renamed"));
+    expect(toast.success).toHaveBeenCalledWith("容器已重命名为 web-renamed");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("支持暂停与恢复容器", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.list).mockResolvedValue([
+      { ...containers[0], state: "paused", status: "Up 2 hours (Paused)" },
+      { ...containers[1], state: "running", status: "Up 5 minutes" },
+    ]);
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "恢复 web" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(containers[0].id, "unpause"));
+    expect(toast.success).toHaveBeenCalledWith("web 已恢复");
+
+    await user.click(screen.getByRole("button", { name: "暂停 redis-cache" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(containers[1].id, "pause"));
+    expect(toast.success).toHaveBeenCalledWith("redis-cache 已暂停");
+  });
+
+  it("支持多选容器并批量启动与停止", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("checkbox", { name: "选择容器 web" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择容器 redis-cache" }));
+    expect(screen.getByText("已选择 2 个容器")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "启动选中的容器" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(containers[1].id, "start"));
+    expect(toast.success).toHaveBeenCalledWith("1 个容器已启动");
+
+    await user.click(screen.getByRole("checkbox", { name: "选择容器 web" }));
+    await user.click(screen.getByRole("button", { name: "停止选中的容器" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(containers[0].id, "stop"));
+    expect(toast.success).toHaveBeenCalledWith("1 个容器已停止");
+  });
+
+  it("批量操作按选中容器状态禁用按钮，并在部分失败时保留失败项选择", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.action).mockImplementation(async (id) => {
+      if (id === containers[1].id) throw new Error("engine busy");
+    });
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("checkbox", { name: "选择容器 web" }));
+    expect(screen.getByRole("button", { name: "启动选中的容器" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "停止选中的容器" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "恢复选中的容器" })).toBeDisabled();
+
+    await user.click(screen.getByRole("checkbox", { name: "选择容器 redis-cache" }));
+    await user.click(screen.getByRole("button", { name: "启动选中的容器" }));
+    await waitFor(() => expect(dockerApi.action).toHaveBeenCalledWith(containers[1].id, "start"));
+    await waitFor(() => expect(screen.getByText("已选择 1 个容器")).toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith("批量操作部分失败", { description: expect.stringContaining("1/1") });
+  });
+
   it("展示容器列表、统计与筛选搜索", async () => {
     const user = userEvent.setup();
     renderPage("containers");
@@ -619,6 +926,11 @@ describe("DockerPage 容器管理", () => {
     expect(screen.getByText("production")).toBeInTheDocument();
     expect(screen.getAllByText("••••••••")).toHaveLength(2);
     expect(screen.getAllByText("已脱敏")).toHaveLength(2);
+    expect(screen.getByText("资源限制")).toBeInTheDocument();
+    expect(screen.getByText("1.50 核")).toBeInTheDocument();
+    expect(screen.getByText("512.0 MB")).toBeInTheDocument();
+    expect(screen.getByText("1.0 GB")).toBeInTheDocument();
+    expect(screen.getByText("PID 限制")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "监控" }));
     expect(await screen.findByText("CPU 使用率")).toBeInTheDocument();
@@ -633,6 +945,76 @@ describe("DockerPage 容器管理", () => {
 
     await user.click(screen.getByRole("button", { name: "返回容器" }));
     expect(screen.getByText("redis-cache")).toBeInTheDocument();
+  });
+
+  it("支持在容器详情中编辑资源限制", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "查看 web 详情" }));
+    expect(await screen.findByText("1.50 核")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "编辑资源限制" }));
+    const dialog = await screen.findByRole("dialog");
+    const cpuInput = within(dialog).getByLabelText("CPU 限制（核）");
+    const sharesInput = within(dialog).getByLabelText("CPU 权重");
+    const memoryInput = within(dialog).getByLabelText("内存限制（MB）");
+    const swapInput = within(dialog).getByLabelText("内存交换上限（MB）");
+    const pidsInput = within(dialog).getByLabelText("PID 限制");
+    expect(cpuInput).toHaveValue("1.5");
+    expect(sharesInput).toHaveValue("512");
+    expect(memoryInput).toHaveValue("512");
+    expect(swapInput).toHaveValue("1024");
+    expect(pidsInput).toHaveValue("100");
+
+    await user.clear(cpuInput);
+    await user.type(cpuInput, "2");
+    await user.clear(memoryInput);
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(dockerApi.update).toHaveBeenCalledWith(containers[0].id, {
+      nanoCpus: 2_000_000_000,
+      memory: 0,
+    }));
+    expect(toast.success).toHaveBeenCalledWith("资源限制已更新");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "编辑资源限制" }));
+    const reopened = await screen.findByRole("dialog");
+    await user.clear(within(reopened).getByLabelText("CPU 限制（核）"));
+    await user.type(within(reopened).getByLabelText("CPU 限制（核）"), "0.001");
+    await user.click(within(reopened).getByRole("button", { name: "保存" }));
+    expect(await within(reopened).findByRole("alert")).toHaveTextContent("CPU 限制需在 0.01 至 1000 核之间");
+    expect(dockerApi.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("支持在容器详情中连接与断开网络", async () => {
+    const user = userEvent.setup();
+    renderPage("containers");
+    await screen.findByText("web");
+
+    await user.click(screen.getByRole("button", { name: "查看 web 详情" }));
+    expect(await screen.findByText(/bridge · IP 172\.17\.0\.2 · 网关 172\.17\.0\.1/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "连接网络" }));
+    const connectDialog = await screen.findByRole("dialog");
+    expect(within(connectDialog).queryByText("bridge")).not.toBeInTheDocument();
+    await user.click(await within(connectDialog).findByRole("button", { name: "连接网络 app_net" }));
+    await waitFor(() => expect(dockerApi.connectNetwork).toHaveBeenCalledWith(
+      "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      containers[0].id,
+    ));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已连接到网络 app_net"));
+
+    await user.click(screen.getByRole("button", { name: "断开网络 bridge" }));
+    const confirm = await screen.findByRole("dialog");
+    await user.click(within(confirm).getByRole("button", { name: "确认断开" }));
+    await waitFor(() => expect(dockerApi.disconnectNetwork).toHaveBeenCalledWith(
+      "bfc505b6d65aae2c2d5d2088433a5a4cb0eb1c14428fa8cf2a3aaa7e622eae6e",
+      containers[0].id,
+    ));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已从网络 bridge 断开"));
   });
 
   it("支持实时日志、搜索、暂停恢复与复制日志", async () => {
@@ -780,6 +1162,65 @@ describe("DockerPage 镜像、网络与卷", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("支持为镜像添加与移除标签", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dockerApi.tagImage).mockResolvedValue(undefined);
+    vi.mocked(dockerApi.untagImage).mockResolvedValue(undefined);
+    renderPage("images");
+    expect(await screen.findByText("nginx:latest")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "为镜像 nginx:latest 添加标签" }));
+    const dialog = await screen.findByRole("dialog");
+    const repo = within(dialog).getByLabelText("镜像仓库名");
+    await user.clear(repo);
+    await user.type(repo, "my-registry/app");
+    const tag = within(dialog).getByLabelText("镜像标签名");
+    await user.clear(tag);
+    await user.type(tag, "v2");
+    await user.click(within(dialog).getByRole("button", { name: "添加标签" }));
+    await waitFor(() => expect(dockerApi.tagImage).toHaveBeenCalledWith("nginx:latest", "my-registry/app", "v2"));
+    expect(toast.success).toHaveBeenCalledWith("已为镜像 nginx:latest 添加标签");
+
+    await user.click(screen.getByRole("button", { name: "为镜像 nginx:latest 添加标签" }));
+    const again = await screen.findByRole("dialog");
+    await user.click(within(again).getByRole("button", { name: "移除标签 nginx:latest" }));
+    await waitFor(() => expect(dockerApi.untagImage).toHaveBeenCalledWith("nginx:latest"));
+    expect(toast.success).toHaveBeenCalledWith("已移除标签 nginx:latest");
+  });
+
+  it("支持清理悬空镜像", async () => {
+    const user = userEvent.setup();
+    renderPage("images");
+    expect(await screen.findByText("nginx:latest")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "清理悬空镜像" }));
+    expect(dockerApi.prune).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole("dialog");
+    expect(within(confirm).getByText("清理悬空镜像")).toBeInTheDocument();
+    await user.click(within(confirm).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(dockerApi.prune).toHaveBeenCalledWith(false, true));
+    expect(toast.success).toHaveBeenCalledWith("已清理 2 个镜像，释放 1.0 MB。");
+  });
+
+  it("按仓库与标签拆分镜像名，兼容带端口的仓库地址", () => {
+    expect(splitImageLabel("nginx:latest")).toEqual(["nginx", "latest"]);
+    expect(splitImageLabel("localhost:5000/app:1.2")).toEqual(["localhost:5000/app", "1.2"]);
+    expect(splitImageLabel("my-registry/app")).toEqual(["my-registry/app", ""]);
+  });
+
+  it("支持查看镜像构建历史", async () => {
+    const user = userEvent.setup();
+    renderPage("images");
+    expect(await screen.findByText("nginx:latest")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "查看镜像 nginx:latest 的构建历史" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("镜像构建历史")).toBeInTheDocument();
+    expect(await within(dialog).findByText("COPY app /app")).toBeInTheDocument();
+    expect(within(dialog).getByText("/bin/sh -c #(nop) CMD [\"/nginx\"]")).toBeInTheDocument();
+    expect(dockerApi.imageHistory).toHaveBeenCalledWith("nginx:latest");
+  });
+
   it("展示网络并支持新建与删除网络", async () => {
     const user = userEvent.setup();
     renderPage("networks");
@@ -808,6 +1249,49 @@ describe("DockerPage 镜像、网络与卷", () => {
     await waitFor(() => expect(dockerApi.removeNetwork).toHaveBeenCalledWith("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"));
   });
 
+  it("展示网络详情弹窗", async () => {
+    const user = userEvent.setup();
+    renderPage("networks");
+    expect(await screen.findByText("app_net")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "查看网络 app_net 的详情" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("子网 172.30.0.0/16 · 网关 172.30.0.1")).toBeInTheDocument();
+    expect(within(dialog).getByText("子网 fd00::/64 · 网关 fd00::1")).toBeInTheDocument();
+    expect(within(dialog).getByText("com.docker.compose.project: backend")).toBeInTheDocument();
+    expect(within(dialog).getByText("com.docker.network.bridge.name: docker1")).toBeInTheDocument();
+    expect(within(dialog).getByText("web")).toBeInTheDocument();
+    expect(within(dialog).getByText("172.30.0.2/16")).toBeInTheDocument();
+    expect(within(dialog).getByText("02:42:ac:1e:00:02")).toBeInTheDocument();
+    expect(dockerApi.network).toHaveBeenCalledWith("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+  });
+
+  it("支持确认后清理未使用网络", async () => {
+    const user = userEvent.setup();
+    renderPage("networks");
+    expect(await screen.findByText("app_net")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "清理未使用网络" }));
+    expect(dockerApi.prune).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("清理未使用网络")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(dockerApi.prune).toHaveBeenCalledWith(false, false, { networks: true }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已清理 2 个镜像，释放 1.0 MB。"));
+  });
+
+  it("展示卷详情并支持新建与删除卷", async () => {
+    const user = userEvent.setup();
+    renderPage("volumes");
+    expect(await screen.findByText("pgdata")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "查看卷 pgdata 的详情" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("/var/lib/docker/volumes/pgdata/_data")).toBeInTheDocument();
+    expect(within(dialog).getByText("com.docker.compose.project: backend")).toBeInTheDocument();
+    expect(dockerApi.volume).toHaveBeenCalledWith("pgdata");
+  });
+
   it("展示卷并支持新建与删除卷", async () => {
     const user = userEvent.setup();
     renderPage("volumes");
@@ -826,6 +1310,20 @@ describe("DockerPage 镜像、网络与卷", () => {
     const confirm = await screen.findByRole("dialog");
     await user.click(within(confirm).getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(dockerApi.removeVolume).toHaveBeenCalledWith("build-cache"));
+  });
+
+  it("支持确认后清理未使用数据卷", async () => {
+    const user = userEvent.setup();
+    renderPage("volumes");
+    expect(await screen.findByText("pgdata")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "清理未使用卷" }));
+    expect(dockerApi.prune).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("清理未使用数据卷")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(dockerApi.prune).toHaveBeenCalledWith(false, false, { volumes: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
 

@@ -1,3 +1,4 @@
+import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -9,6 +10,10 @@ export default defineConfig({
   clearScreen: false,
   resolve: {
     alias: [
+      {
+        find: "@",
+        replacement: fileURLToPath(new URL("./src", import.meta.url)),
+      },
       {
         find: /^monaco-editor$/,
         replacement: "monaco-editor/esm/vs/editor/editor.api.js",

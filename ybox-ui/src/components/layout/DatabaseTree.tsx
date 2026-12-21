@@ -22,11 +22,11 @@ import {
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import type { SavedConnection, SessionInfo, TableSummary } from "../../types/domain";
-import { cn, formatBytes } from "../../lib/utils";
-import { CreateDatabaseDialog } from "../database/CreateDatabaseDialog";
+import { api } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import type { SavedConnection, SessionInfo, TableSummary } from "@/types/domain";
+import { cn, formatBytes } from "@/lib/utils";
+import { CreateDatabaseDialog } from "@/features/database/CreateDatabaseDialog";
 
 const databaseMenuItem = "flex cursor-default select-none items-center gap-2 rounded px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-muted data-[disabled]:opacity-45";
 

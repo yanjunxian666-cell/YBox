@@ -3,14 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
-import { api } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import { useRedisUi } from "../../stores/redis";
-import type { SavedConnection } from "../../types/domain";
+import { api } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import { useRedisUi } from "@/stores/redis";
+import type { SavedConnection } from "@/types/domain";
 import { Sidebar } from "./Sidebar";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../services/tauri", () => ({
+vi.mock("@/services/tauri", () => ({
   isTauri: () => true,
   api: {
     listConnections: vi.fn(),

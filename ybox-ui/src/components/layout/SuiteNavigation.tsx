@@ -10,8 +10,8 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { cn } from "../../lib/utils";
-import yboxLogo from "../../assets/ybox-logo.png";
+import { cn } from "@/lib/utils";
+import yboxLogo from "@/assets/ybox-logo.png";
 
 const destinations = [
   { id: "home", label: "首页", icon: House },

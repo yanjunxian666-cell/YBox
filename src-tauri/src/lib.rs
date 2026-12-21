@@ -1,24 +1,15 @@
 mod assistant;
-mod commands;
+mod core;
 mod db;
-mod desktop;
 mod docker;
-mod error;
-mod http_tools;
-mod ip_info;
-mod local_benchmark;
-mod models;
-mod network_check;
-mod network_live;
+mod network;
 mod operations;
-mod port_tools;
 mod redis_store;
+mod testing;
+
+pub(crate) use core::{desktop, error, models, security, storage};
+pub(crate) use db::commands;
 pub(crate) use error::AppResult;
-mod security;
-mod speed_route;
-mod speed_test;
-mod storage;
-mod testing_storage;
 
 use db::SessionManager;
 use storage::Storage;
@@ -48,9 +39,9 @@ pub fn run() {
             app.manage(operations::terminal::Terminals::default());
             app.manage(docker::DockerState::default());
             app.manage(assistant::ChatRequests::default());
-            app.manage(speed_test::SpeedTests::default());
-            app.manage(network_live::Diagnostics::default());
-            app.manage(local_benchmark::BenchmarkState::default());
+            app.manage(network::speed_test::SpeedTests::default());
+            app.manage(network::live::Diagnostics::default());
+            app.manage(testing::local_benchmark::BenchmarkState::default());
             app.manage(redis_store::RedisState::default());
             if let Err(error) = desktop::restore_tray(app.handle()) {
                 eprintln!("Could not restore the YBox tray icon: {error}");
@@ -109,19 +100,19 @@ pub fn run() {
             commands::delete_er_layout,
             commands::get_setting,
             commands::set_setting,
-            testing_storage::get_testing_data,
-            testing_storage::save_testing_section,
+            testing::storage::get_testing_data,
+            testing::storage::save_testing_section,
             desktop::get_desktop_preferences,
             desktop::save_desktop_preferences,
-            http_tools::send_http_request,
-            network_live::network_adapters,
-            network_live::run_diagnostic,
-            network_live::stop_diagnostic,
-            speed_test::wifi_speed_cancel,
-            speed_test::wifi_speed_latency,
-            speed_test::wifi_speed_choose,
-            network_check::compare_dns,
-            network_live::adapter_details,
+            testing::http_tools::send_http_request,
+            network::live::network_adapters,
+            network::live::run_diagnostic,
+            network::live::stop_diagnostic,
+            network::speed_test::wifi_speed_cancel,
+            network::speed_test::wifi_speed_latency,
+            network::speed_test::wifi_speed_choose,
+            network::check::compare_dns,
+            network::live::adapter_details,
             redis_store::redis_status,
             redis_store::redis_open,
             redis_store::redis_remove,
@@ -132,18 +123,18 @@ pub fn run() {
             redis_store::redis_replace,
             redis_store::redis_member,
             redis_store::redis_agent_read,
-            speed_test::wifi_speed_download,
-            speed_test::wifi_speed_upload,
-            network_check::probe_network_target,
-            network_check::cancel_network_probe,
-            network_check::open_network_target,
-            port_tools::list_listening_ports,
-            port_tools::kill_port_process,
-            ip_info::lookup_ip_info,
-            ip_info::open_ip_map,
-            local_benchmark::run_local_benchmark,
-            local_benchmark::run_target_benchmark,
-            local_benchmark::cancel_target_benchmark,
+            network::speed_test::wifi_speed_download,
+            network::speed_test::wifi_speed_upload,
+            network::check::probe_network_target,
+            network::check::cancel_network_probe,
+            network::check::open_network_target,
+            network::port_tools::list_listening_ports,
+            network::port_tools::kill_port_process,
+            network::ip_info::lookup_ip_info,
+            network::ip_info::open_ip_map,
+            testing::local_benchmark::run_local_benchmark,
+            testing::local_benchmark::run_target_benchmark,
+            testing::local_benchmark::cancel_target_benchmark,
             assistant::get_ai_config,
             assistant::list_ai_models,
             assistant::save_ai_config,
@@ -167,6 +158,11 @@ pub fn run() {
             docker::list_docker_containers,
             docker::read_docker_logs,
             docker::docker_container_action,
+            docker::rename_docker_container,
+            docker::update_docker_container,
+            docker::get_docker_image_history,
+            docker::create_docker_container,
+            docker::prune_docker_resources,
             docker::inspect_docker_container,
             docker::docker_container_stats,
             docker::start_docker_logs_stream,
@@ -174,14 +170,21 @@ pub fn run() {
             docker::stop_docker_logs_stream,
             docker::list_docker_images,
             docker::remove_docker_image,
+            docker::tag_docker_image,
+            docker::untag_docker_image,
             docker::pull_docker_image,
             docker::cancel_docker_pull_image,
             docker::build_docker_image,
             docker::cancel_docker_build_image,
+            docker::run_docker_compose,
             docker::list_docker_networks,
+            docker::inspect_docker_network,
             docker::create_docker_network,
             docker::remove_docker_network,
+            docker::connect_docker_network,
+            docker::disconnect_docker_network,
             docker::list_docker_volumes,
+            docker::inspect_docker_volume,
             docker::create_docker_volume,
             docker::remove_docker_volume,
             docker::get_docker_overview,

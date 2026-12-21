@@ -753,7 +753,7 @@ pub(super) async fn client(
                 "-NoLogo",
                 "-NoProfile",
                 "-Command",
-                include_str!("serial.ps1"),
+                include_str!("scripts/serial.ps1"),
             ])
             .env("YBOX_DEVICE", &server.host)
             .env("YBOX_BAUD", o.baud.to_string())

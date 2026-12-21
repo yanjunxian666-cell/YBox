@@ -17,17 +17,17 @@ import {
   Unplug,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, isTauri } from "../../services/tauri";
-import { useWorkspace } from "../../stores/workspace";
-import type { SavedConnection } from "../../types/domain";
-import { cn } from "../../lib/utils";
+import { api, isTauri } from "@/services/tauri";
+import { useWorkspace } from "@/stores/workspace";
+import type { SavedConnection } from "@/types/domain";
+import { cn } from "@/lib/utils";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
-import { ConnectionIcon, type ConnectionTone } from "../connections/ConnectionIcon";
+import { ConnectionIcon, type ConnectionTone } from "@/features/connections/ConnectionIcon";
 import { ConnectionContextMenu } from "./ConnectionContextMenu";
 import { DatabaseTree } from "./DatabaseTree";
-import { redisKey, useRedisInfo, useRedisStatus, type Profile } from "../redis/redis-api";
-import { RedisDbTree } from "../redis/RedisDbTree";
+import { redisKey, useRedisInfo, useRedisStatus, type Profile } from "@/features/redis/redis-api";
+import { RedisDbTree } from "@/features/redis/RedisDbTree";
 
 export interface ConnectionSelection {
   kind: "sql" | "redis";

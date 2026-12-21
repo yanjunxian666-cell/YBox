@@ -9,6 +9,7 @@
     "build": "npm --prefix ybox-ui run build && npm run tauri -- build",
     "typecheck": "npm --prefix ybox-ui run typecheck",
     "test:ui": "npm --prefix ybox-ui run test",
+    "check": "npm run typecheck && npm run test:ui && npm run test",
     "tauri": "tauri",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "sample:db": "python scripts/generate_sample_db.py",

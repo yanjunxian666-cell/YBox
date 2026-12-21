@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Gauge, MapPin, Network, QrCode, Wrench } from "lucide-react";
 import { cn } from "../lib/utils";
-import { AddressGeneratorTool } from "../components/toolbox/AddressGeneratorTool";
-import { PortTool } from "../components/toolbox/PortTool";
-import { QrCodeTool, type QrConfig } from "../components/toolbox/QrCodeTool";
-import { SpeedTestTool, type SpeedTestCommand } from "../components/toolbox/SpeedTestTool";
+import { AddressGeneratorTool } from "@/features/toolbox/address/AddressGeneratorTool";
+import { PortTool } from "@/features/toolbox/ports/PortTool";
+import { QrCodeTool, type QrConfig } from "@/features/toolbox/qrcode/QrCodeTool";
+import { SpeedTestTool, type SpeedTestCommand } from "@/features/toolbox/speed-test/SpeedTestTool";
 
 const tools = [
   { id: "qrcode", label: "二维码", icon: QrCode },

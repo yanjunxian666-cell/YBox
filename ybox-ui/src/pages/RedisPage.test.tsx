@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
-import { findKeys, parseCommand, parseRedisInfo, parseRedisUri } from "../components/redis/redis-api";
-import { ConnectionDialog } from "../components/connections/ConnectionDialog";
+import { findKeys, parseCommand, parseRedisInfo, parseRedisUri } from "@/features/redis/redis-api";
+import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
 import { useRedisUi } from "../stores/redis";
 import { RedisPage } from "./RedisPage";
 

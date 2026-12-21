@@ -1,22 +1,23 @@
 import { useCallback, useState } from "react";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Container, Database, FileText, FolderGit2, Layers, LayoutDashboard, Network, RefreshCw, Settings } from "lucide-react";
+import { Boxes, Container, Database, FileText, FolderGit2, Layers, LayoutDashboard, Network, RefreshCw, Settings, Zap } from "lucide-react";
 import { Button } from "../components/ui/Button";
 import { cn } from "../lib/utils";
 import { isTauri } from "../services/tauri";
-import { ContainersView } from "../components/docker/ContainersView";
-import { DockerImages } from "../components/docker/DockerImages";
-import { DockerLogsView } from "../components/docker/DockerLogsView";
-import { DockerNetworks } from "../components/docker/DockerNetworks";
-import { DockerOverview } from "../components/docker/DockerOverview";
-import { DockerProjects } from "../components/docker/DockerProjects";
-import { DockerSettingsModal } from "../components/docker/DockerSettingsModal";
-import { DockerVolumes } from "../components/docker/DockerVolumes";
-import { useDockerEvents } from "../components/docker/useDockerEvents";
-import { dockerApi, type DockerView } from "../components/docker/docker-api";
-import { errorText } from "../components/docker/utils";
+import { ContainersView } from "@/features/docker/ContainersView";
+import { DockerImages } from "@/features/docker/DockerImages";
+import { DockerLogsView } from "@/features/docker/DockerLogsView";
+import { DockerNetworks } from "@/features/docker/DockerNetworks";
+import { DockerOverview } from "@/features/docker/DockerOverview";
+import { DockerEventsView } from "@/features/docker/DockerEventsView";
+import { DockerProjects } from "@/features/docker/DockerProjects";
+import { DockerSettingsModal } from "@/features/docker/DockerSettingsModal";
+import { DockerVolumes } from "@/features/docker/DockerVolumes";
+import { useDockerEvents } from "@/features/docker/useDockerEvents";
+import { dockerApi, type DockerView } from "@/features/docker/docker-api";
+import { errorText } from "@/features/docker/utils";
 
-export type { DockerView } from "../components/docker/docker-api";
+export type { DockerView } from "@/features/docker/docker-api";
 
 const views: Array<{ id: DockerView; label: string; icon: typeof Boxes }> = [
   { id: "overview", label: "概览", icon: LayoutDashboard },
@@ -26,6 +27,7 @@ const views: Array<{ id: DockerView; label: string; icon: typeof Boxes }> = [
   { id: "networks", label: "网络", icon: Network },
   { id: "volumes", label: "卷", icon: Database },
   { id: "logs", label: "日志", icon: FileText },
+  { id: "events", label: "事件", icon: Zap },
 ];
 
 export function DockerPage({
@@ -143,6 +145,7 @@ export function DockerPage({
           {active === "networks" && <DockerNetworks visible={visible} />}
           {active === "volumes" && <DockerVolumes visible={visible} />}
           {active === "logs" && <DockerLogsView visible={visible} />}
+          {active === "events" && <DockerEventsView visible={visible} />}
         </div>
       )}
 

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { useWorkspace } from "../../stores/workspace";
-import { SqlWorkspacePage } from "../../pages/SqlWorkspacePage";
+import { useWorkspace } from "@/stores/workspace";
+import { SqlWorkspacePage } from "@/pages/SqlWorkspacePage";
 
 export function SqlWorkspaceTab(props: Parameters<typeof SqlWorkspacePage>[0]) {
   const clearInitialSql = useWorkspace((state) => state.clearInitialSql);

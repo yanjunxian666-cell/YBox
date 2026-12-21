@@ -2,15 +2,15 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { Database } from "lucide-react";
-import { api, isTauri } from "../../services/tauri";
-import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "../../stores/workspace";
-import { useRedisUi } from "../../stores/redis";
-import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "../../types/domain";
-import { useTheme } from "../../hooks/useTheme";
+import { api, isTauri } from "@/services/tauri";
+import { useWorkspace, type WorkspacePane, type WorkspacePaneWidths, type WorkspaceTab } from "@/stores/workspace";
+import { useRedisUi } from "@/stores/redis";
+import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistoryEntry, WorkspaceSnapshot } from "@/types/domain";
+import { useTheme } from "@/hooks/useTheme";
 import { toast } from "sonner";
-import { ConnectionDialog } from "../connections/ConnectionDialog";
-import { TableStructure } from "../database/TableStructure";
-import { CreateTableDialog } from "../database/CreateTableDialog";
+import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
+import { TableStructure } from "@/features/database/TableStructure";
+import { CreateTableDialog } from "@/features/database/CreateTableDialog";
 import { Inspector } from "./Inspector";
 import { SearchDialog } from "./SearchDialog";
 import { Sidebar, type ConnectionSelection } from "./Sidebar";
@@ -18,34 +18,34 @@ import { StatusBar } from "./StatusBar";
 import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
 import { Welcome } from "./Welcome";
-import { OverviewPage } from "../../pages/OverviewPage";
-import { SettingsPage, type SettingsCategory } from "../../pages/SettingsPage";
-import { DataBrowserPage } from "../../pages/DataBrowserPage";
+import { OverviewPage } from "@/pages/OverviewPage";
+import { SettingsPage, type SettingsCategory } from "@/pages/SettingsPage";
+import { DataBrowserPage } from "@/pages/DataBrowserPage";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { SuiteNavigation, type SuiteSection } from "./SuiteNavigation";
-import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "../redis/redis-api";
-import { RedisDialog } from "../redis/RedisDialog";
-import { RedisPage } from "../../pages/RedisPage";
-import { HomePage, type HomeConnection, type WorkbenchTarget } from "../../pages/HomePage";
-import { OperationsPage, type OperationsTab } from "../../pages/OperationsPage";
-import { TestingPage, type TestingView } from "../../pages/TestingPage";
-import { ToolboxPage, type ToolId } from "../../pages/ToolboxPage";
-import { DockerPage, type DockerView } from "../../pages/DockerPage";
-import { AssistantPanel } from "../assistant";
-import { createAgentControl } from "../assistant/agent-control";
-import type { QrConfig } from "../toolbox/QrCodeTool";
-import type { SpeedTestCommand } from "../toolbox/SpeedTestTool";
-import type { SpeedTestNode } from "../toolbox/speed-test-api";
-import { cn, quoteIdent } from "../../lib/utils";
+import { redisKey, useRedisPermission, useRedisStatus, type Profile as RedisProfile, type Session as RedisSession, type Status as RedisStatus } from "@/features/redis/redis-api";
+import { RedisDialog } from "@/features/redis/RedisDialog";
+import { RedisPage } from "@/pages/RedisPage";
+import { HomePage, type HomeConnection, type WorkbenchTarget } from "@/pages/HomePage";
+import { OperationsPage, type OperationsTab } from "@/pages/OperationsPage";
+import { TestingPage, type TestingView } from "@/pages/TestingPage";
+import { ToolboxPage, type ToolId } from "@/pages/ToolboxPage";
+import { DockerPage, type DockerView } from "@/pages/DockerPage";
+import { AssistantPanel } from "@/features/assistant";
+import { createAgentControl } from "@/features/assistant/agent-control";
+import type { QrConfig } from "@/features/toolbox/qrcode/QrCodeTool";
+import type { SpeedTestCommand } from "@/features/toolbox/speed-test/SpeedTestTool";
+import type { SpeedTestNode } from "@/features/toolbox/speed-test/speed-test-api";
+import { cn, quoteIdent } from "@/lib/utils";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle";
-import type { ConnectionTone } from "../connections/ConnectionIcon";
+import type { ConnectionTone } from "@/features/connections/ConnectionIcon";
 
 type WorkspaceSection = SuiteSection;
 
 const SqlWorkspaceTab = lazy(async () => ({ default: (await import("./SqlWorkspaceTab")).SqlWorkspaceTab }));
-const ErDiagram = lazy(async () => ({ default: (await import("../er-diagram")).ErDiagram }));
+const ErDiagram = lazy(async () => ({ default: (await import("@/features/er-diagram")).ErDiagram }));
 
 const paneLayouts = {
   sidebar: { id: "workspace-sidebar", label: "调整连接侧栏宽度", initial: 232, min: 196, max: 460 },
@@ -856,6 +856,7 @@ export function AppShell() {
       onSelect={(next) => selectConnection({ kind: next.kind, id: next.id })}
       onOpenRecentTable={openRecentTable}
       onOpenRecentSql={openRecentSql}
+      onOpenAssistant={() => setAssistantOpen(true)}
     />
   );
 

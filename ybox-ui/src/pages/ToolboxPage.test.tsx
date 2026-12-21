@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { liveApi, networkCheckApi, speedTestApi, type ProbeEndpoint, type SpeedProgress, type TargetProbe, type TransferResult, type LatencyResult } from "../components/toolbox/speed-test-api";
+import { liveApi, networkCheckApi, speedTestApi, type ProbeEndpoint, type SpeedProgress, type TargetProbe, type TransferResult, type LatencyResult } from "@/features/toolbox/speed-test/speed-test-api";
 import { ToolboxPage } from "./ToolboxPage";
 
 const eventMock = vi.hoisted(() => ({
@@ -26,7 +26,7 @@ vi.mock("qrcode", () => ({
   },
 }));
 vi.mock("../services/tauri", () => ({ isTauri: () => true }));
-vi.mock("../components/toolbox/speed-test-api", () => ({
+vi.mock("@/features/toolbox/speed-test/speed-test-api", () => ({
   liveApi: { adapters: vi.fn(async () => []), run: vi.fn(), stop: vi.fn(async () => undefined) },
   speedTestApi: { choose: vi.fn(), cancel: vi.fn(async () => undefined), latency: vi.fn(), download: vi.fn(), upload: vi.fn(), ipInfo: vi.fn(), openMap: vi.fn() },
   networkCheckApi: { probe: vi.fn(), cancel: vi.fn(async () => undefined), openTarget: vi.fn(async () => undefined) },
