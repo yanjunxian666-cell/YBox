@@ -9,7 +9,7 @@ jobs:
   live:
     runs-on: [self-hosted, windows, ybox-live]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
