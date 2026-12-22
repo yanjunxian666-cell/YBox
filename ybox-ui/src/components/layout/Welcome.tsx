@@ -4,7 +4,7 @@ import { databaseMeta } from "@/features/connections/connection-catalog";
 import { EmptyState } from "../ui/EmptyState";
 import { Button } from "../ui/Button";
 
-const engines = ["mysql", "postgres", "sqlite"] as const;
+const engines = ["mysql", "mariadb", "postgres", "sqlserver", "oracle", "sqlite", "mongodb"] as const;
 
 export function Welcome({ onNewConnection }: { onNewConnection: (type?: DatabaseType) => void }) {
   return (

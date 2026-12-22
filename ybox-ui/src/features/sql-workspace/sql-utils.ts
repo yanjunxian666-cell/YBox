@@ -66,7 +66,7 @@ const DML_WORDS = /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b/i;
 export function splitSqlStatements(sql: string, dialect?: string): string[] {
   const statements: string[] = [];
   const postgres = dialect === "postgres";
-  const mysql = dialect === "mysql";
+  const mysql = dialect === "mysql" || dialect === "mariadb";
   const dollarTag = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
   const identifierCharacter = /[A-Za-z0-9_$\u0080-\uFFFF]/;
   let current = "";

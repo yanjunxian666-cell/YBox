@@ -436,6 +436,7 @@ pub(super) enum Purpose {
     Probe,
     Upload,
     Forward(String),
+    DbForward(String),
 }
 
 pub(super) async fn background(server: &SshEndpoint, purpose: Purpose) -> Result<Command, String> {
@@ -456,7 +457,7 @@ async fn ssh_command(
     let test = matches!(purpose, Purpose::Probe);
     let batch = matches!(
         purpose,
-        Purpose::Probe | Purpose::Upload | Purpose::Forward(_)
+        Purpose::Probe | Purpose::Upload | Purpose::Forward(_) | Purpose::DbForward(_)
     );
     let terminal = matches!(purpose, Purpose::Terminal) && o.protocol == "ssh";
     let wrapper = terminal && !o.pure && (o.trzsz || o.lrzsz);
@@ -473,7 +474,10 @@ async fn ssh_command(
         }
         cmd.arg("ssh");
     }
-    if o.auth != "auto" || o.proxy != "off" || matches!(purpose, Purpose::Forward(_)) {
+    if o.auth != "auto"
+        || o.proxy != "off"
+        || matches!(purpose, Purpose::Forward(_) | Purpose::DbForward(_))
+    {
         cmd.args(["-F", "none"]);
     }
     let mut host = server.host.clone();
@@ -493,7 +497,7 @@ async fn ssh_command(
     option(&mut cmd, format!("User={}", server.username));
     option(&mut cmd, format!("ConnectTimeout={}", o.timeout));
     // 本地端口转发默认启用保活，服务器断开后可及时发现并清理失效隧道。
-    let heartbeat = if matches!(purpose, Purpose::Forward(_)) {
+    let heartbeat = if matches!(purpose, Purpose::Forward(_) | Purpose::DbForward(_)) {
         o.heartbeat.max(15)
     } else {
         o.heartbeat
@@ -502,7 +506,7 @@ async fn ssh_command(
     option(&mut cmd, "NumberOfPasswordPrompts=1");
     option(
         &mut cmd,
-        if test {
+        if test || matches!(purpose, Purpose::DbForward(_)) {
             // 首次测试连接时自动记录新主机指纹；已记录指纹发生变化时仍会拒绝。
             "StrictHostKeyChecking=accept-new"
         } else if batch {
@@ -533,7 +537,9 @@ async fn ssh_command(
     if test {
         cmd.args(["-v", "-N", "-T"]);
         option(&mut cmd, "ClearAllForwardings=yes");
-    } else if let Purpose::Forward(ref forwarding) = purpose {
+    } else if let Purpose::Forward(ref forwarding) | Purpose::DbForward(ref forwarding) =
+        purpose
+    {
         cmd.args([
             "-N",
             "-T",
@@ -702,6 +708,51 @@ async fn probe_ssh(mut cmd: Command, seconds: u64) -> Result<String, String> {
     .await;
     let _ = child.kill().await;
     result.map_err(|_| "SSH 测试超时")?
+}
+
+/// Build a background OpenSSH local-forward command for a database connection.
+/// The password is handed to OpenSSH through the one-shot askpass channel, never as an argument.
+pub(crate) async fn local_forward_command(
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: &str,
+    identity: &str,
+    password: &str,
+    timeout: u64,
+    local_port: u16,
+    target_host: &str,
+    target_port: u16,
+) -> Result<Command, String> {
+    let endpoint: SshEndpoint = serde_json::from_value(serde_json::json!({
+        "host": host,
+        "port": port,
+        "username": username,
+        "protocol": "ssh",
+        "auth": auth,
+        "identity": identity,
+        "timeout": timeout,
+        "pure": true,
+    }))
+    .map_err(|error| error.to_string())?;
+    endpoint.check_profile(true)?;
+    let stored = Stored {
+        password: password.to_string(),
+        ..Default::default()
+    };
+    let forwarding = format!(
+        "127.0.0.1:{local_port}:{}:{target_port}",
+        sftp_host(target_host)
+    );
+    let mut command = ssh_command(&endpoint, &stored, Purpose::DbForward(forwarding)).await?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    Ok(command)
 }
 
 pub(super) async fn client(

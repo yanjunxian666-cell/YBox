@@ -158,7 +158,7 @@ SQL 历史和 ER 布局可能包含业务信息，其生命周期由用户在本
 
 `features/connections/` 将连接创建拆成独立模块：
 
-- `connection-catalog.ts`：连接类型目录、默认端口/用户名和可用性标记。MySQL、PostgreSQL、SQLite 和 Redis 可用。SQL Server、Oracle、MariaDB、MongoDB 和服务器工具均为计划类型。
+- `connection-catalog.ts`：连接类型目录、默认端口和用户名。MySQL、MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、MongoDB、Redis 以及 SSH、RDP、Telnet、串口均可从向导进入。
 - `ConnectionTypePicker.tsx`：可搜索类型网格和编辑时的受支持类型切换。
 - `connection-uri.ts`：解析 MySQL、PostgreSQL/PostgreSQL SQL 和 SQLite URI；不支持的协议或错误地址返回明确错误。
 - `ConnectionDialog.tsx`：两步表单、常规/SSH 标签、密码显隐、高级选项、测试与保存。

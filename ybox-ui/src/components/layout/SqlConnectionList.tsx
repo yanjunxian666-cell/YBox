@@ -2,15 +2,11 @@ import { ChevronDown, ChevronRight, LoaderCircle, Plug } from "lucide-react";
 import type { SavedConnection, SessionInfo } from "@/types/domain";
 import { cn } from "@/lib/utils";
 import { Button } from "../ui/Button";
-import { ConnectionIcon, type ConnectionTone } from "@/features/connections/ConnectionIcon";
+import { ConnectionIcon } from "@/features/connections/ConnectionIcon";
+import { databaseMeta } from "@/features/connections/connection-catalog";
 import { ConnectionContextMenu } from "./ConnectionContextMenu";
 import { DatabaseTree } from "./DatabaseTree";
 
-const databaseLabels: Record<SavedConnection["database_type"], string> = {
-  mysql: "MySQL",
-  postgres: "PostgreSQL",
-  sqlite: "SQLite",
-};
 const detailLabel = "text-muted-foreground";
 const detailValue = "min-w-0 truncate text-foreground";
 
@@ -31,7 +27,7 @@ function SqlConnectionDetails({ connection, busy, onConnect }: {
     <div className="mx-1.5 mb-1.5 space-y-2 rounded-lg border border-border bg-panel-subtle px-2.5 py-2 text-caption">
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
         <dt className={detailLabel}>类型</dt>
-        <dd className={detailValue}>{databaseLabels[connection.database_type]}</dd>
+        <dd className={detailValue}>{databaseMeta[connection.database_type].label}</dd>
         <dt className={detailLabel}>地址</dt>
         <dd className={detailValue} title={connection.database_type === "sqlite" ? connection.database : address}>{address}</dd>
         {connection.database_type !== "sqlite" && (
@@ -146,7 +142,7 @@ export function SqlConnectionList({
                 title={connected ? `${connection.name} · 已连接 · 单击查看，双击打开` : `${connection.name} · 未连接 · 单击查看，双击连接`}
                 className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 text-left"
               >
-                <ConnectionIcon type={connection.database_type as ConnectionTone} connected={connected} />
+                <ConnectionIcon type={connection.database_type} connected={connected} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
                     <span className="truncate text-xs font-medium leading-4">{connection.name}</span>
@@ -159,7 +155,7 @@ export function SqlConnectionList({
                 connection={connection}
                 connected={connected}
                 active={active}
-                canCreateTable={Boolean(active && database && !connection.readonly)}
+                canCreateTable={Boolean(active && database && !connection.readonly && connection.database_type !== "mongodb")}
                 onConnect={() => Promise.resolve(onConnect(connection))}
                 onDisconnect={() => Promise.resolve(onDisconnect(connection))}
                 onEdit={() => onEdit(connection)}

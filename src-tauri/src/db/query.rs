@@ -1,10 +1,10 @@
-use super::{decode_dynamic, display_rows, mysql_rows, postgres_rows, DatabasePool};
+use super::{decode_dynamic, display_rows, mysql_rows, oracle, postgres_rows, sqlserver, DatabasePool};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
-use sqlparser::ast::{Expr, LimitClause, Query, SetExpr, Value};
+use sqlparser::ast::{Expr, Fetch, LimitClause, Query, SetExpr, Value};
 use sqlparser::{
     ast::Statement,
-    dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect},
+    dialect::{GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect},
     parser::Parser,
 };
 use sqlx::Connection;
@@ -30,9 +30,12 @@ pub struct ClassifiedStatement {
 
 fn dialect_for(database_type: DatabaseType) -> Box<dyn sqlparser::dialect::Dialect> {
     match database_type {
-        DatabaseType::Mysql => Box::new(MySqlDialect {}),
+        DatabaseType::Mysql | DatabaseType::Mariadb => Box::new(MySqlDialect {}),
         DatabaseType::Postgres => Box::new(PostgreSqlDialect {}),
-        DatabaseType::Sqlite => Box::new(GenericDialect {}),
+        DatabaseType::Sqlserver => Box::new(MsSqlDialect {}),
+        DatabaseType::Sqlite | DatabaseType::Oracle | DatabaseType::Mongodb => {
+            Box::new(GenericDialect {})
+        }
     }
 }
 
@@ -100,7 +103,8 @@ pub fn classify_statement(statement: &Statement) -> StatementKind {
         | Statement::CreateTable(_)
         | Statement::CreateIndex(_)
         | Statement::CreateView { .. }
-        | Statement::AlterTable { .. } => StatementKind::Write,
+        | Statement::AlterTable { .. }
+        | Statement::Merge { .. } => StatementKind::Write,
         Statement::Drop {
             object_type:
                 sqlparser::ast::ObjectType::Table
@@ -130,9 +134,17 @@ fn is_transaction_control(statement: &Statement) -> bool {
     )
 }
 
-fn validate_transaction_sequence(statements: &[Statement]) -> AppResult<()> {
+fn validate_transaction_sequence(
+    statements: &[Statement],
+    database_type: DatabaseType,
+) -> AppResult<()> {
     if statements.len() == 1 && is_transaction_control(&statements[0]) {
         // 单条事务控制语句由执行层给出更明确的提示。
+        return Ok(());
+    }
+    if database_type == DatabaseType::Oracle {
+        // Oracle starts an implicit transaction on the first DML statement and the
+        // execution layer commits it after the batch, so explicit BEGIN is not required.
         return Ok(());
     }
     let mut in_transaction = false;
@@ -222,6 +234,76 @@ fn literal_number(expression: &Expr) -> Option<u64> {
 }
 
 fn bounded_select_sql(sql: &str, database_type: DatabaseType, max_rows: usize) -> Option<String> {
+    let row_cap = max_rows.clamp(1, 100_000) as u64 + 1;
+    if database_type == DatabaseType::Sqlserver {
+        let dialect = dialect_for(database_type);
+        if let Ok(mut statements) = Parser::new(dialect.as_ref())
+            .try_with_sql(sql)
+            .and_then(|mut parser| parser.parse_statements())
+        {
+            if let Some(Statement::Query(query)) = statements.first_mut() {
+                if query.limit_clause.is_some()
+                    || query.fetch.is_some()
+                    || query.for_clause.is_some()
+                {
+                    return statements.first().map(ToString::to_string);
+                }
+                let rendered = query.to_string();
+                return Some(if query.order_by.is_some() {
+                    format!("{rendered} OFFSET 0 ROWS FETCH NEXT {row_cap} ROWS ONLY")
+                } else {
+                    format!("{rendered} ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT {row_cap} ROWS ONLY")
+                });
+            }
+        }
+        let trimmed = sql.trim().trim_end_matches(';').trim_end();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.starts_with("SELECT") || upper.starts_with("WITH") {
+            if (upper.contains(" OFFSET ") && upper.contains(" FETCH "))
+                || upper.starts_with("SELECT TOP")
+                || upper.starts_with("SELECT DISTINCT TOP")
+            {
+                return Some(trimmed.to_string());
+            }
+            return Some(if upper.contains(" ORDER BY ") {
+                format!("{trimmed} OFFSET 0 ROWS FETCH NEXT {row_cap} ROWS ONLY")
+            } else {
+                format!("{trimmed} ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT {row_cap} ROWS ONLY")
+            });
+        }
+        return None;
+    }
+    if database_type == DatabaseType::Oracle {
+        let dialect = dialect_for(database_type);
+        if let Ok(mut statements) = Parser::new(dialect.as_ref())
+            .try_with_sql(sql)
+            .and_then(|mut parser| parser.parse_statements())
+        {
+            if let Some(Statement::Query(query)) = statements.first_mut() {
+                if query.limit_clause.is_some() || query.fetch.is_some() {
+                    return statements.first().map(ToString::to_string);
+                }
+                query.fetch = Some(Fetch {
+                    with_ties: false,
+                    percent: false,
+                    quantity: Some(Expr::value(Value::Number(row_cap.to_string(), false))),
+                });
+                return statements.first().map(ToString::to_string);
+            }
+        }
+        let trimmed = sql.trim().trim_end_matches(';').trim_end();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.starts_with("SELECT") || upper.starts_with("WITH") {
+            if upper.contains(" FETCH FIRST ")
+                || upper.contains(" FETCH NEXT ")
+                || upper.contains(" ROWNUM")
+            {
+                return Some(trimmed.to_string());
+            }
+            return Some(format!("{trimmed} FETCH FIRST {row_cap} ROWS ONLY"));
+        }
+        return None;
+    }
     let dialect = dialect_for(database_type);
     let mut statements = Parser::new(dialect.as_ref())
         .try_with_sql(sql)
@@ -231,7 +313,6 @@ fn bounded_select_sql(sql: &str, database_type: DatabaseType, max_rows: usize) -
     let Statement::Query(query) = statements.first_mut()? else {
         return None;
     };
-    let row_cap = max_rows.clamp(1, 100_000) as u64 + 1;
     query.limit_clause = Some(match query.limit_clause.take() {
         Some(LimitClause::LimitOffset {
             limit: Some(limit),
@@ -273,6 +354,11 @@ pub fn parse_statements(
     sql: &str,
     database_type: DatabaseType,
 ) -> AppResult<Vec<ClassifiedStatement>> {
+    if database_type.is_document() {
+        return Err(AppError::validation(
+            "MongoDB 不支持 SQL 语句，请在数据浏览中查看和编辑文档。",
+        ));
+    }
     if sql.trim().is_empty() {
         return Err(AppError::validation("SQL is empty"));
     }
@@ -290,7 +376,7 @@ pub fn parse_statements(
             "At most 200 statements can be executed at once",
         ));
     }
-    validate_transaction_sequence(&statements)?;
+    validate_transaction_sequence(&statements, database_type)?;
     statements
         .into_iter()
         .map(|statement| {
@@ -334,6 +420,8 @@ enum SqlConnection {
     Mysql(sqlx::pool::PoolConnection<sqlx::MySql>),
     Postgres(sqlx::pool::PoolConnection<sqlx::postgres::Postgres>),
     Any(sqlx::pool::PoolConnection<sqlx::Any>),
+    SqlServer(sqlserver::SqlServerPool),
+    Oracle(oracle::OraclePool),
 }
 
 pub async fn execute_sql_cancellable(
@@ -384,6 +472,13 @@ pub async fn execute_sql_cancellable(
             connection.close_on_drop();
             SqlConnection::Any(connection)
         }
+        DatabasePool::SqlServer(pool) => SqlConnection::SqlServer(pool.clone()),
+        DatabasePool::Oracle(pool) => SqlConnection::Oracle(pool.clone()),
+        DatabasePool::Mongo(_) => {
+            return Err(AppError::validation(
+                "MongoDB 不支持 SQL 语句，请在数据浏览中查看和编辑文档。",
+            ))
+        }
     };
     if database_type == DatabaseType::Postgres {
         if let Some(schema) = request
@@ -407,7 +502,9 @@ pub async fn execute_sql_cancellable(
                         .fetch_optional(&mut **connection)
                         .await?
                 }
-                SqlConnection::Mysql(_) => None,
+                SqlConnection::Mysql(_)
+                | SqlConnection::SqlServer(_)
+                | SqlConnection::Oracle(_) => None,
             };
             if selected.is_none() {
                 return Err(AppError::validation(format!(
@@ -418,6 +515,7 @@ pub async fn execute_sql_cancellable(
     }
     let mut results = Vec::new();
     let started = Instant::now();
+    let mut batch_error: Option<AppError> = None;
     for statement in &statements {
         let kind = statement.kind.clone();
         let execution =
@@ -439,8 +537,32 @@ pub async fn execute_sql_cancellable(
                 .map_err(|_| AppError::validation(
                     "Query timed out. The server may still be executing the statement; check for side effects before retrying.",
                 ))?,
-        }?;
-        results.push((kind, result));
+        };
+        match result {
+            Ok(result) => results.push((kind, result)),
+            Err(error) => {
+                batch_error = Some(error);
+                break;
+            }
+        }
+    }
+    match &connection {
+        SqlConnection::Oracle(pool) => {
+            if batch_error.is_some() {
+                let _ = pool.rollback().await;
+            } else if let Err(error) = pool.commit().await {
+                batch_error = Some(error);
+            }
+        }
+        SqlConnection::SqlServer(pool) => {
+            if batch_error.is_some() {
+                pool.rollback_if_needed().await;
+            }
+        }
+        _ => {}
+    }
+    if let Some(error) = batch_error {
+        return Err(error);
     }
     if results.len() == 1 {
         return Ok(results.remove(0).1);
@@ -492,6 +614,35 @@ async fn execute_statement(
         } else {
             statement.sql.clone()
         };
+        match connection {
+            SqlConnection::SqlServer(pool) => {
+                let output = pool.query(&sql, &[]).await?;
+                let truncated = output.rows.len() > request.max_rows;
+                return Ok(SqlResult {
+                    columns: output.columns,
+                    rows: output.rows.into_iter().take(request.max_rows).collect(),
+                    affected_rows: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    statement_type: statement.name.clone(),
+                    truncated,
+                    messages: vec![],
+                });
+            }
+            SqlConnection::Oracle(pool) => {
+                let output = pool.query(&sql, &[]).await?;
+                let truncated = output.rows.len() > request.max_rows;
+                return Ok(SqlResult {
+                    columns: output.columns,
+                    rows: output.rows.into_iter().take(request.max_rows).collect(),
+                    affected_rows: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    statement_type: statement.name.clone(),
+                    truncated,
+                    messages: vec![],
+                });
+            }
+            _ => {}
+        }
         let result = match connection {
             SqlConnection::Mysql(connection) => {
                 if readonly {
@@ -525,6 +676,7 @@ async fn execute_statement(
                     Ok(decode_dynamic(row, index))
                 })?
             }
+            SqlConnection::SqlServer(_) | SqlConnection::Oracle(_) => unreachable!(),
         };
         Ok(SqlResult {
             columns: result.columns,
@@ -549,6 +701,8 @@ async fn execute_statement(
                 .execute(&mut **connection)
                 .await?
                 .rows_affected(),
+            SqlConnection::SqlServer(pool) => pool.execute(&statement.sql, &[]).await?,
+            SqlConnection::Oracle(pool) => pool.execute_in_batch(&statement.sql, &[]).await?,
         };
         let affected_rows = if statement.transaction_control {
             0
@@ -862,5 +1016,41 @@ mod tests {
             let parsed = parse_statements(sql, DatabaseType::Postgres);
             assert!(parsed.is_ok(), "{sql}: {:?}", parsed.err());
         }
+    }
+
+    #[test]
+    fn bounds_sqlserver_and_oracle_queries_and_handles_implicit_oracle_transactions() {
+        let sqlserver = bounded_select_sql(
+            "SELECT [id] FROM [users]",
+            DatabaseType::Sqlserver,
+            10,
+        )
+        .unwrap();
+        assert!(sqlserver.contains("ORDER BY (SELECT NULL)"), "{sqlserver}");
+        assert!(
+            sqlserver.contains("OFFSET 0 ROWS FETCH NEXT 11 ROWS ONLY"),
+            "{sqlserver}"
+        );
+        let ordered = bounded_select_sql(
+            "SELECT [id] FROM [users] ORDER BY [id]",
+            DatabaseType::Sqlserver,
+            10,
+        )
+        .unwrap();
+        assert_eq!(ordered.matches("ORDER BY").count(), 1, "{ordered}");
+        assert!(ordered.contains("OFFSET 0 ROWS FETCH NEXT 11 ROWS ONLY"));
+
+        let oracle = bounded_select_sql("SELECT id FROM users", DatabaseType::Oracle, 10).unwrap();
+        assert!(oracle.contains("FETCH FIRST 11 ROWS ONLY"), "{oracle}");
+        assert_eq!(
+            parse_statements("SELECT 1 FROM dual", DatabaseType::Oracle).unwrap()[0].kind,
+            StatementKind::Read
+        );
+        assert!(parse_statements("UPDATE users SET name='x'; ROLLBACK", DatabaseType::Oracle).is_ok());
+        assert_eq!(
+            parse_statements("DELETE FROM users", DatabaseType::Sqlserver).unwrap()[0].kind,
+            StatementKind::Write
+        );
+        assert!(parse_statements("SELECT 1", DatabaseType::Mongodb).is_err());
     }
 }

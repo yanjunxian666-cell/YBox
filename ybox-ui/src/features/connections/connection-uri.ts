@@ -1,46 +1,67 @@
 import type { ConnectionInput, DatabaseType } from "@/types/domain";
+import { databaseMeta } from "./connection-catalog";
 
-const supportedSchemes = new Set(["mysql", "postgres", "postgresql", "sqlite"]);
+const supportedSchemes = new Set([
+  "mysql",
+  "mariadb",
+  "postgres",
+  "postgresql",
+  "sqlite",
+  "sqlserver",
+  "mssql",
+  "oracle",
+  "mongodb",
+  "mongo",
+]);
 
-function defaultPort(databaseType: DatabaseType): number | undefined {
-  return databaseType === "mysql" ? 3306 : databaseType === "postgres" ? 5432 : undefined;
-}
+const schemeTypes: Record<string, DatabaseType> = {
+  mysql: "mysql",
+  mariadb: "mariadb",
+  postgres: "postgres",
+  postgresql: "postgres",
+  sqlite: "sqlite",
+  sqlserver: "sqlserver",
+  mssql: "sqlserver",
+  oracle: "oracle",
+  mongodb: "mongodb",
+  mongo: "mongodb",
+};
 
-function defaultUser(databaseType: DatabaseType): string {
-  return databaseType === "mysql" ? "root" : databaseType === "postgres" ? "postgres" : "";
-}
-
-function parseNetworkUri(raw: string): ConnectionInput {
+function parseNetworkUri(raw: string, databaseType: DatabaseType): ConnectionInput {
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
     throw new Error("URI 格式无效，请检查地址和转义字符。");
   }
-  const databaseType: DatabaseType = parsed.protocol === "mysql:" ? "mysql" : "postgres";
   if (!parsed.hostname) throw new Error("URI 缺少主机地址。");
-  if (parsed.protocol !== "mysql:" && parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
-    throw new Error(`暂不支持 ${parsed.protocol.replace(":", "")} 类型的 URI。`);
-  }
-  const rawPort = parsed.port ? Number(parsed.port) : defaultPort(databaseType);
+  const meta = databaseMeta[databaseType];
+  const rawPort = parsed.port ? Number(parsed.port) : meta.port;
   if (!rawPort || rawPort < 1 || rawPort > 65535) throw new Error("URI 中的端口无效。");
-  const sslParameter = parsed.searchParams.get("ssl-mode") ?? parsed.searchParams.get("sslmode");
+  const sslParameter = parsed.searchParams.get("ssl-mode") ?? parsed.searchParams.get("sslmode") ?? parsed.searchParams.get("tls");
   const allowedSsl = new Set(["prefer", "disable", "require", "verify-ca", "verify-full"]);
-  const sslMode = sslParameter === "disabled" ? "disable" : sslParameter;
+  const sslMode = sslParameter === "disabled" || sslParameter === "false"
+    ? "disable"
+    : sslParameter === "true"
+      ? "require"
+      : sslParameter;
   const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
-  const timeoutParameter = parsed.searchParams.get("connect_timeout") ?? parsed.searchParams.get("connect-timeout");
+  const timeoutParameter = parsed.searchParams.get("connect_timeout") ?? parsed.searchParams.get("connect-timeout") ?? parsed.searchParams.get("serverSelectionTimeoutMS");
   const parsedTimeout = timeoutParameter ? Number.parseInt(timeoutParameter, 10) : Number.NaN;
+  const timeout = Number.isFinite(parsedTimeout)
+    ? Math.min(120, Math.max(1, parsedTimeout > 1000 ? Math.round(parsedTimeout / 1000) : parsedTimeout))
+    : 10;
   return {
-    name: database || (databaseType === "mysql" ? "MySQL" : "PostgreSQL"),
+    name: database || meta.label,
     group_name: "",
     database_type: databaseType,
     host: parsed.hostname,
     port: rawPort,
     database,
-    username: parsed.username ? decodeURIComponent(parsed.username) : defaultUser(databaseType),
+    username: parsed.username ? decodeURIComponent(parsed.username) : meta.user,
     password: parsed.password ? decodeURIComponent(parsed.password) : "",
-    ssl_mode: sslMode && allowedSsl.has(sslMode) ? sslMode : databaseType === "mysql" ? "prefer" : "prefer",
-    connect_timeout_secs: Number.isFinite(parsedTimeout) ? Math.min(120, Math.max(1, parsedTimeout)) : 10,
+    ssl_mode: sslMode && allowedSsl.has(sslMode) ? sslMode : "prefer",
+    connect_timeout_secs: timeout,
     readonly: parsed.searchParams.get("mode") === "ro" || parsed.searchParams.get("default_transaction_read_only") === "on",
   };
 }
@@ -70,7 +91,8 @@ export function parseConnectionUri(raw: string): ConnectionInput {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error("请输入连接 URI。");
   const scheme = trimmed.match(/^([A-Za-z][A-Za-z0-9+.-]*):/)?.[1]?.toLowerCase();
-  if (!scheme) throw new Error("无法识别 URI，请使用 mysql://、postgres:// 或 sqlite:// 开头。");
+  if (!scheme) throw new Error("无法识别 URI，请使用 mysql://、postgres://、sqlserver://、oracle://、mongodb:// 或 sqlite:// 开头。");
   if (!supportedSchemes.has(scheme)) throw new Error(`暂不支持 ${scheme} 类型的 URI。`);
-  return scheme === "sqlite" ? parseSqliteUri(trimmed) : parseNetworkUri(trimmed);
+  const databaseType = schemeTypes[scheme];
+  return databaseType === "sqlite" ? parseSqliteUri(trimmed) : parseNetworkUri(trimmed, databaseType);
 }

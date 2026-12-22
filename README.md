@@ -17,43 +17,49 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9a3412?style=flat-square" alt="license MIT" /></a>
 </p>
 
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
+
 ## 目录
 
 [简介](#简介) · [功能概览](#功能概览) · [项目结构](#项目结构) · [环境要求](#windows-环境要求) · [快速开始](#快速开始) · [常用开发命令](#常用开发命令) · [AI 对话与 Agent](#ai-对话与-agent) · [数据与安全](#数据与安全) · [当前限制](#当前限制) · [路线图](#路线图) · [贡献](#贡献) · [许可证](#许可证)
 
 ## 简介
 
-YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：首页工作台展示连接与活动统计、全部连接卡片、快速新建引擎入口以及最近访问的表与 SQL，SQL 和 Redis 以标签页工作区打开；另有服务器运维、Docker 容器管理（WSL 虚拟 Docker 环境）、API 测试、本机软件检测、实用工具和 AI 对话。当前版本为 **0.1.0**。
+YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：首页工作台展示连接与活动统计、全部连接卡片、快速新建引擎入口以及最近访问的表与 SQL，SQL 和 Redis 以标签页工作区打开；另有服务器运维、Docker 容器管理（WSL 虚拟 Docker 环境）、API 测试、本机软件检测、实用工具和 AI 对话。界面支持简体中文与 English 即时切换。当前版本为 **0.1.0**。
 
-数据库、HTTP 和 AI 请求由桌面应用发往各自配置的目标。数据库密码和 AI 密钥由系统凭据管理器保存。
+数据库、HTTP 和 AI 请求由桌面应用发往各自配置的目标。数据库密码、SSH 密码和 AI 密钥由系统凭据管理器保存。
 
 ## 功能概览
 
 | 模块 | 已实现能力 |
 | --- | --- |
-| 连接管理 | 两步类型选择向导、URI 导入、MySQL/PostgreSQL/SQLite、可选默认库、连接分组、测试连接、只读开关、系统凭据存储 |
-| 数据库导航 | 连接后枚举数据库并自动选择可访问库，支持数据库树与模式切换、版本、对象数量、最近访问和 SQL 活动；MySQL/PostgreSQL 支持新建数据库（基本设置与 SQL 预览） |
+| 连接管理 | 两步类型选择向导、URI 导入、MySQL/MariaDB/PostgreSQL/SQLite/SQL Server/Oracle/MongoDB/Redis、SSH 本地转发、连接分组、测试连接、只读开关、系统凭据存储；SSH、SSH 隧道、RDP、Telnet 和串口从向导进入运维编辑器 |
+| 数据库导航 | 连接后枚举数据库并自动选择可访问库，支持数据库树与模式切换、版本、对象数量、最近访问和 SQL 活动；MySQL/MariaDB/PostgreSQL/SQL Server 支持新建数据库；MongoDB 以集合和文档浏览 |
 | 结构浏览 | 字段、主键、索引、外键、DDL，可视化建表、新增字段、创建索引、删除对象 |
 | 数据浏览 | 分页、全字段搜索、条件筛选、排序、隐藏列、列宽调整、单元格详情 |
 | 数据编辑 | 单击行内编辑、批量提交/回滚、新增记录、整行编辑、按主键批量删除、危险操作确认 |
 | ER 关系图 | 自动布局、拖拽、缩放、搜索、字段显隐、关系高亮、布局保存、PNG/SVG 导出 |
 | SQL 工作区 | 上下分栏 Monaco、数据库选择器、F5/Ctrl+Enter、EXPLAIN、可拖动分隔条、历史抽屉、补全、格式化、结果导出 |
 | 数据导出 | 当前筛选结果的 CSV/JSON 导出，SQL 结果集 CSV/JSON 导出 |
-| 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
+| 本地工作区 | 浅色/深色/跟随系统主题、可配置强调色、简体中文/English 界面语言、按标签页恢复连接/数据库/模式上下文、最近访问、SQL 历史和 ER 布局持久化 |
 | 运维 | 内置终端与服务器编辑器、SSH 和 SFTP、Docker 容器及日志、SFTP 文件部署、网页监控、证书查询、SSH 本地转发 |
 | API 测试 | 请求编辑、多种授权方式、cURL 导入、JSON 语法高亮响应、Set-Cookies 与性能视图、抓包调试、Cookie Jar、多环境变量、应用内请求记录、本地测试用例、断言、变量提取、数据驱动与压测 |
 | Docker 容器管理 | 基于 WSL Ubuntu 的虚拟 Docker 环境（只需安装 WSL2 Ubuntu，无需 Docker Desktop）：默认自动检测 Ubuntu 发行版并在其中准备 Docker Engine（首次连接通过 apt 安装 docker.io，配置并启动 dockerd，仅监听 WSL 回环地址）；连接设置支持 WSL 虚拟环境（默认）/ 自动（WSL 或 Docker Desktop）/ 自定义端点，可查看环境状态并初始化/启动、重启、停止引擎（停止后不会自动重启）；页面头部实时连接状态、概览（引擎信息、容器/镜像/网络/卷统计，磁盘占用单独异步统计）、项目环境（按 Docker Compose 标签自动识别项目，聚合展示项目容器/镜像/数据卷/网络，支持项目级启动/停止/重启与项目日志，可在项目目录直接执行 Compose 启停与查看输出，未分组容器单独展示）、容器列表（最近 200 个，10 秒兜底刷新并监听 Docker Events 即时刷新，支持多选批量启停与从本机镜像新建容器并配置端口/环境变量/挂载/资源限制/重启策略）与详情（Compose 项目信息、端口映射、挂载、网络、脱敏环境变量，可查看并编辑 CPU/内存/内存交换/PID 资源限制）、启动/停止/暂停/恢复/重启/重命名/删除（删除前确认）、实时日志流（后端长轮询等待新日志，支持搜索、仅显示匹配、暂停/继续、自动滚动、复制、导出、重新读取）、资源统计（CPU、内存、网络、块 I/O、进程）、容器终端（WSL 内 docker exec，xterm 按需懒加载）、镜像（列表、可取消的拉取进度、WSL 内可取消且实时输出的构建、分层构建历史、标签管理、删除、清理悬空镜像）、网络（查看、新建驱动/子网/内部网络、删除）、数据卷（查看、详情、新建、删除）、实时事件流（按类型筛选与搜索），连接缓存按 TTL 自动复核；AI Agent 可通过受控工具查询与操作 Docker 资源 |
 | 工具箱 | 二维码生成（PNG/SVG）、网络测速（Windows 支持 代理出口识别、持续 Ping、路由追踪、多 DNS 对比和网络质量分级；支持多地区下载优选、自定义 HTTPS 节点、IPv4/IPv6、三轮中位数、负载延迟和签约带宽对比；腾讯云 + LibreSpeed 或 Cloudflare，仪表盘、实时双曲线、阶段进度与失败阶段重试、当前出口识别与本地测速历史趋势/导出；支持从本机检测目标域名/IP/URL（保留路径与查询参数，仅接受 http/https）的 DNS 记录（A/AAAA/CNAME/MX/TXT、TTL、CNAME 链、自定义 DNS 服务器）、ICMP Ping（抖动与实际 IP）、TCP 80/443 与多自定义公网端口（最多 8 个，非 80/443 端口同时用于 HTTP/HTTPS 与 TLS 探测）、HTTP/HTTPS 详情（状态、HTTP 版本、页面标题、响应头、分阶段耗时、多次采样、重定向与 TLS 证书协议/加密套件/SAN 匹配/证书链）、双栈 IPv4/IPv6 对比，可配置超时/HTTP 方法/IP 协议、Host 头/SNI、采样次数与检测项开关并取消检测，检测中显示阶段进度，给出诊断建议与上次检测对比，检测历史与趋势可查看/重测/导出 JSON 或 Markdown，所有探测直连目标不经过系统代理）、清除端口占用（实时筛选监听端口与结束进程）、地址生成器（美国/中国/日本/英国/加拿大/澳大利亚/德国/法国/意大利/西班牙/韩国/新加坡/巴西格式，本机随机生成） |
 | AI 与桌面设置 | OpenAI 兼容对话、实时语音输入（麦克风按停顿自动分段转写并实时写入输入框，支持 DeepSeek / OpenAI / 通义千问 / 自定义服务）、Agent 应用操控（页面导航、连接管理、工作区标签、偏好设置、SQL/Redis、HTTP、Docker、运维与工具箱）与本机诊断、AI SQL 二次确认、SQL 编辑器与格式化偏好、可选配色、顶部或侧边导航、系统托盘和 Windows 登录启动 |
 
-> **验证范围：** 仓库附带 SQLite 示例库，可用于验证主要流程。MySQL 8.0.45 已在开发环境完成连接、数据库枚举、对象树、表结构和只读 SQL 冒烟测试；写入操作、不同 MySQL 版本与 SSL 组合仍需在目标环境验证。PostgreSQL 代码路径已经实现，但尚未连接真实服务器回归。Docker 容器管理已在 Windows + WSL2 Ubuntu 22.04 实机完成：YBox 自动在 Ubuntu 中安装并启动 Docker Engine 29.1.3（API 1.52），验证了环境停止/启动/重启、WSL 内镜像构建与拉取、容器日志、交互式终端输入、Docker Events 自动刷新以及 Compose 标签项目识别；Docker Desktop 命名管道作为自动/自定义模式回退保留，macOS/Linux Unix Socket 未在目标环境完成实机回归。
+> **验证范围：** 仓库附带 SQLite 示例库，可用于验证主要流程。MySQL 8.0.45 已在开发环境完成连接、数据库枚举、对象树、表结构和只读 SQL 冒烟测试；写入操作、不同 MySQL 版本与 SSL 组合仍需在目标环境验证。PostgreSQL 代码路径已经实现，但尚未连接真实服务器回归。MariaDB 复用 MySQL 协议；SQL Server、Oracle 和 MongoDB 已实现连接、对象浏览、数据浏览、基础写入和 SSH 本地转发，但尚未连接真实服务器做回归，其中 Oracle 需要服务名，MongoDB 以集合和文档方式浏览。Docker 容器管理已在 Windows + WSL2 Ubuntu 22.04 实机完成：YBox 自动在 Ubuntu 中安装并启动 Docker Engine 29.1.3（API 1.52），验证了环境停止/启动/重启、WSL 内镜像构建与拉取、容器日志、交互式终端输入、Docker Events 自动刷新以及 Compose 标签项目识别；Docker Desktop 命名管道作为自动/自定义模式回退保留，macOS/Linux Unix Socket 未在目标环境完成实机回归。
 
-数据库连接向导将其他驱动和接入方式标为规划中。独立的 SSH、SFTP 和本地转发请打开「运维」。面板的本机工具要求见 [用户指南](docs/USER_GUIDE.md)。
+界面文字提供简体中文与 English 两种模式，可在 **设置 → 常规与托盘 → 界面语言** 中即时切换。数据库连接向导已开放全部类型；独立 SSH、SFTP 和本地转发也可在「运维」中管理。面板的本机工具要求见 [用户指南](docs/USER_GUIDE.md)。
 
 ## 项目结构
 
 ```text
 YBox/
+├── README.md                                # 中文说明
+├── README.en.md                             # English README
 ├── package.json                             # Tauri CLI 与仓库级启动、构建、测试命令
 ├── package-lock.json                        # 根目录 npm 依赖锁定文件
 ├── LICENSE                                  # MIT 许可证
@@ -73,7 +79,7 @@ YBox/
 │       ├── main.rs                          # 桌面程序入口，调用 lib.rs 中的 run()
 │       ├── lib.rs                           # 初始化本地存储、会话和插件，并注册 IPC 命令
 │       ├── core/                            # 核心基础模块：error, models, security, storage, desktop
-│       ├── db/                              # 数据库模块：mod, commands, mysql, mysql_rows, postgres, postgres_rows, sqlite, query, ddl, export
+│       ├── db/                              # 数据库模块：mod, commands, mysql, mysql_rows, postgres, postgres_rows, sqlite, sqlserver, oracle, mongo, tunnel, query, ddl, export
 │       ├── redis_store/                     # Redis 会话、凭据与命令（mod.rs, tests.rs）
 │       ├── operations/                      # SSH、SFTP、站点状态、证书、嵌入式终端、代理与串口（scripts/serial.ps1）
 │       ├── docker/                          # WSL 虚拟 Docker 环境管理、Engine API 客户端、容器/镜像/网络/卷/日志/统计与连接设置
@@ -124,6 +130,7 @@ YBox/
 │       │   ├── testing/                     # API 测试：request/, assertions/, capture/, cases/, benchmark/
 │       │   ├── toolbox/                     # 工具箱：speed-test/, network-check/, ports/, address/, qrcode/
 │       │   └── docker/                      # Docker 概览、项目环境、容器详情/日志/监控/终端、镜像、网络、卷与连接设置
+│       ├── i18n/                            # 简体中文 / English 词典与界面文本翻译
 │       ├── services/tauri.ts                # 数据库与工作区 IPC 客户端，统一处理调用错误
 │       ├── stores/workspace.ts              # Zustand 标签、活动库、主题与面板宽度状态
 │       ├── stores/redis.ts                  # Redis 侧栏与工作区共享的选中键和匹配模式
@@ -214,9 +221,9 @@ npm run dev
 
 ### 4. 连接向导与数据库切换
 
-- 第一步的类型网格支持搜索。MySQL、PostgreSQL、SQLite 和 Redis 可用，其余类型带锁并显示“规划中”。
-- 点击 **通过 URI 新建连接...** 可导入 `mysql://`、`postgres://`/`postgresql://`、`sqlite://`、`redis://` 或 `rediss://`。URI 只在当前表单中解析，不单独保存；其中可能包含密码，不要分享截图或原文。
-- MySQL/PostgreSQL 的“默认库”可选。留空时先连接服务器，再从左侧数据库树选择可访问库；填写时优先使用该库。SQLite 使用文件的 `main` 库。
+- 第一步的类型网格支持搜索，可选 MySQL、MariaDB、PostgreSQL、SQL Server、Oracle、SQLite、MongoDB、Redis，以及 SSH、SSH 隧道、RDP、Telnet、串口；选择服务器类型后会进入「运维」的对应编辑器。
+- 点击 **通过 URI 导入连接** 可导入 `mysql://`、`mariadb://`、`postgres://`/`postgresql://`、`sqlserver://`/`mssql://`、`oracle://`、`mongodb://`/`mongo://`、`sqlite://`、`redis://` 或 `rediss://`。URI 只在当前表单中解析，不单独保存；其中可能包含密码，不要分享截图或原文。
+- MySQL/MariaDB/PostgreSQL/SQL Server 的“默认库”可选；Oracle 填写服务名，MongoDB 填写默认/认证数据库。留空时先连接服务器，再从左侧数据库树选择可访问库；SQLite 使用文件的 `main` 库。数据库连接可在 SSH 页启用本地转发。
 - 左侧数据库树和 SQL 工作区顶部均可切换当前活动数据库。切换会为当前连接重新建立连接池，新池连接成功后才替换旧池；失败时保留原选择。SQL 查询执行期间，SQL 工作区会禁止切换。
 - 工作区标签记录各自的连接、数据库和模式上下文。当前活动数据库是连接级状态，执行未限定库名的 SQL 前应确认目标，避免共享连接上的跨库标签页产生歧义。
 
@@ -282,8 +289,8 @@ npm run icons              # 重新生成 Tauri 图标
 
 - 连接元数据、SQL 历史、最近访问、ER 布局、工作区快照和设置保存在本机应用数据目录的 `ybox.db` 中；Windows 通常位于 `%APPDATA%\com.ybox.desktop\ybox.db`。
 - 工作区快照记录每个标签页的连接、数据库和模式。启动时只恢复标签页，不会自动建立连接；双击左侧连接、点击工作台卡片上的连接按钮或标签页上的“连接此数据库”按钮，才会真正建连。断开连接或数据库时对应连接池立即关闭。
-- MySQL/PostgreSQL 密码通过 `com.ybox.desktop` 服务下的 Windows Credential Manager / macOS Keychain / Linux Secret Service 保存，不写入普通连接表，也不通过连接列表接口返回前端。
-- URI 导入不会把原始 URI 写入连接配置；解析出的密码在保存后进入系统凭据管理器。SSH 表单当前不保存任何内容。
+- 数据库密码和 SSH 密码通过 `com.ybox.desktop` 服务下的 Windows Credential Manager / macOS Keychain / Linux Secret Service 保存，不写入普通连接表，也不通过连接列表接口返回前端。
+- URI 导入不会把原始 URI 写入连接配置；解析出的密码在保存后进入系统凭据管理器。启用 SSH 隧道后，SSH 密码同样保存在系统凭据管理器中。
 - **只读连接是后端保护，不只是界面开关。** SQLite 会以只读方式打开；MySQL/PostgreSQL 仍建议使用数据库账号的最小权限作为第二道防线。
 - 修改性 SQL 和删除操作默认需要确认（可在「设置 → 数据库 → AI SQL 二次确认」按类型调整；结构变更、含写入的多语句和无法识别的操作始终确认），但 YBox 不是沙箱。确认之后语句会真实执行，删除通常无法撤销。
 - AI API Key 通过 `com.ybox.assistant` 服务保存在系统凭据管理器，不写入 `ybox.db`，也不会随对话记录下发。
@@ -296,7 +303,8 @@ npm run icons              # 重新生成 Tauri 图标
 ## 当前限制
 
 - Redis 支持单机连接、侧栏 DB/键浏览、六类数据浏览与编辑、过期时间管理和受限命令行（INFO 用于版本与键数统计，RENAME/FLUSHDB 仅可写连接可用且需确认）。暂不支持 Cluster、Sentinel 或二进制值。
-- SQL Server、Oracle、MariaDB、MongoDB 和连接向导中的服务器类型尚未实现。SSH 隧道表单只是预览，启用时不能保存或测试连接。
+- MariaDB 使用 MySQL 协议。SQL Server、Oracle 和 MongoDB 已实现连接、对象浏览、数据查看和基础写入；这些驱动尚未连接真实服务器做回归。Oracle 不支持通过 SQL 新建数据库，MongoDB 以集合和文档方式浏览。
+- 数据库连接可以保存 SSH 本地转发。独立 SSH、SSH 隧道、RDP、Telnet 和串口从连接向导进入「运维」。
 - MySQL 仅完成只读冒烟测试，写操作和更广泛的版本/SSL 组合仍需回归；PostgreSQL 尚需连接真实服务器验证。
 - SQL 普通多语句按顺序逐条执行，**没有自动事务包裹**；中途失败时前面的语句可能已经提交。显式事务需在同一次执行中包含完整的 `BEGIN`/`COMMIT`/`ROLLBACK`，未闭合、嵌套或未匹配的事务控制语句会被后端拒绝。“停止”和超时都会停止客户端等待、取消后续语句的发送，但不能保证服务器端当前语句已经停止或没有副作用。
 - SQL 工作区一次编辑一条 SQL 草稿；“新建查询”打开新的工作区标签。AI 面板不读取编辑器内容或选区，需要手动把 SQL 粘贴进对话。
@@ -315,7 +323,7 @@ npm run icons              # 重新生成 Tauri 图标
 1. 使用真实 MySQL 8+ 和 PostgreSQL 15+ 建立自动化兼容性测试矩阵。
 2. 完善 SQL 执行事务边界、服务端取消能力和结果流式加载。
 3. 增强建表设计器的外键、联合索引和复合主键支持。
-4. 实现 SSH 隧道和规划中的数据库类型，增加结构对比、数据库迁移、备份恢复和导入向导。
+4. 在真实 SQL Server、Oracle 和 MongoDB 实例上完成回归，并增加结构对比、数据库迁移、备份恢复和导入向导。
 5. 扩展 ER 图布局算法与大规模对象渲染性能。
 6. 完善 macOS/Linux 打包、自动更新和崩溃诊断。
 

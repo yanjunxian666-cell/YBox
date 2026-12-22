@@ -38,6 +38,13 @@ const systemDatabases = new Set([
   "pg_catalog",
   "pg_toast",
   "pg_temp_1",
+  "master",
+  "model",
+  "msdb",
+  "tempdb",
+  "admin",
+  "local",
+  "config",
 ]);
 
 function isSystemDatabase(name: string) {
@@ -49,8 +56,17 @@ function isSystemSchema(name: string) {
   return name.toLowerCase().startsWith("pg_") || name === "information_schema";
 }
 
-function defaultSchema(schemas: Array<{ name: string }>) {
-  return schemas.find((schema) => schema.name === "public")?.name
+function usesSchemas(databaseType: string) {
+  return databaseType === "postgres" || databaseType === "sqlserver" || databaseType === "oracle";
+}
+
+function canCreateDatabase(databaseType?: string) {
+  return Boolean(databaseType && !["sqlite", "oracle", "mongodb"].includes(databaseType));
+}
+
+function defaultSchema(schemas: Array<{ name: string }>, databaseType = "postgres") {
+  const preferred = databaseType === "sqlserver" ? "dbo" : databaseType === "oracle" ? "" : "public";
+  return (preferred && schemas.find((schema) => schema.name.toLowerCase() === preferred)?.name)
     ?? schemas.find((schema) => !isSystemSchema(schema.name))?.name
     ?? "";
 }
@@ -115,7 +131,7 @@ export function DatabaseTree({
   const schemasQuery = useQuery({
     queryKey: ["schemas", connectionId, database],
     queryFn: () => api.listSchemas(connectionId, database),
-    enabled: databaseType === "postgres" && activeConnected,
+    enabled: usesSchemas(databaseType) && activeConnected,
     staleTime: 30_000,
   });
   const historyQuery = useQuery({
@@ -215,8 +231,8 @@ export function DatabaseTree({
   }, [activeConnected, database]);
 
   useEffect(() => {
-    if (connection?.database_type !== "postgres" || schema || schemas.length === 0) return;
-    const next = defaultSchema(schemas);
+    if (!usesSchemas(connection?.database_type ?? "") || schema || schemas.length === 0) return;
+    const next = defaultSchema(schemas, connection?.database_type);
     if (next) {
       setSchema(next);
       const workspace = useWorkspace.getState();
@@ -241,7 +257,7 @@ export function DatabaseTree({
 
   return (
     <div className="mt-1 ml-3 pb-2 pl-1.5">
-      {connection && connection.database_type !== "sqlite" && (
+      {connection && canCreateDatabase(connection.database_type) && (
         <div className="mb-1 flex items-center px-1">
           <button
             type="button"
@@ -321,7 +337,7 @@ export function DatabaseTree({
       {normalizedFilter && visibleDatabases.length === 0 && databases.length > 0 && (
         <p className="px-3 py-3 text-caption text-muted-foreground">没有匹配的数据库</p>
       )}
-      {connection && connection.database_type !== "sqlite" && (
+      {connection && canCreateDatabase(connection.database_type) && (
         <CreateDatabaseDialog
           open={createDatabaseOpen}
           onOpenChange={setCreateDatabaseOpen}
@@ -392,17 +408,18 @@ function DatabaseNode({
   const [menuOpen, setMenuOpen] = useState(false);
   const showTableComments = useWorkspace((state) => state.showTableComments);
   const showViews = viewsExpanded ?? Boolean(filter);
-  const postgres = databaseType === "postgres";
+  const isMongo = databaseType === "mongodb";
+  const schemaAware = usesSchemas(databaseType);
   const schemasQuery = useQuery({
     queryKey: ["schemas", connectionId, name],
     queryFn: () => api.listSchemas(connectionId, name),
-    enabled: postgres && expanded,
+    enabled: schemaAware && expanded,
     staleTime: 30_000,
   });
   const schemas = schemasQuery.data ?? [];
-  const showSchemaSelector = postgres && active && schemas.length > 1;
-  const effectiveSchema = postgres ? schema || defaultSchema(schemas) || undefined : undefined;
-  const loadObjects = expanded && (!postgres || !schemasQuery.isPending);
+  const showSchemaSelector = schemaAware && active && schemas.length > 1;
+  const effectiveSchema = schemaAware ? schema || defaultSchema(schemas, databaseType) || undefined : undefined;
+  const loadObjects = expanded && (!schemaAware || !schemasQuery.isPending);
 
   const tablesQuery = useQuery({
     queryKey: ["tables", connectionId, name, effectiveSchema],
@@ -499,15 +516,19 @@ function DatabaseNode({
             </Dropdown.Item>
             {connected && <>
               <Dropdown.Separator className="my-1 h-px bg-border" />
-              <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenSql)} disabled={connectionActionDisabled} className={databaseMenuItem}>
-                <FileCode2 className="size-3.5" />新建查询
-              </Dropdown.Item>
+              {!isMongo && (
+                <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenSql)} disabled={connectionActionDisabled} className={databaseMenuItem}>
+                  <FileCode2 className="size-3.5" />新建查询
+                </Dropdown.Item>
+              )}
               <Dropdown.Item onSelect={() => onOpenInDatabase(onOverview)} disabled={connectionActionDisabled} className={databaseMenuItem}>
                 <LayoutGrid className="size-3.5" />数据库概览
               </Dropdown.Item>
-              <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenEr)} disabled={connectionActionDisabled} className={databaseMenuItem}>
-                <Network className="size-3.5" />ER 关系图
-              </Dropdown.Item>
+              {!isMongo && (
+                <Dropdown.Item onSelect={() => onOpenInDatabase(onOpenEr)} disabled={connectionActionDisabled} className={databaseMenuItem}>
+                  <Network className="size-3.5" />ER 关系图
+                </Dropdown.Item>
+              )}
             </>}
             <Dropdown.Separator className="my-1 h-px bg-border" />
             <Dropdown.Item onSelect={onRefresh} className={databaseMenuItem}>
@@ -535,13 +556,13 @@ function DatabaseNode({
               <button type="button" onClick={() => void tablesQuery.refetch()} className="ml-1 underline">重试</button>
             </div>
           )}
-          {tablesQuery.isLoading || (postgres && schemasQuery.isLoading) ? (
+          {tablesQuery.isLoading || (schemaAware && schemasQuery.isLoading) ? (
             <p role="status" className="flex items-center gap-1.5 px-1.5 py-1.5 text-micro text-muted-foreground">
-              <LoaderCircle className="size-3 animate-spin" />正在读取表…
+              <LoaderCircle className="size-3 animate-spin" />{isMongo ? "正在读取集合…" : "正在读取表…"}
             </p>
           ) : null}
           <ObjectCategory
-            label="表"
+            label={isMongo ? "集合" : "表"}
             objects={tableObjects}
             count={tableCount}
             expandable={!tablesQuery.isError && (tableCount ?? 0) > 0}
@@ -554,45 +575,51 @@ function DatabaseNode({
             kind="table"
             showComments={showTableComments}
           />
-          <ObjectCategory
-            label="视图"
-            objects={viewObjects}
-            count={viewCount}
-            expandable={!tablesQuery.isError && (viewCount ?? 0) > 0}
-            expanded={showViews}
-            onToggle={() => setViewsExpanded(!showViews)}
-            onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || effectiveSchema))}
-            onOpenData={(table, targetSchema) => onOpenInDatabase(() => onOpenData(table, targetSchema))}
-            schema={effectiveSchema ?? ""}
-            activeObject={activeObject}
-            kind="view"
-            showComments={showTableComments}
-          />
-          <ObjectStat
-            label="存储过程"
-            count={countsQuery.data?.procedures}
-            icon={<BookOpenText className="h-3 w-3 text-blue-600 dark:text-blue-400" />}
-          />
-          <ObjectStat
-            label="函数"
-            count={countsQuery.data?.functions}
-            icon={<span className="flex h-3 w-3 items-center justify-center text-[12px] font-semibold leading-none text-pink-500">λ</span>}
-          />
-          <ObjectStat
-            label="触发器"
-            count={countsQuery.data?.triggers}
-            icon={<Zap className="h-3 w-3 text-orange-500" />}
-          />
-          <ObjectStat
-            label="事件"
-            count={countsQuery.data?.events}
-            icon={<AlarmClock className="h-3 w-3 text-amber-500" />}
-          />
-          <ObjectStat
-            label="查询"
-            count={queryCount}
-            icon={<QueryCountIcon />}
-          />
+          {!isMongo && (
+            <ObjectCategory
+              label="视图"
+              objects={viewObjects}
+              count={viewCount}
+              expandable={!tablesQuery.isError && (viewCount ?? 0) > 0}
+              expanded={showViews}
+              onToggle={() => setViewsExpanded(!showViews)}
+              onOpen={(table) => onOpenInDatabase(() => onOpenTable(table.name, table.schema || effectiveSchema))}
+              onOpenData={(table, targetSchema) => onOpenInDatabase(() => onOpenData(table, targetSchema))}
+              schema={effectiveSchema ?? ""}
+              activeObject={activeObject}
+              kind="view"
+              showComments={showTableComments}
+            />
+          )}
+          {!isMongo && (
+            <>
+              <ObjectStat
+                label="存储过程"
+                count={countsQuery.data?.procedures}
+                icon={<BookOpenText className="h-3 w-3 text-blue-600 dark:text-blue-400" />}
+              />
+              <ObjectStat
+                label="函数"
+                count={countsQuery.data?.functions}
+                icon={<span className="flex h-3 w-3 items-center justify-center text-[12px] font-semibold leading-none text-pink-500">λ</span>}
+              />
+              <ObjectStat
+                label="触发器"
+                count={countsQuery.data?.triggers}
+                icon={<Zap className="h-3 w-3 text-orange-500" />}
+              />
+              <ObjectStat
+                label="事件"
+                count={countsQuery.data?.events}
+                icon={<AlarmClock className="h-3 w-3 text-amber-500" />}
+              />
+              <ObjectStat
+                label="查询"
+                count={queryCount}
+                icon={<QueryCountIcon />}
+              />
+            </>
+          )}
         </div>
       )}
     </div>

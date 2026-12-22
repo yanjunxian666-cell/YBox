@@ -278,7 +278,7 @@ export function TableStructure({
         )}
       </div>
 
-      <AddColumnDialog open={columnDialog} onOpenChange={setColumnDialog} table={table} commentSupported={connection?.database_type === "mysql"} onSubmit={async (column) => {
+      <AddColumnDialog open={columnDialog} onOpenChange={setColumnDialog} table={table} commentSupported={connection?.database_type === "mysql" || connection?.database_type === "mariadb"} onSubmit={async (column) => {
         await api.addColumn({ connection_id: connectionId, database, schema: schema || undefined, table, column });
         toast.success("字段已添加"); setColumnDialog(false); await refresh();
       }} />

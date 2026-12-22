@@ -12,12 +12,11 @@ import {
   Monitor,
   Network,
   PlugZap,
-  ShieldAlert,
   Waypoints,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, isTauri, pickSqliteFile } from "@/services/tauri";
+import { api, isTauri, open, pickSqliteFile } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type {
   ConnectionInput,
@@ -29,11 +28,12 @@ import { cn, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input, PasswordInput, Select } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
-import { databaseMeta } from "./connection-catalog";
+import { connectionTypes, databaseMeta } from "./connection-catalog";
 import { parseConnectionUri } from "./connection-uri";
 import { parseRedisUri, type Session as RedisSession } from "@/features/redis/redis-api";
 import { RedisDialog } from "@/features/redis/RedisDialog";
 import { ConnectionTypePicker } from "./ConnectionTypePicker";
+import { useSuite } from "@/stores/suite";
 import "./connection-wizard.css";
 
 interface SshForm {
@@ -41,9 +41,9 @@ interface SshForm {
   host: string;
   port: number;
   username: string;
-  authMethod: "password" | "agent";
+  authMethod: "password" | "agent" | "key";
+  identity: string;
   password: string;
-  savePassword: boolean;
 }
 
 const emptySsh: SshForm = {
@@ -52,8 +52,8 @@ const emptySsh: SshForm = {
   port: 22,
   username: "root",
   authMethod: "password",
+  identity: "",
   password: "",
-  savePassword: true,
 };
 
 function emptyForm(databaseType: DatabaseType): ConnectionInput {
@@ -76,7 +76,23 @@ function emptyForm(databaseType: DatabaseType): ConnectionInput {
 function requiredFieldsValid(form: ConnectionInput): boolean {
   if (!form.name.trim()) return false;
   if (form.database_type === "sqlite") return Boolean(form.database.trim());
-  return Boolean(form.host?.trim() && form.username?.trim() && form.port && form.port > 0);
+  if (!form.host?.trim() || !form.port || form.port < 1) return false;
+  if (form.database_type === "oracle" && !form.database.trim()) return false;
+  if (form.database_type !== "mongodb" && !form.username?.trim()) return false;
+  return true;
+}
+
+function sshPayload(ssh: SshForm): ConnectionInput["ssh"] {
+  if (!ssh.enabled) return null;
+  return {
+    host: ssh.host.trim(),
+    port: ssh.port,
+    username: ssh.username.trim(),
+    auth_method: ssh.authMethod,
+    identity: ssh.authMethod === "key" ? ssh.identity.trim() : null,
+    password: ssh.authMethod === "password" && ssh.password ? ssh.password : null,
+    clear_password: ssh.authMethod !== "password",
+  };
 }
 
 interface ConnectionDialogProps {
@@ -105,9 +121,11 @@ function ConnectionWizard({
   const queryClient = useQueryClient();
   const setConnection = useWorkspace((state) => state.setConnection);
   const defaultReadonly = useWorkspace((state) => state.defaultReadonly);
+  const createServer = useSuite((state) => state.createServer);
   const [step, setStep] = useState<"type" | "details">(connection || initialType ? "details" : "type");
   const [importedRedis, setImportedRedis] = useState<ReturnType<typeof parseRedisUri>>();
   const [redis, setRedis] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>(connection?.database_type ?? initialType ?? "mysql");
   const [selectedType, setSelectedType] = useState<DatabaseType>(connection?.database_type ?? initialType ?? "mysql");
   const [form, setForm] = useState<ConnectionInput>(() => {
     if (!connection) {
@@ -127,9 +145,28 @@ function ConnectionWizard({
       ssl_mode: connection.ssl_mode ?? "prefer",
       connect_timeout_secs: connection.connect_timeout_secs ?? 10,
       readonly: connection.readonly,
+      ssh: connection.ssh
+        ? {
+            host: connection.ssh.host,
+            port: connection.ssh.port,
+            username: connection.ssh.username,
+            auth_method: connection.ssh.auth_method,
+            identity: connection.ssh.identity,
+          }
+        : null,
     };
   });
-  const [ssh, setSsh] = useState<SshForm>(emptySsh);
+  const [ssh, setSsh] = useState<SshForm>(() => connection?.ssh
+    ? {
+        enabled: true,
+        host: connection.ssh.host,
+        port: connection.ssh.port,
+        username: connection.ssh.username,
+        authMethod: connection.ssh.auth_method === "key" ? "key" : connection.ssh.auth_method === "agent" ? "agent" : "password",
+        identity: connection.ssh.identity ?? "",
+        password: "",
+      }
+    : emptySsh);
   const [tab, setTab] = useState<"general" | "ssh">("general");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [uriOpen, setUriOpen] = useState(false);
@@ -147,6 +184,7 @@ function ConnectionWizard({
   };
 
   const beginDetails = (databaseType = selectedType) => {
+    setSelectedId(databaseType);
     setSelectedType(databaseType);
     setForm((current) => {
       if (current.database_type === databaseType && (current.name || current.database || current.host)) {
@@ -207,7 +245,10 @@ function ConnectionWizard({
     setError("");
     setTestResult(null);
     try {
-      const result = await api.testConnection(form);
+      const result = await api.testConnection({
+        ...form,
+        ssh: form.database_type === "sqlite" ? null : sshPayload(ssh),
+      });
       setTestResult(result);
     } catch (reason) {
       setTestResult({
@@ -223,7 +264,10 @@ function ConnectionWizard({
     setSaving(true);
     setError("");
     try {
-      const saved = await api.saveConnection(form);
+      const saved = await api.saveConnection({
+        ...form,
+        ssh: form.database_type === "sqlite" ? null : sshPayload(ssh),
+      });
       await queryClient.invalidateQueries({ queryKey: ["connections"] });
       try {
         const session = await api.connect(saved.id);
@@ -249,10 +293,32 @@ function ConnectionWizard({
     back={() => { setImportedRedis(undefined); setStep("type"); }} connected={(session) => onRedis?.(session)} />;
 
   const isSqlite = form.database_type === "sqlite";
+  const isOracle = form.database_type === "oracle";
+  const isMongo = form.database_type === "mongodb";
   const typeLabel = databaseMeta[form.database_type].label;
+  const databaseLabel = isOracle ? "服务名" : isMongo ? "认证数据库" : "默认数据库";
   const valid = requiredFieldsValid(form);
-  const sshBlocked = ssh.enabled;
-  const actionDisabled = testing || saving || !valid || sshBlocked;
+  const sshReady = !ssh.enabled || Boolean(
+    ssh.host.trim()
+    && ssh.username.trim()
+    && ssh.port > 0
+    && (ssh.authMethod !== "key" || ssh.identity.trim())
+    && (ssh.authMethod !== "password" || ssh.password || connection?.has_ssh_password),
+  );
+  const actionDisabled = testing || saving || !valid || !sshReady;
+  const continueSelection = () => {
+    if (redis) {
+      setStep("details");
+      return;
+    }
+    const entry = connectionTypes.find((item) => item.id === selectedId);
+    if (entry?.protocol) {
+      createServer(entry.protocol);
+      onOpenChange(false);
+      return;
+    }
+    beginDetails();
+  };
 
   return (
     <Modal
@@ -263,16 +329,14 @@ function ConnectionWizard({
       description={
         step === "type"
           ? "选择要连接的数据库类型。"
-          : sshBlocked
-            ? "SSH 隧道尚未实现，关闭隧道后才能保存或测试连接。"
-            : "连接配置保存在当前设备，密码通过系统凭据管理器存储。"
+          : "连接配置保存在当前设备，密码通过系统凭据管理器存储。"
       }
       className="ybox-connection-dialog max-w-[660px]"
       footer={
         step === "type" ? (
           <div className="ybox-connection-footer">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-            <Button variant="default" onClick={() => redis ? setStep("details") : beginDetails()}>
+            <Button variant="default" onClick={continueSelection} disabled={!redis && !selectedId}>
               下一步
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
@@ -287,7 +351,7 @@ function ConnectionWizard({
               <Button
                 onClick={test}
                 disabled={actionDisabled}
-                title={sshBlocked ? "关闭 SSH 隧道后才能测试连接" : undefined}
+                title={sshReady ? undefined : "请补全 SSH 主机、用户和认证信息"}
               >
                 {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <PlugZap className="h-3.5 w-3.5" />}
                 测试连接
@@ -296,7 +360,7 @@ function ConnectionWizard({
                 variant="default"
                 onClick={submit}
                 disabled={actionDisabled}
-                title={sshBlocked ? "关闭 SSH 隧道后才能保存连接" : undefined}
+                title={sshReady ? undefined : "请补全 SSH 主机、用户和认证信息"}
               >
                 {saving && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
                 {saving ? "保存中…" : connection ? "保存修改" : "保存并连接"}
@@ -308,10 +372,14 @@ function ConnectionWizard({
     >
       {step === "type" ? (
         <div className="ybox-connection-step-panel">
-          <ConnectionTypePicker onSelect={type => {
-            setRedis(type === "redis");
-            if (type !== "redis") setSelectedType(type);
-          }} selected={redis ? "redis" : selectedType} />
+          <ConnectionTypePicker
+            selected={redis ? "redis" : selectedId}
+            onSelect={(entry) => {
+              setRedis(entry.id === "redis");
+              setSelectedId(entry.id);
+              if (entry.databaseType) setSelectedType(entry.databaseType);
+            }}
+          />
           <div className={cn("ybox-connection-uri", uriOpen && "is-open")}>
             <button
               type="button"
@@ -322,7 +390,7 @@ function ConnectionWizard({
               <span className="ybox-connection-uri__icon"><Link2 className="h-4 w-4" /></span>
               <span className="ybox-connection-uri__text">
                 <span className="ybox-connection-uri__title">通过 URI 导入连接</span>
-                <span className="ybox-connection-uri__hint">支持 mysql://、postgres://、sqlite://、redis://、rediss://</span>
+                <span className="ybox-connection-uri__hint">支持 mysql://、mariadb://、postgres://、sqlserver://、oracle://、mongodb://、sqlite://、redis://</span>
               </span>
               <ChevronRight className="ybox-connection-uri__chevron h-3.5 w-3.5" />
             </button>
@@ -350,9 +418,11 @@ function ConnectionWizard({
           <Tabs.Root className="ybox-connection-step-panel" value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
             <Tabs.List className="ybox-connection-tabs" aria-label="连接设置">
               <Tabs.Trigger className="ybox-connection-tab" value="general">常规</Tabs.Trigger>
-              <Tabs.Trigger className="ybox-connection-tab" value="ssh">
-                SSH <span className="ybox-connection-tab__badge">预览</span>
-              </Tabs.Trigger>
+              {!isSqlite && (
+                <Tabs.Trigger className="ybox-connection-tab" value="ssh">
+                  SSH {ssh.enabled && <span className="ybox-connection-tab__badge">隧道</span>}
+                </Tabs.Trigger>
+              )}
             </Tabs.List>
 
             <Tabs.Content value="general" className="ybox-connection-form ybox-connection-form--grid">
@@ -430,12 +500,12 @@ function ConnectionWizard({
                     />
                   </div>
                   <div className="ybox-connection-field ybox-connection-field--full">
-                    <label htmlFor="connection-database">默认数据库 <span className="ybox-connection-optional">可选</span></label>
+                    <label htmlFor="connection-database">{databaseLabel} {isOracle ? null : <span className="ybox-connection-optional">可选</span>}</label>
                     <Input
                       id="connection-database"
                       value={form.database}
                       onChange={(event) => update("database", event.target.value)}
-                      placeholder="留空可在连接后从侧栏选择数据库"
+                      placeholder={isOracle ? "例如 FREEPDB1 或 ORCL" : isMongo ? "留空时使用 admin 认证" : "留空可在连接后从侧栏选择数据库"}
                     />
                   </div>
                 </>
@@ -502,7 +572,7 @@ function ConnectionWizard({
                 </div>
               </details>
             </Tabs.Content>
-            <Tabs.Content value="ssh" className="ybox-connection-form">
+            {!isSqlite && <Tabs.Content value="ssh" className="ybox-connection-form">
               <div className="ybox-connection-path" aria-label="连接路径：本机、SSH 隧道、数据库">
                 <div className="ybox-connection-path__node is-active">
                   <span className="ybox-connection-path__node-icon"><Monitor className="h-5 w-5" /></span>
@@ -520,11 +590,11 @@ function ConnectionWizard({
                 </div>
               </div>
 
-              <div className="ybox-connection-notice ybox-connection-notice--warning">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="ybox-connection-notice">
+                <Waypoints className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="ybox-connection-notice__body">
-                  <div className="ybox-connection-notice__title">SSH 隧道尚未实现</div>
-                  <p>当前版本只保留配置界面预览。启用后不能测试或保存连接，请使用直连或自行配置系统端口转发。</p>
+                  <div className="ybox-connection-notice__title">通过本机 OpenSSH 建立本地转发</div>
+                  <p>数据库流量先到达 SSH 服务器，再由它连接目标主机和端口。密码保存在系统凭据管理器中。</p>
                 </div>
               </div>
 
@@ -576,9 +646,40 @@ function ConnectionWizard({
                     className="max-w-[220px]"
                   >
                     <option value="password">密码</option>
+                    <option value="key">私钥</option>
                     <option value="agent">SSH Agent</option>
                   </Select>
                 </div>
+                {ssh.authMethod === "key" && (
+                  <div className="ybox-connection-field ybox-connection-field--full">
+                    <label htmlFor="ssh-identity">私钥文件</label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="ssh-identity"
+                        value={ssh.identity}
+                        onChange={(event) => setSsh((current) => ({ ...current, identity: event.target.value }))}
+                        placeholder="本机私钥的绝对路径"
+                        className="min-w-0 font-mono"
+                      />
+                      <Button
+                        type="button"
+                        className="h-9"
+                        onClick={() => {
+                          void open({ multiple: false, directory: false })
+                            .then((path) => {
+                              if (typeof path === "string") {
+                                setSsh((current) => ({ ...current, identity: path }));
+                                setError("");
+                              }
+                            })
+                            .catch((reason) => setError(errorMessage(reason)));
+                        }}
+                      >
+                        <FolderInput className="h-4 w-4" />浏览
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {ssh.authMethod === "password" && (
                   <div className="ybox-connection-field">
                     <label htmlFor="ssh-password">密码</label>
@@ -587,22 +688,14 @@ function ConnectionWizard({
                       icon={<KeyRound className="h-3.5 w-3.5" />}
                       value={ssh.password}
                       onChange={(event) => setSsh((current) => ({ ...current, password: event.target.value }))}
-                      placeholder="请输入 SSH 密码"
+                      placeholder={connection?.has_ssh_password ? "已保存，留空保持不变" : "请输入 SSH 密码"}
                       visibilityLabel="SSH 密码"
                       autoComplete="new-password"
                     />
                   </div>
                 )}
-                <label className="ybox-connection-check ybox-connection-field--full">
-                  <input
-                    type="checkbox"
-                    checked={ssh.savePassword}
-                    onChange={(event) => setSsh((current) => ({ ...current, savePassword: event.target.checked }))}
-                  />
-                  保存密码
-                </label>
               </fieldset>
-            </Tabs.Content>
+            </Tabs.Content>}
           </Tabs.Root>
 
           {!isTauri() && (

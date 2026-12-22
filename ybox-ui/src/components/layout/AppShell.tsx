@@ -9,6 +9,7 @@ import type { DatabaseType, RecentTable, SavedConnection, SessionInfo, SqlHistor
 import { useTheme } from "@/hooks/useTheme";
 import { toast } from "sonner";
 import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
+import { databaseMeta } from "@/features/connections/connection-catalog";
 import { TableStructure } from "@/features/database/TableStructure";
 import { CreateTableDialog } from "@/features/database/CreateTableDialog";
 import { Inspector } from "./Inspector";
@@ -110,6 +111,7 @@ export function AppShell() {
   const testingView = useSuite((state) => state.testingView);
   const operationsTab = useSuite((state) => state.operationsTab);
   const operationsServerCommand = useSuite((state) => state.operationsServerCommand);
+  const operationsCreateCommand = useSuite((state) => state.operationsCreateCommand);
   const dockerView = useSuite((state) => state.dockerView);
   const settingsCategory = useSuite((state) => state.settingsCategory);
   const sectionRef = useRef(section);
@@ -125,6 +127,9 @@ export function AppShell() {
   const redisProfiles = redisQuery.data?.profiles ?? [];
   const redisAllowed = useRedisPermission(section === "database").data === true;
   const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set(["home"]));
+  useEffect(() => {
+    setVisited((current) => current.has(section) ? current : new Set([...current, section]));
+  }, [section]);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantLoaded, setAssistantLoaded] = useState(false);
   const workspaceFrame = useRef<HTMLDivElement>(null);
@@ -267,6 +272,9 @@ export function AppShell() {
     const workspace = useWorkspace.getState();
     const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
     if (!connectionId || !activeDatabase) return toast.info("请先连接数据库");
+    if (connectionsRef.current.find((item) => item.id === connectionId)?.database_type === "mongodb") {
+      return toast.info("MongoDB 没有表关系图");
+    }
     workspace.openTab({ kind: "er", title: "ER 关系图", database: activeDatabase, schema: activeSchema, connectionId });
   }, []);
 
@@ -274,6 +282,25 @@ export function AppShell() {
     const workspace = useWorkspace.getState();
     const { activeConnectionId: connectionId, database: activeDatabase, schema: activeSchema } = workspace;
     if (!connectionId || !activeDatabase) return toast.info("请先连接数据库");
+    if (connectionsRef.current.find((item) => item.id === connectionId)?.database_type === "mongodb") {
+      const existing = workspace.tabs.find(
+        (tab) => tab.kind === "overview" && tab.connectionId === connectionId && tab.database === activeDatabase,
+      );
+      if (existing) {
+        workspace.setActiveTab(existing.id);
+      } else {
+        const id = workspace.openTab({
+          kind: "overview",
+          title: "概览",
+          database: activeDatabase,
+          schema: activeSchema,
+          connectionId,
+        });
+        workspace.setActiveTab(id);
+      }
+      setWorkbenchFocus(false);
+      return;
+    }
     const sqlId = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const queryNumbers = workspace.tabs
       .filter((tab) => tab.kind === "sql")
@@ -720,7 +747,7 @@ export function AppShell() {
       address: sqlAddress(item),
       tone: item.database_type as ConnectionTone,
       connected: sessions.some((session) => session.connection_id === item.id),
-      engine: { mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite" }[item.database_type],
+      engine: databaseMeta[item.database_type].label,
       readonly: item.readonly,
       database: item.database_type !== "sqlite" && item.database ? `库 ${item.database}` : undefined,
     })),
@@ -915,6 +942,7 @@ export function AppShell() {
                       <Topbar
                         databaseReady={databaseReady}
                         connectionName={connection?.name}
+                        connectionType={connection?.database_type}
                         database={database}
                         schema={schema}
                         onSearch={() => setSearchOpen(true)}
@@ -966,7 +994,7 @@ export function AppShell() {
               </SuitePane>
             )}
             {visited.has("operations") && <SuitePane visible={section === "operations"} framed={!frameVisible} label="运维">
-              <OperationsPage tab={operationsTab} onTabChange={useSuite.getState().setOperationsTab} visible={section === "operations"} serverCommand={operationsServerCommand} />
+              <OperationsPage tab={operationsTab} onTabChange={useSuite.getState().setOperationsTab} visible={section === "operations"} serverCommand={operationsServerCommand} createCommand={operationsCreateCommand} />
             </SuitePane>}
             {visited.has("testing") && <SuitePane visible={section === "testing"} framed={!frameVisible} label="测试">
               <TestingPage visible={section === "testing"} view={testingView} onViewChange={useSuite.getState().setTestingView} />
@@ -1029,7 +1057,7 @@ export function AppShell() {
         />
       )}
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} onOpenData={openData} onOpenSql={openSql} />
-      {activeConnectionId && databaseReady && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
+      {activeConnectionId && databaseReady && connection?.database_type !== "mongodb" && <CreateTableDialog open={createTableOpen} onOpenChange={setCreateTableOpen} connectionId={activeConnectionId} database={database} schema={schema} connection={connection} onCreated={(table) => {
         openData(table, schema);
         void queryClient.invalidateQueries({ queryKey: ["tables", activeConnectionId] });
       }} />}

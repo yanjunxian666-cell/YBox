@@ -17,6 +17,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import yboxLogo from "../assets/ybox-logo.png";
 import { toast } from "sonner";
 import { useWorkspace, type Accent } from "../stores/workspace";
+import { translateText } from "@/i18n";
 import { useRedisPermission, agentKey, permission } from "@/features/redis/redis-api";
 import { api, isTauri } from "../services/tauri";
 import { cn } from "../lib/utils";
@@ -64,33 +65,34 @@ const layoutOptions: { value: NavigationLayout; title: string; description: stri
 ];
 
 const searchableSettings: { category: SettingsCategory; key: string; title: string; keywords: string }[] = [
-  { category: "appearance", key: "theme", title: "主题", keywords: "外观 主题 主题模式 亮色 暗色 深色 跟随系统 模式" },
-  { category: "appearance", key: "accent", title: "配色主题", keywords: "外观 配色主题 主题配色 强调色 按钮 开关 选中高亮 颜色 墨黑 石板灰 靛蓝 蓝色 青色 绿色 琥珀 橙色 红色 玫红 紫色" },
-  { category: "appearance", key: "typography", title: "字体与字号", keywords: "界面字号 表格字号 数据库表格 查询结果 等宽字体 字体大小" },
-  { category: "appearance", key: "layout", title: "界面布局", keywords: "外观 界面布局 导航布局 顶部导航 侧边导航 导航" },
-  { category: "appearance", key: "terminal_theme", title: "终端风格", keywords: "外观 终端 终端风格 终端主题 经典黑绿 黑客 现代深色 深灰 玻璃拟态 半透明 模糊 复古琥珀 橙黄" },
-  { category: "desktop", key: "tray_enabled", title: "启用系统托盘", keywords: "常规与托盘 系统托盘 任务栏 菜单栏 图标" },
-  { category: "desktop", key: "minimize_to_tray", title: "关闭时最小化到托盘", keywords: "常规与托盘 最小化到托盘 关闭窗口 关闭 后台 托盘" },
-  { category: "desktop", key: "launch_at_login", title: "开机自启动", keywords: "常规与托盘 开机自启动 登录时启动 自启动 登录 启动" },
-  { category: "database", key: "show_table_comments", title: "显示表注释", keywords: "数据库 表与查询结果 显示表注释 注释 表名 悬停 搜索" },
-  { category: "database", key: "show_field_types", title: "显示字段类型", keywords: "数据库 表与查询结果 显示字段类型 字段类型 数据表 结果表头 悬停" },
-  { category: "database", key: "confirm_query", title: "AI SQL 二次确认 · 查询", keywords: "数据库 AI SQL 二次确认 查询 SELECT SHOW DESC 只读 确认 弹窗" },
-  { category: "database", key: "confirm_insert", title: "AI SQL 二次确认 · 新增", keywords: "数据库 AI SQL 二次确认 新增 INSERT INTO 插入 确认 弹窗" },
-  { category: "database", key: "confirm_update", title: "AI SQL 二次确认 · 修改", keywords: "数据库 AI SQL 二次确认 修改 UPDATE 更新 确认 弹窗" },
-  { category: "database", key: "confirm_delete", title: "AI SQL 二次确认 · 删除", keywords: "数据库 AI SQL 二次确认 删除 DELETE FROM 确认 弹窗" },
-  { category: "database", key: "redis_auto", title: "Redis 自动执行", keywords: "数据库 Redis 自动执行 只读命令 GET TTL" },
-  { category: "database", key: "editor_font_size", title: "编辑器字号", keywords: "数据库 SQL 编辑器 编辑器字号 字号 字体 px" },
-  { category: "database", key: "editor_line_numbers", title: "显示行号", keywords: "数据库 SQL 编辑器 显示行号 行号" },
-  { category: "database", key: "editor_highlight_line", title: "高亮当前行", keywords: "数据库 SQL 编辑器 高亮当前行 当前行 光标" },
-  { category: "database", key: "editor_word_wrap", title: "自动换行", keywords: "数据库 SQL 编辑器 自动换行 折行" },
-  { category: "database", key: "editor_auto_complete", title: "自动补全", keywords: "数据库 SQL 编辑器 自动补全 补全 提示 表名 字段 关键字" },
-  { category: "database", key: "format_keyword_case", title: "SQL 格式化 · 关键字大小写", keywords: "数据库 SQL 格式化 关键字大小写 大小写 大写 小写 SELECT 预览" },
-  { category: "database", key: "format_indent_size", title: "SQL 格式化 · 缩进宽度", keywords: "数据库 SQL 格式化 缩进宽度 缩进 空格 预览" },
-  { category: "database", key: "page_size", title: "默认每页行数", keywords: "数据库 默认每页行数 分页 数据表 行数 每页" },
-  { category: "database", key: "query_timeout", title: "默认查询超时", keywords: "数据库 默认查询超时 超时 查询 秒" },
-  { category: "database", key: "default_readonly", title: "新连接默认只读", keywords: "数据库 新连接默认只读 只读 保护 连接" },
-  { category: "assistant", key: "assistant", title: "AI 配置", keywords: "AI 助手 服务商 Base URL 模型 API Key 密钥 对话 DeepSeek OpenAI 通义千问" },
-  { category: "about", key: "about", title: "关于 YBox", keywords: "关于我们 关于 版本 YBox 技术栈 本地数据 快捷键 Docker AI 语音 工作模块" },
+  { category: "desktop", key: "language", title: "语言", keywords: "常规与托盘 语言 界面语言 中文 英文 英语 language interface Chinese English locale" },
+  { category: "appearance", key: "theme", title: "主题", keywords: "外观 主题 主题模式 亮色 暗色 深色 跟随系统 模式 appearance theme mode light dark system" },
+  { category: "appearance", key: "accent", title: "配色主题", keywords: "外观 配色主题 主题配色 强调色 按钮 开关 选中高亮 颜色 墨黑 石板灰 靛蓝 蓝色 青色 绿色 琥珀 橙色 红色 玫红 紫色 accent color colors palette" },
+  { category: "appearance", key: "typography", title: "字体与字号", keywords: "界面字号 表格字号 数据库表格 查询结果 等宽字体 字体大小 typography font size mono monospace" },
+  { category: "appearance", key: "layout", title: "界面布局", keywords: "外观 界面布局 导航布局 顶部导航 侧边导航 导航 layout navigation top side" },
+  { category: "appearance", key: "terminal_theme", title: "终端风格", keywords: "外观 终端 终端风格 终端主题 经典黑绿 黑客 现代深色 深灰 玻璃拟态 半透明 模糊 复古琥珀 橙黄 terminal theme dark glass amber classic" },
+  { category: "desktop", key: "tray_enabled", title: "启用系统托盘", keywords: "常规与托盘 系统托盘 任务栏 菜单栏 图标 tray system taskbar icon" },
+  { category: "desktop", key: "minimize_to_tray", title: "关闭时最小化到托盘", keywords: "常规与托盘 最小化到托盘 关闭窗口 关闭 后台 托盘 minimize tray close window background" },
+  { category: "desktop", key: "launch_at_login", title: "开机自启动", keywords: "常规与托盘 开机自启动 登录时启动 自启动 登录 启动 startup launch login autostart" },
+  { category: "database", key: "show_table_comments", title: "显示表注释", keywords: "数据库 表与查询结果 显示表注释 注释 表名 悬停 搜索 table comments comment tooltip" },
+  { category: "database", key: "show_field_types", title: "显示字段类型", keywords: "数据库 表与查询结果 显示字段类型 字段类型 数据表 结果表头 悬停 column types field type header" },
+  { category: "database", key: "confirm_query", title: "AI SQL 二次确认 · 查询", keywords: "数据库 AI SQL 二次确认 查询 SELECT SHOW DESC 只读 确认 弹窗 confirm query read only dialog" },
+  { category: "database", key: "confirm_insert", title: "AI SQL 二次确认 · 新增", keywords: "数据库 AI SQL 二次确认 新增 INSERT INTO 插入 确认 弹窗 confirm insert" },
+  { category: "database", key: "confirm_update", title: "AI SQL 二次确认 · 修改", keywords: "数据库 AI SQL 二次确认 修改 UPDATE 更新 确认 弹窗 confirm update" },
+  { category: "database", key: "confirm_delete", title: "AI SQL 二次确认 · 删除", keywords: "数据库 AI SQL 二次确认 删除 DELETE FROM 确认 弹窗 confirm delete" },
+  { category: "database", key: "redis_auto", title: "Redis 自动执行", keywords: "数据库 Redis 自动执行 只读命令 GET TTL redis auto execute read-only commands" },
+  { category: "database", key: "editor_font_size", title: "编辑器字号", keywords: "数据库 SQL 编辑器 编辑器字号 字号 字体 px editor font size" },
+  { category: "database", key: "editor_line_numbers", title: "显示行号", keywords: "数据库 SQL 编辑器 显示行号 行号 editor line numbers" },
+  { category: "database", key: "editor_highlight_line", title: "高亮当前行", keywords: "数据库 SQL 编辑器 高亮当前行 当前行 光标 highlight current line cursor" },
+  { category: "database", key: "editor_word_wrap", title: "自动换行", keywords: "数据库 SQL 编辑器 自动换行 折行 editor word wrap" },
+  { category: "database", key: "editor_auto_complete", title: "自动补全", keywords: "数据库 SQL 编辑器 自动补全 补全 提示 表名 字段 关键字 editor autocomplete suggestions" },
+  { category: "database", key: "format_keyword_case", title: "SQL 格式化 · 关键字大小写", keywords: "数据库 SQL 格式化 关键字大小写 大小写 大写 小写 SELECT 预览 format keyword case upper lower" },
+  { category: "database", key: "format_indent_size", title: "SQL 格式化 · 缩进宽度", keywords: "数据库 SQL 格式化 缩进宽度 缩进 空格 预览 format indent size spaces" },
+  { category: "database", key: "page_size", title: "默认每页行数", keywords: "数据库 默认每页行数 分页 数据表 行数 每页 page size rows pagination" },
+  { category: "database", key: "query_timeout", title: "默认查询超时", keywords: "数据库 默认查询超时 超时 查询 秒 query timeout seconds" },
+  { category: "database", key: "default_readonly", title: "新连接默认只读", keywords: "数据库 新连接默认只读 只读 保护 连接 read-only readonly protection connection" },
+  { category: "assistant", key: "assistant", title: "AI 配置", keywords: "AI 助手 服务商 Base URL 模型 API Key 密钥 对话 DeepSeek OpenAI 通义千问 provider model api key chat qwen" },
+  { category: "about", key: "about", title: "关于 YBox", keywords: "关于我们 关于 版本 YBox 技术栈 本地数据 快捷键 Docker AI 语音 工作模块 about version tech stack local data shortcuts" },
 ];
 
 interface DesktopPreferences {
@@ -402,6 +404,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     confirmSqlQuery, confirmSqlInsert, confirmSqlUpdate, confirmSqlDelete,
     editorFontSize, editorLineNumbers, editorHighlightLine, editorWordWrap, editorAutoComplete,
     formatKeywordCase, formatIndentSize, terminalTheme,
+    language, setLanguage,
     setSettings,
   } = useWorkspace();
   const client = useQueryClient();
@@ -523,6 +526,22 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     </SettingsSection>
   );
 
+  const languageBlock = (
+    <SettingsSection title="语言">
+      <SettingRow label="界面语言" description="选择界面显示语言，立即生效。">
+        <Select
+          aria-label="界面语言"
+          value={language}
+          onChange={(event) => setLanguage(event.target.value === "en" ? "en" : "zh")}
+          className="min-w-[160px]"
+        >
+          <option value="zh">简体中文</option>
+          <option value="en">English</option>
+        </Select>
+      </SettingRow>
+    </SettingsSection>
+  );
+
   const trayRow = (
     <SettingRow label="启用系统托盘" description="在任务栏或菜单栏显示图标，关闭窗口后可随时唤回。">
       <Switch label="启用系统托盘" enabled={Boolean(preferences?.tray_enabled)} disabled={disabled} onChange={(value) => setDesktopPreference("tray_enabled", value)} />
@@ -542,7 +561,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
   const pageSizeRow = (
     <SettingRow label="默认每页行数" description="打开数据表时默认加载的行数，可在页面内临时调整。">
       <Select aria-label="默认每页行数" value={pageSize} onChange={(event) => setSettings({ pageSize: Number(event.target.value) })}>
-        {[25, 50, 100, 200, 500].map((value) => <option key={value} value={value}>{value} 行</option>)}
+        {[25, 50, 100, 200, 500].map((value) => <option key={value} value={value}>{`${value} 行`}</option>)}
       </Select>
     </SettingRow>
   );
@@ -763,6 +782,7 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
 
   const desktopContent = (
     <div className="space-y-3">
+      <SettingsCard>{languageBlock}</SettingsCard>
       <SettingsCard>
         <SettingsSection>
           <div className="divide-y divide-border">
@@ -802,11 +822,16 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
     ? categories
       .map((item) => ({
         category: item,
-        hits: searchableSettings.filter((hit) =>
-          hit.category === item.id
-          && (hit.title.toLowerCase().includes(term)
+        hits: searchableSettings.filter((hit) => {
+          if (hit.category !== item.id) return false;
+          const translatedTitle = translateText(hit.title, language).toLowerCase();
+          const translatedCategory = translateText(item.label, language).toLowerCase();
+          return hit.title.toLowerCase().includes(term)
+            || translatedTitle.includes(term)
             || hit.keywords.toLowerCase().includes(term)
-            || item.label.toLowerCase().includes(term))),
+            || item.label.toLowerCase().includes(term)
+            || translatedCategory.includes(term);
+        }),
       }))
       .filter((group) => group.hits.length > 0)
     : [];
@@ -887,13 +912,16 @@ export function SettingsPage({ category: controlledCategory, onCategoryChange }:
                       )}
                       {groupCategory.id === "desktop" && (
                         <SettingsCard>
-                          <SettingsSection>
-                            <div className="divide-y divide-border">
-                              {has("tray_enabled") && trayRow}
-                              {has("minimize_to_tray") && minimizeRow}
-                              {has("launch_at_login") && launchRow}
-                            </div>
-                          </SettingsSection>
+                          {has("language") && languageBlock}
+                          {(has("tray_enabled") || has("minimize_to_tray") || has("launch_at_login")) && (
+                            <SettingsSection>
+                              <div className="divide-y divide-border">
+                                {has("tray_enabled") && trayRow}
+                                {has("minimize_to_tray") && minimizeRow}
+                                {has("launch_at_login") && launchRow}
+                              </div>
+                            </SettingsSection>
+                          )}
                         </SettingsCard>
                       )}
                       {groupCategory.id === "database" && (

@@ -50,15 +50,23 @@ const shortcuts = [
 
 const engineLabels: Record<ConnectionTone, string> = {
   mysql: "MySQL",
+  mariadb: "MariaDB",
   postgres: "PostgreSQL",
   sqlite: "SQLite",
+  sqlserver: "SQL Server",
+  oracle: "Oracle",
+  mongodb: "MongoDB",
   redis: "Redis",
 };
 
 const quickEngines: Array<{ type: DatabaseType; label: string; tone: ConnectionTone; hint: string }> = [
   { type: "mysql", label: "MySQL", tone: "mysql", hint: "3306 · 常用引擎" },
+  { type: "mariadb", label: "MariaDB", tone: "mariadb", hint: "3306 · 兼容 MySQL" },
   { type: "postgres", label: "PostgreSQL", tone: "postgres", hint: "5432 · 高级 SQL" },
+  { type: "sqlserver", label: "SQL Server", tone: "sqlserver", hint: "1433 · TDS" },
+  { type: "oracle", label: "Oracle", tone: "oracle", hint: "1521 · 服务名" },
   { type: "sqlite", label: "SQLite", tone: "sqlite", hint: "本地文件 · 零配置" },
+  { type: "mongodb", label: "MongoDB", tone: "mongodb", hint: "27017 · 文档集合" },
 ];
 
 function relativeTime(value: string) {
@@ -336,7 +344,7 @@ export function HomePage({
                         <ArrowRight className="size-3.5" />
                       </button>
                     </div>
-                    <div className="grid gap-2 @min-[490px]:grid-cols-3">
+                    <div className="grid gap-2 @min-[490px]:grid-cols-2 @min-[760px]:grid-cols-4">
                       {quickEngines.map((item) => (
                         <button
                           key={item.type}

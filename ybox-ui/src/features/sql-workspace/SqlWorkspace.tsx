@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { api } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type {
+  DatabaseType,
   SqlHistoryEntry,
   SqlRequest,
   SqlResult,
@@ -51,7 +52,7 @@ export interface SqlWorkspaceProps {
   initialSql?: string;
   queryTimeout?: number;
   connectionName?: string;
-  connectionType?: "mysql" | "postgres" | "sqlite";
+  connectionType?: DatabaseType;
   active?: boolean;
   workspaceTabId?: string;
   onDatabaseChange?: (database: string) => void | Promise<void>;

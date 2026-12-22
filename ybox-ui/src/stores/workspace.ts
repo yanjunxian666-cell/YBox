@@ -9,6 +9,7 @@ export type WorkspacePane = "sidebar" | "inspector" | "assistant";
 export type WorkspacePaneWidths = Partial<Record<WorkspacePane, number>>;
 export type SqlKeywordCase = "upper" | "lower";
 export type SqlIndentSize = 2 | 4;
+export type Language = "zh" | "en";
 
 export interface WorkspaceTab {
   id: string;
@@ -55,6 +56,7 @@ interface WorkspaceState {
   formatKeywordCase: SqlKeywordCase;
   formatIndentSize: SqlIndentSize;
   terminalTheme: TerminalThemeId;
+  language: Language;
   openTab: (tab: Omit<WorkspaceTab, "id"> & { id?: string }) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
@@ -92,6 +94,7 @@ interface WorkspaceState {
     | "formatIndentSize"
     | "terminalTheme"
   >>) => void;
+  setLanguage: (language: Language) => void;
   resetWorkspace: () => void;
   clearInitialSql: (tabId: string) => void;
 }
@@ -137,6 +140,7 @@ export const useWorkspace = create<WorkspaceState>()(
       formatKeywordCase: "upper",
       formatIndentSize: 2,
       terminalTheme: "modern",
+      language: "zh",
       openTab: (tab) => {
         const existing = get().tabs.find(
           (candidate) =>
@@ -189,6 +193,7 @@ export const useWorkspace = create<WorkspaceState>()(
       setNavigationPosition: (navigationPosition) => set({ navigationPosition }),
       setNavigationCollapsed: (navigationCollapsed) => set({ navigationCollapsed }),
       setSettings: (settings) => set(settings),
+      setLanguage: (language) => set({ language }),
       resetWorkspace: () =>
         set({
           activeConnectionId: null,
@@ -212,6 +217,7 @@ export const useWorkspace = create<WorkspaceState>()(
       migrate: (persisted) => ({
         ...(persisted as WorkspaceState),
         navigationCollapsed: true,
+        language: (persisted as Partial<WorkspaceState>).language ?? "zh",
       }),
       partialize: (state) => ({
         theme: state.theme,
@@ -239,6 +245,7 @@ export const useWorkspace = create<WorkspaceState>()(
         formatKeywordCase: state.formatKeywordCase,
         formatIndentSize: state.formatIndentSize,
         terminalTheme: state.terminalTheme,
+        language: state.language,
       }),
     },
   ),

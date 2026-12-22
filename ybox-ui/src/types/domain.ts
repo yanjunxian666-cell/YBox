@@ -1,4 +1,23 @@
-export type DatabaseType = "mysql" | "postgres" | "sqlite";
+export type DatabaseType = "mysql" | "mariadb" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "mongodb";
+
+export interface SshTunnelInput {
+  host: string;
+  port: number;
+  username: string;
+  auth_method: "password" | "agent" | "key" | "auto" | "none";
+  identity?: string | null;
+  password?: string | null;
+  clear_password?: boolean;
+}
+
+export interface SshTunnelConfig {
+  host: string;
+  port: number;
+  username: string;
+  auth_method: "password" | "agent" | "key" | "auto" | "none";
+  identity?: string | null;
+  timeout_secs?: number | null;
+}
 
 export interface ConnectionInput {
   id?: string;
@@ -14,6 +33,7 @@ export interface ConnectionInput {
   ssl_mode?: string;
   connect_timeout_secs?: number;
   readonly?: boolean;
+  ssh?: SshTunnelInput | null;
 }
 
 export interface SavedConnection {
@@ -29,6 +49,8 @@ export interface SavedConnection {
   connect_timeout_secs?: number;
   readonly: boolean;
   has_password: boolean;
+  ssh?: SshTunnelConfig | null;
+  has_ssh_password?: boolean;
   created_at: string;
   updated_at: string;
 }

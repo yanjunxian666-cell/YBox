@@ -54,7 +54,8 @@ export function displayCell(value: unknown): string {
 }
 
 export function quoteIdent(value: string, databaseType?: string): string {
-  const quote = databaseType === "mysql" ? "`" : '"';
+  if (databaseType === "sqlserver") return `[${value.replaceAll("]", "]]")}]`;
+  const quote = databaseType === "mysql" || databaseType === "mariadb" ? "`" : '"';
   return `${quote}${value.replaceAll(quote, quote + quote)}${quote}`;
 }
 

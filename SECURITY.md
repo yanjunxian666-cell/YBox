@@ -1,5 +1,7 @@
 # 安全策略
 
+[简体中文](SECURITY.md) · [English README](README.en.md)
+
 ## 支持版本
 
 | 版本 | 是否接收安全更新 |

@@ -1,12 +1,16 @@
 pub(crate) mod commands;
 mod ddl;
 mod export;
+mod mongo;
 mod mysql;
 mod mysql_rows;
+mod oracle;
 mod postgres;
 mod postgres_rows;
 mod query;
 mod sqlite;
+mod sqlserver;
+pub(crate) mod tunnel;
 
 #[cfg(all(test, feature = "live-tests"))]
 pub use query::execute_sql;
@@ -30,8 +34,14 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub(super) struct QueryOutput {
+    pub(super) columns: Vec<String>,
+    pub(super) rows: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
 pub struct ActiveSession {
     pub stored: StoredConnection,
+    runtime: StoredConnection,
     active_database: String,
     pools: HashMap<String, DatabasePool>,
     pub catalog: Vec<DatabaseInfo>,
@@ -44,14 +54,24 @@ impl ActiveSession {
         password: Option<&str>,
         open_default: bool,
     ) -> AppResult<Self> {
-        let mut initial = stored.clone();
-        if !open_default && stored.database_type == DatabaseType::Mysql {
+        let runtime = tunnel::effective_connection(&stored, &stored.id, None).await?;
+        let mut initial = runtime.clone();
+        if !open_default
+            && matches!(
+                stored.database_type,
+                DatabaseType::Mysql
+                    | DatabaseType::Mariadb
+                    | DatabaseType::Sqlserver
+                    | DatabaseType::Mongodb
+            )
+        {
             initial.database.clear();
         }
         let initial_pool = build_pool(&initial, password, initial.readonly).await?;
         let catalog = list_databases(&initial_pool, initial.database_type, &stored.database).await;
         let mut session = Self {
             stored,
+            runtime,
             active_database: String::new(),
             pools: HashMap::new(),
             catalog: Vec::new(),
@@ -61,7 +81,7 @@ impl ActiveSession {
             let name = if initial.database_type == DatabaseType::Sqlite {
                 "main".to_owned()
             } else {
-                initial.database
+                initial.database.clone()
             };
             session.catalog = catalog.unwrap_or_else(|_| {
                 vec![DatabaseInfo {
@@ -103,6 +123,10 @@ impl ActiveSession {
             return Err(AppError::validation("请选择已连接的数据库。"));
         }
         Ok(name)
+    }
+
+    pub fn runtime_connection(&self) -> &StoredConnection {
+        &self.runtime
     }
 
     pub fn database(&self, name: Option<&str>) -> AppResult<DatabaseAccess> {
@@ -165,6 +189,9 @@ pub enum DatabasePool {
         pg: sqlx::postgres::PgPool,
     },
     Mysql(MySqlPool),
+    SqlServer(sqlserver::SqlServerPool),
+    Oracle(oracle::OraclePool),
+    Mongo(mongo::MongoPool),
 }
 
 impl DatabasePool {
@@ -176,13 +203,14 @@ impl DatabasePool {
                 pg.close().await;
             }
             Self::Mysql(pool) => pool.close().await,
+            Self::SqlServer(_) | Self::Oracle(_) | Self::Mongo(_) => {}
         }
     }
 
     fn any(&self) -> AppResult<&AnyPool> {
         match self {
             Self::Any(pool) | Self::Postgres { any: pool, .. } => Ok(pool),
-            Self::Mysql(_) => Err(AppError::validation("Unexpected MySQL connection")),
+            _ => Err(AppError::validation("Unexpected non-Any database connection")),
         }
     }
 
@@ -190,6 +218,27 @@ impl DatabasePool {
         match self {
             Self::Mysql(pool) => Ok(pool),
             _ => Err(AppError::validation("Expected a MySQL connection")),
+        }
+    }
+
+    fn sqlserver(&self) -> AppResult<&sqlserver::SqlServerPool> {
+        match self {
+            Self::SqlServer(pool) => Ok(pool),
+            _ => Err(AppError::validation("Expected a SQL Server connection")),
+        }
+    }
+
+    fn oracle(&self) -> AppResult<&oracle::OraclePool> {
+        match self {
+            Self::Oracle(pool) => Ok(pool),
+            _ => Err(AppError::validation("Expected an Oracle connection")),
+        }
+    }
+
+    fn mongo(&self) -> AppResult<&mongo::MongoPool> {
+        match self {
+            Self::Mongo(pool) => Ok(pool),
+            _ => Err(AppError::validation("Expected a MongoDB connection")),
         }
     }
 
@@ -316,7 +365,7 @@ pub async fn build_pool(
         DatabaseType::Sqlite => {
             AnyConnectOptions::from_str(&sqlite_connection_url(&stored.database, readonly)?)?
         }
-        DatabaseType::Mysql => {
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
             let options = MySqlConnectOptions::from_str(&mysql_connection_url(stored, password))?;
             let pool = MySqlPoolOptions::new()
                 .max_connections(1)
@@ -324,6 +373,21 @@ pub async fn build_pool(
                 .connect_with(options)
                 .await?;
             return Ok(DatabasePool::Mysql(pool));
+        }
+        DatabaseType::Sqlserver => {
+            return Ok(DatabasePool::SqlServer(
+                sqlserver::connect(stored, password, timeout).await?,
+            ));
+        }
+        DatabaseType::Oracle => {
+            return Ok(DatabasePool::Oracle(
+                oracle::connect(stored, password, timeout).await?,
+            ));
+        }
+        DatabaseType::Mongodb => {
+            return Ok(DatabasePool::Mongo(
+                mongo::connect(stored, password, timeout).await?,
+            ));
         }
         DatabaseType::Postgres => {
             let any = sqlx::any::AnyPoolOptions::new()
@@ -505,11 +569,14 @@ pub async fn database_version(
     database_type: DatabaseType,
 ) -> AppResult<String> {
     let sql = match database_type {
-        DatabaseType::Mysql => {
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
             return Ok(sqlx::query_scalar("SELECT VERSION()")
                 .fetch_one(pool.mysql()?)
                 .await?);
         }
+        DatabaseType::Sqlserver => return sqlserver::version(pool.sqlserver()?).await,
+        DatabaseType::Oracle => return oracle::version(pool.oracle()?).await,
+        DatabaseType::Mongodb => return mongo::version(pool.mongo()?).await,
         DatabaseType::Postgres => "SHOW server_version",
         DatabaseType::Sqlite => "SELECT sqlite_version() AS version",
     };
@@ -525,7 +592,12 @@ pub async fn list_databases(
     sqlite_file: &str,
 ) -> AppResult<Vec<DatabaseInfo>> {
     let sql = match database_type {
-        DatabaseType::Mysql => return mysql::list_databases(pool.mysql()?).await,
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            return mysql::list_databases(pool.mysql()?).await
+        }
+        DatabaseType::Sqlserver => return sqlserver::list_databases(pool.sqlserver()?).await,
+        DatabaseType::Oracle => return oracle::list_databases(pool.oracle()?, sqlite_file).await,
+        DatabaseType::Mongodb => return mongo::list_databases(pool.mongo()?).await,
         DatabaseType::Postgres => {
             "SELECT datname::text AS name,
                     CASE WHEN has_database_privilege(datname, 'CONNECT')
@@ -574,7 +646,12 @@ pub async fn list_schemas(
                 })
                 .collect()
         }
-        DatabaseType::Mysql => mysql::list_schemas(pool.mysql()?, active_database).await,
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            mysql::list_schemas(pool.mysql()?, active_database).await
+        }
+        DatabaseType::Sqlserver => sqlserver::list_schemas(pool.sqlserver()?).await,
+        DatabaseType::Oracle => oracle::list_schemas(pool.oracle()?).await,
+        DatabaseType::Mongodb => mongo::list_schemas().await,
         DatabaseType::Sqlite => Ok(vec![SchemaInfo {
             name: "main".into(),
             owner: None,
@@ -590,8 +667,13 @@ pub async fn list_tables(
 ) -> AppResult<Vec<TableSummary>> {
     match database_type {
         DatabaseType::Sqlite => sqlite::list_tables(pool.any()?, database).await,
-        DatabaseType::Mysql => mysql::list_tables(pool.mysql()?, database, schema).await,
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            mysql::list_tables(pool.mysql()?, database, schema).await
+        }
         DatabaseType::Postgres => postgres::list_tables(pool.any()?, database, schema).await,
+        DatabaseType::Sqlserver => sqlserver::list_tables(pool.sqlserver()?, schema).await,
+        DatabaseType::Oracle => oracle::list_tables(pool.oracle()?, schema).await,
+        DatabaseType::Mongodb => mongo::list_tables(pool.mongo()?, database).await,
     }
 }
 
@@ -604,12 +686,19 @@ pub async fn get_table_metadata(
 ) -> AppResult<TableMetadata> {
     match database_type {
         DatabaseType::Sqlite => sqlite::get_table_metadata(pool.any()?, database, table).await,
-        DatabaseType::Mysql => {
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
             mysql::get_table_metadata(pool.mysql()?, database, schema, table).await
         }
         DatabaseType::Postgres => {
             postgres::get_table_metadata(pool.any()?, database, schema, table).await
         }
+        DatabaseType::Sqlserver => {
+            sqlserver::get_table_metadata(pool.sqlserver()?, database, schema, table).await
+        }
+        DatabaseType::Oracle => {
+            oracle::get_table_metadata(pool.oracle()?, database, schema, table).await
+        }
+        DatabaseType::Mongodb => mongo::get_table_metadata(pool.mongo()?, database, table).await,
     }
 }
 
@@ -619,11 +708,21 @@ pub async fn get_object_counts(
     database: &str,
     schema: Option<&str>,
 ) -> AppResult<DatabaseObjectCounts> {
+    if database_type == DatabaseType::Mongodb {
+        return mongo::get_object_counts(pool.mongo()?, database).await;
+    }
     let tables = list_tables(pool, database_type, database, schema).await?;
     Ok(match database_type {
-        DatabaseType::Mysql => mysql::get_object_counts(pool.mysql()?, database, &tables).await?,
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            mysql::get_object_counts(pool.mysql()?, database, &tables).await?
+        }
         DatabaseType::Postgres => postgres::get_object_counts(pool.any()?, schema, &tables).await?,
         DatabaseType::Sqlite => sqlite::get_object_counts(pool.any()?, &tables).await?,
+        DatabaseType::Sqlserver => {
+            sqlserver::get_object_counts(pool.sqlserver()?, schema, &tables).await?
+        }
+        DatabaseType::Oracle => oracle::get_object_counts(pool.oracle()?, schema, &tables).await?,
+        DatabaseType::Mongodb => unreachable!("handled above"),
     })
 }
 
@@ -633,6 +732,13 @@ pub async fn get_er_model(
     database: &str,
     schema: Option<&str>,
 ) -> AppResult<ErModel> {
+    if database_type == DatabaseType::Mongodb {
+        return Ok(ErModel {
+            database: database.to_string(),
+            schema: None,
+            tables: Vec::new(),
+        });
+    }
     let tables = list_tables(pool, database_type, database, schema).await?;
     let mut metadata = Vec::new();
     for table in tables {
@@ -664,19 +770,34 @@ pub async fn get_overview(
     let tables = list_tables(pool, database_type, database, schema).await?;
     let table_count = tables
         .iter()
-        .filter(|table| matches!(table.kind.as_str(), "BASE TABLE" | "TABLE"))
+        .filter(|table| matches!(table.kind.as_str(), "BASE TABLE" | "TABLE" | "COLLECTION"))
         .count();
     let view_count = tables.iter().filter(|table| table.kind == "VIEW").count();
     let mut index_count = 0usize;
-    for table in &tables {
-        if let Ok(metadata) =
-            get_table_metadata(pool, database_type, database, schema, &table.name).await
-        {
-            index_count += metadata.indexes.len();
+    if database_type == DatabaseType::Sqlserver {
+        index_count = sqlserver::index_count(pool.sqlserver()?, schema)
+            .await
+            .unwrap_or(0);
+    } else if database_type == DatabaseType::Oracle {
+        index_count = oracle::index_count(pool.oracle()?, schema)
+            .await
+            .unwrap_or(0);
+    } else if database_type != DatabaseType::Mongodb {
+        for table in &tables {
+            if let Ok(metadata) =
+                get_table_metadata(pool, database_type, database, schema, &table.name).await
+            {
+                index_count += metadata.indexes.len();
+            }
         }
     }
     let (size_bytes, active_connections, charset) = match database_type {
-        DatabaseType::Mysql => mysql::overview_metrics(pool.mysql()?, database).await,
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            mysql::overview_metrics(pool.mysql()?, database).await
+        }
+        DatabaseType::Sqlserver => sqlserver::overview_metrics(pool.sqlserver()?).await,
+        DatabaseType::Oracle => oracle::overview_metrics(pool.oracle()?).await,
+        DatabaseType::Mongodb => mongo::overview_metrics(pool.mongo()?, database).await,
         DatabaseType::Postgres => {
             let row = sqlx::query("SELECT pg_database_size(current_database()) AS size_bytes, (SELECT COUNT(*) FROM pg_stat_activity) AS active_connections, pg_encoding_to_char(encoding) AS charset FROM pg_database WHERE datname=current_database()").fetch_one(pool.any()?).await.ok();
             (
@@ -787,6 +908,13 @@ async fn build_table_query(
         let term = format!("%{}%", search.to_lowercase());
         let mut search_conditions = Vec::new();
         for column in &metadata.columns {
+            if matches!(
+                database_type,
+                DatabaseType::Oracle | DatabaseType::Sqlserver
+            ) && is_binary_column(database_type, column)
+            {
+                continue;
+            }
             let quoted = quote_ident(&column.name, database_type);
             search_conditions.push(contains_condition(database_type, &quoted, binds.len() + 1));
             binds.push(term.clone());
@@ -850,12 +978,38 @@ async fn build_table_query(
     })
 }
 
+fn table_select_sql(
+    database_type: DatabaseType,
+    plan: &TableQueryPlan,
+    limit: usize,
+    offset: i64,
+) -> String {
+    let alias = if database_type == DatabaseType::Oracle {
+        " "
+    } else {
+        " AS "
+    };
+    let page = match database_type {
+        DatabaseType::Sqlserver | DatabaseType::Oracle => {
+            format!(" OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY")
+        }
+        _ => format!(" LIMIT {limit} OFFSET {offset}"),
+    };
+    format!(
+        "SELECT {} FROM {}{}ybox_row{}{}{}",
+        plan.projection, plan.target, alias, plan.where_clause, plan.order, page
+    )
+}
+
 pub async fn get_table_data(
     pool: &DatabasePool,
     database_type: DatabaseType,
     request: &TableDataRequest,
     _enforce_readonly: bool,
 ) -> AppResult<TableDataResult> {
+    if database_type == DatabaseType::Mongodb {
+        return mongo::get_table_data(pool.mongo()?, request).await;
+    }
     let started = Instant::now();
     let plan = build_table_query(pool, database_type, request).await?;
     let count_sql = format!(
@@ -870,22 +1024,12 @@ pub async fn get_table_data(
     let total = pool.count_rows(&count_sql, &binds).await;
     let page_size = request.page_size.clamp(1, 1000);
     let page = request.page.max(1);
-    let limit = parameter(database_type, plan.binds.len() + 1);
-    let offset_parameter = parameter(database_type, plan.binds.len() + 2);
-    let data_sql = format!(
-        "SELECT {} FROM {} AS ybox_row{}{} LIMIT {limit} OFFSET {offset_parameter}",
-        plan.projection, plan.target, plan.where_clause, plan.order
-    );
     let offset = (page - 1).saturating_mul(page_size);
     let offset =
         i64::try_from(offset).map_err(|_| AppError::validation("Page offset is too large"))?;
+    let data_sql = table_select_sql(database_type, &plan, page_size as usize, offset);
     let result = pool
-        .fetch_rows(
-            &data_sql,
-            &binds,
-            Some((page_size as i64, offset)),
-            page_size as usize,
-        )
+        .fetch_rows(&data_sql, &binds, None, page_size as usize)
         .await?;
     Ok(TableDataResult {
         columns: plan.metadata.columns,
@@ -909,21 +1053,17 @@ pub async fn export_table_rows(
     Vec<ColumnInfo>,
     Vec<serde_json::Map<String, serde_json::Value>>,
 )> {
+    if database_type == DatabaseType::Mongodb {
+        return mongo::export_rows(pool.mongo()?, request).await;
+    }
     let plan = build_table_query(pool, database_type, request).await?;
     let binds: Vec<_> = plan
         .binds
         .iter()
         .map(|value| Some(value.as_str()))
         .collect();
-    let limit = parameter(database_type, plan.binds.len() + 1);
-    let offset_parameter = parameter(database_type, plan.binds.len() + 2);
-    let data_sql = format!(
-        "SELECT {} FROM {} AS ybox_row{}{} LIMIT {limit} OFFSET {offset_parameter}",
-        plan.projection, plan.target, plan.where_clause, plan.order
-    );
-    let result = pool
-        .fetch_rows(&data_sql, &binds, Some((100_001, 0)), 100_001)
-        .await?;
+    let data_sql = table_select_sql(database_type, &plan, 100_001, 0);
+    let result = pool.fetch_rows(&data_sql, &binds, None, 100_001).await?;
     if result.rows.len() > 100_000 {
         return Err(AppError::validation(
             "Export exceeds 100,000 rows. Add a filter to reduce the result.",
@@ -939,6 +1079,9 @@ pub async fn insert_row(
     enforce_readonly: bool,
 ) -> AppResult<u64> {
     ensure_write_allowed(enforce_readonly, "insert")?;
+    if database_type == DatabaseType::Mongodb {
+        return mongo::insert_row(pool.mongo()?, request, false).await;
+    }
     let metadata = get_table_metadata(
         pool,
         database_type,
@@ -976,7 +1119,10 @@ pub async fn insert_row(
         })
         .collect();
     if columns.is_empty() {
-        let defaults = if database_type == DatabaseType::Mysql {
+        if database_type == DatabaseType::Oracle {
+            return Err(AppError::validation("Oracle 插入至少需要一个字段值"));
+        }
+        let defaults = if database_type.is_mysql_family() {
             "() VALUES ()"
         } else {
             "DEFAULT VALUES"
@@ -1016,6 +1162,9 @@ pub async fn update_row(
     enforce_readonly: bool,
 ) -> AppResult<u64> {
     ensure_write_allowed(enforce_readonly, "update")?;
+    if database_type == DatabaseType::Mongodb {
+        return mongo::update_row(pool.mongo()?, request, false).await;
+    }
     if request.values.is_empty() || request.key_values.is_empty() {
         return Err(AppError::validation(
             "Values and row identity keys are required",
@@ -1066,6 +1215,9 @@ pub async fn delete_rows(
     enforce_readonly: bool,
 ) -> AppResult<u64> {
     ensure_write_allowed(enforce_readonly, "delete")?;
+    if database_type == DatabaseType::Mongodb {
+        return mongo::delete_rows(pool.mongo()?, request, false).await;
+    }
     if request.key_values.is_empty() {
         return Err(AppError::validation(
             "At least one row identity is required",
@@ -1202,14 +1354,13 @@ where
 }
 
 pub fn quote_ident(identifier: &str, database_type: DatabaseType) -> String {
-    let quote = match database_type {
-        DatabaseType::Mysql => "`",
-        _ => "\"",
-    };
-    format!(
-        "{quote}{}{quote}",
-        identifier.replace(quote, &format!("{quote}{quote}"))
-    )
+    match database_type {
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
+            format!("`{}`", identifier.replace('`', "``"))
+        }
+        DatabaseType::Sqlserver => format!("[{}]", identifier.replace(']', "]]")),
+        _ => format!("\"{}\"", identifier.replace('"', "\"\"")),
+    }
 }
 
 pub fn qualified_table(
@@ -1219,8 +1370,8 @@ pub fn qualified_table(
     table: &str,
 ) -> String {
     match database_type {
-        DatabaseType::Sqlite => quote_ident(table, database_type),
-        DatabaseType::Mysql => format!(
+        DatabaseType::Sqlite | DatabaseType::Mongodb => quote_ident(table, database_type),
+        DatabaseType::Mysql | DatabaseType::Mariadb => format!(
             "{}.{}",
             quote_ident(database, database_type),
             quote_ident(table, database_type)
@@ -1235,20 +1386,51 @@ pub fn qualified_table(
             ),
             quote_ident(table, database_type)
         ),
+        DatabaseType::Sqlserver => {
+            let schema = schema
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("dbo");
+            if database.trim().is_empty() {
+                format!(
+                    "{}.{}",
+                    quote_ident(schema, database_type),
+                    quote_ident(table, database_type)
+                )
+            } else {
+                format!(
+                    "{}.{}.{}",
+                    quote_ident(database, database_type),
+                    quote_ident(schema, database_type),
+                    quote_ident(table, database_type)
+                )
+            }
+        }
+        DatabaseType::Oracle => match schema.filter(|value| !value.trim().is_empty()) {
+            Some(schema) => format!(
+                "{}.{}",
+                quote_ident(schema, database_type),
+                quote_ident(table, database_type)
+            ),
+            None => quote_ident(table, database_type),
+        },
     }
 }
 
 fn text_type(database_type: DatabaseType) -> &'static str {
     match database_type {
-        DatabaseType::Mysql => "CHAR",
-        DatabaseType::Postgres => "TEXT",
-        DatabaseType::Sqlite => "TEXT",
+        DatabaseType::Mysql | DatabaseType::Mariadb => "CHAR",
+        DatabaseType::Sqlserver => "NVARCHAR(MAX)",
+        DatabaseType::Postgres | DatabaseType::Sqlite => "TEXT",
+        DatabaseType::Oracle => "VARCHAR2(4000)",
+        DatabaseType::Mongodb => "TEXT",
     }
 }
 
 fn parameter(database_type: DatabaseType, index: usize) -> String {
     match database_type {
         DatabaseType::Postgres => format!("${index}"),
+        DatabaseType::Sqlserver => format!("@P{index}"),
+        DatabaseType::Oracle => format!(":{index}"),
         _ => "?".into(),
     }
 }
@@ -1266,7 +1448,7 @@ fn column_parameter(database_type: DatabaseType, index: usize, column: &ColumnIn
 fn is_binary_column(database_type: DatabaseType, column: &ColumnInfo) -> bool {
     let data_type = column.data_type.trim().to_ascii_uppercase();
     match database_type {
-        DatabaseType::Mysql => matches!(
+        DatabaseType::Mysql | DatabaseType::Mariadb => matches!(
             data_type.as_str(),
             "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" | "GEOMETRY"
         ),
@@ -1278,6 +1460,12 @@ fn is_binary_column(database_type: DatabaseType, column: &ColumnInfo) -> bool {
         }
         // PostgreSQL 网格列经 encode(..., 'base64') 投影返回 Base64 文本，与 SQL 查询结果一致。
         DatabaseType::Postgres => data_type == "BYTEA",
+        DatabaseType::Sqlserver => matches!(
+            data_type.as_str(),
+            "BINARY" | "VARBINARY" | "IMAGE" | "ROWVERSION" | "TIMESTAMP"
+        ),
+        DatabaseType::Oracle => matches!(data_type.as_str(), "RAW" | "LONG RAW" | "BLOB" | "BFILE"),
+        DatabaseType::Mongodb => matches!(data_type.as_str(), "BINARY"),
     }
 }
 
@@ -1288,24 +1476,35 @@ fn binary_literal(database_type: DatabaseType, value: Option<&str>) -> AppResult
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(value.trim())
         .map_err(|_| AppError::validation("二进制列的值必须是有效的 Base64 编码"))?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
     match database_type {
         DatabaseType::Postgres => Ok(format!(
             "decode('{}', 'base64')",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         )),
-        DatabaseType::Mysql | DatabaseType::Sqlite => {
-            let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        DatabaseType::Mysql | DatabaseType::Mariadb | DatabaseType::Sqlite => {
             Ok(format!("X'{hex}'"))
         }
+        DatabaseType::Sqlserver => Ok(format!("0x{hex}")),
+        DatabaseType::Oracle => Ok(format!("HEXTORAW('{hex}')")),
+        DatabaseType::Mongodb => Ok("NULL".into()),
     }
 }
 
 fn contains_condition(database_type: DatabaseType, column: &str, index: usize) -> String {
     let parameter = parameter(database_type, index);
-    format!(
-        "LOWER(CAST({column} AS {})) LIKE LOWER({parameter})",
-        text_type(database_type)
-    )
+    match database_type {
+        DatabaseType::Sqlserver => {
+            format!("LOWER(CAST({column} AS NVARCHAR(MAX))) LIKE LOWER({parameter})")
+        }
+        DatabaseType::Oracle => {
+            format!("LOWER(TO_CHAR({column})) LIKE LOWER({parameter})")
+        }
+        _ => format!(
+            "LOWER(CAST({column} AS {})) LIKE LOWER({parameter})",
+            text_type(database_type)
+        ),
+    }
 }
 
 pub fn decode_dynamic(row: &AnyRow, index: usize) -> serde_json::Value {
@@ -1366,6 +1565,25 @@ struct DisplayRows {
     truncated: bool,
 }
 
+fn output_first_u64(output: &QueryOutput) -> Option<u64> {
+    let value = output.rows.first()?.values().next()?;
+    match value {
+        serde_json::Value::Number(value) => value.as_u64(),
+        serde_json::Value::String(value) => value.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn output_to_display(output: QueryOutput, max_rows: usize) -> DisplayRows {
+    let truncated = output.rows.len() > max_rows;
+    let rows = output.rows.into_iter().take(max_rows).collect();
+    DisplayRows {
+        columns: output.columns,
+        rows,
+        truncated,
+    }
+}
+
 impl DatabasePool {
     async fn execute_row_changes(
         &self,
@@ -1378,25 +1596,77 @@ impl DatabasePool {
             Self::Mysql(pool) => {
                 execute_batch(pool, statements, |result| result.rows_affected()).await
             }
+            Self::SqlServer(pool) => {
+                pool.transaction_control("BEGIN TRANSACTION").await?;
+                let mut affected = 0;
+                for (sql, values) in statements {
+                    match pool.execute(sql, values).await {
+                        Ok(changed) if changed <= 1 => affected += changed,
+                        Ok(_) => {
+                            let _ = pool.transaction_control("ROLLBACK TRANSACTION").await;
+                            return Err(AppError::validation(
+                                "Row identity matched more than one record",
+                            ));
+                        }
+                        Err(error) => {
+                            let _ = pool.transaction_control("ROLLBACK TRANSACTION").await;
+                            return Err(error);
+                        }
+                    }
+                }
+                pool.transaction_control("COMMIT TRANSACTION").await?;
+                Ok(affected)
+            }
+            Self::Oracle(pool) => {
+                let mut affected = 0;
+                for (sql, values) in statements {
+                    match pool.execute_in_batch(sql, values).await {
+                        Ok(changed) if changed <= 1 => affected += changed,
+                        Ok(_) => {
+                            let _ = pool.rollback().await;
+                            return Err(AppError::validation(
+                                "Row identity matched more than one record",
+                            ));
+                        }
+                        Err(error) => {
+                            let _ = pool.rollback().await;
+                            return Err(error);
+                        }
+                    }
+                }
+                pool.commit().await?;
+                Ok(affected)
+            }
+            Self::Mongo(_) => Err(AppError::validation(
+                "MongoDB uses document mutations instead of SQL batches",
+            )),
         }
     }
 
     async fn count_rows(&self, sql: &str, values: &[Option<&str>]) -> Option<u64> {
-        let count = match self {
-            Self::Any(pool) | Self::Postgres { any: pool, .. } => bound_query(sql, values)
-                .fetch_one(pool)
-                .await
-                .ok()?
-                .try_get::<i64, _>(0)
-                .ok()?,
-            Self::Mysql(pool) => bound_query(sql, values)
-                .fetch_one(pool)
-                .await
-                .ok()?
-                .try_get_unchecked::<i64, _>(0)
-                .ok()?,
-        };
-        u64::try_from(count).ok()
+        match self {
+            Self::Any(pool) | Self::Postgres { any: pool, .. } => {
+                let count = bound_query(sql, values)
+                    .fetch_one(pool)
+                    .await
+                    .ok()?
+                    .try_get::<i64, _>(0)
+                    .ok()?;
+                u64::try_from(count).ok()
+            }
+            Self::Mysql(pool) => {
+                let count = bound_query(sql, values)
+                    .fetch_one(pool)
+                    .await
+                    .ok()?
+                    .try_get_unchecked::<i64, _>(0)
+                    .ok()?;
+                u64::try_from(count).ok()
+            }
+            Self::SqlServer(pool) => output_first_u64(&pool.query(sql, values).await.ok()?),
+            Self::Oracle(pool) => output_first_u64(&pool.query(sql, values).await.ok()?),
+            Self::Mongo(_) => None,
+        }
     }
 
     async fn fetch_rows(
@@ -1423,6 +1693,11 @@ impl DatabasePool {
                 let rows = query.fetch_all(pool).await?;
                 display_rows(&rows, max_rows, |row, index| Ok(decode_dynamic(row, index)))
             }
+            Self::SqlServer(pool) => Ok(output_to_display(pool.query(sql, values).await?, max_rows)),
+            Self::Oracle(pool) => Ok(output_to_display(pool.query(sql, values).await?, max_rows)),
+            Self::Mongo(_) => Err(AppError::validation(
+                "MongoDB uses document queries instead of SQL",
+            )),
         }
     }
 
@@ -1436,6 +1711,11 @@ impl DatabasePool {
                 .execute(pool)
                 .await?
                 .rows_affected()),
+            Self::SqlServer(pool) => pool.execute(sql, values).await,
+            Self::Oracle(pool) => pool.execute(sql, values).await,
+            Self::Mongo(_) => Err(AppError::validation(
+                "MongoDB does not execute SQL statements",
+            )),
         }
     }
 }
@@ -1487,13 +1767,22 @@ pub async fn create_database(
         DatabaseType::Sqlite => {
             return Err(AppError::validation("SQLite 不支持通过 SQL 创建数据库"));
         }
-        DatabaseType::Mysql => ddl::mysql_create_database(
+        DatabaseType::Mongodb => {
+            return Err(AppError::validation("MongoDB 数据库在写入集合时自动创建"));
+        }
+        DatabaseType::Oracle => {
+            return Err(AppError::validation(
+                "Oracle 不支持通过 SQL 创建数据库，请连接目标服务并创建模式对象",
+            ));
+        }
+        DatabaseType::Mysql | DatabaseType::Mariadb => ddl::mysql_create_database(
             &request.name,
             request.charset.as_deref(),
             request.collation.as_deref(),
             readonly,
         )?,
         DatabaseType::Postgres => ddl::postgres_create_database(&request.name, readonly)?,
+        DatabaseType::Sqlserver => ddl::sqlserver_create_database(&request.name, readonly)?,
     };
     pool.execute(&sql, &[]).await?;
     Ok(())
@@ -1512,7 +1801,7 @@ pub async fn create_table(
             &request.columns,
             readonly,
         )?,
-        DatabaseType::Mysql => ddl::mysql_create_table(
+        DatabaseType::Mysql | DatabaseType::Mariadb => ddl::mysql_create_table(
             &request.database,
             &request.table,
             &request.columns,
@@ -1526,6 +1815,23 @@ pub async fn create_table(
             &request.columns,
             readonly,
         )?,
+        DatabaseType::Sqlserver => ddl::sqlserver_create_table(
+            request.schema.as_deref().unwrap_or("dbo"),
+            &request.table,
+            &request.columns,
+            readonly,
+        )?,
+        DatabaseType::Oracle => ddl::oracle_create_table(
+            request.schema.as_deref(),
+            &request.table,
+            &request.columns,
+            readonly,
+        )?,
+        DatabaseType::Mongodb => {
+            return Err(AppError::validation(
+                "MongoDB 不支持通过 SQL 创建表，请直接写入文档",
+            ));
+        }
     };
     pool.execute(&sql, &[]).await?;
     Ok(())
@@ -1541,7 +1847,7 @@ pub async fn add_column(
         DatabaseType::Sqlite => {
             sqlite::add_column_sql(&request.database, &request.table, &request.column, readonly)?
         }
-        DatabaseType::Mysql => {
+        DatabaseType::Mysql | DatabaseType::Mariadb => {
             ddl::mysql_add_column(&request.database, &request.table, &request.column, readonly)?
         }
         DatabaseType::Postgres => ddl::postgres_add_column(
@@ -1550,6 +1856,23 @@ pub async fn add_column(
             &request.column,
             readonly,
         )?,
+        DatabaseType::Sqlserver => ddl::sqlserver_add_column(
+            request.schema.as_deref().unwrap_or("dbo"),
+            &request.table,
+            &request.column,
+            readonly,
+        )?,
+        DatabaseType::Oracle => ddl::oracle_add_column(
+            request.schema.as_deref(),
+            &request.table,
+            &request.column,
+            readonly,
+        )?,
+        DatabaseType::Mongodb => {
+            return Err(AppError::validation(
+                "MongoDB 集合字段在写入文档时自动出现，无需新增列",
+            ));
+        }
     };
     pool.execute(&sql, &[]).await?;
     Ok(())
@@ -1569,7 +1892,7 @@ pub async fn create_index(
             request.unique,
             readonly,
         )?,
-        DatabaseType::Mysql => ddl::mysql_create_index(
+        DatabaseType::Mysql | DatabaseType::Mariadb => ddl::mysql_create_index(
             &request.database,
             &request.table,
             &request.name,
@@ -1585,6 +1908,27 @@ pub async fn create_index(
             request.unique,
             readonly,
         )?,
+        DatabaseType::Sqlserver => ddl::sqlserver_create_index(
+            request.schema.as_deref().unwrap_or("dbo"),
+            &request.table,
+            &request.name,
+            &request.columns,
+            request.unique,
+            readonly,
+        )?,
+        DatabaseType::Oracle => ddl::oracle_create_index(
+            request.schema.as_deref(),
+            &request.table,
+            &request.name,
+            &request.columns,
+            request.unique,
+            readonly,
+        )?,
+        DatabaseType::Mongodb => {
+            return Err(AppError::validation(
+                "MongoDB 暂不支持在数据浏览中创建索引",
+            ));
+        }
     };
     pool.execute(&sql, &[]).await?;
     Ok(())
@@ -1604,15 +1948,22 @@ pub async fn drop_object(
             "Connection is read-only; object changes are not allowed",
         ));
     }
+    if database_type == DatabaseType::Mongodb {
+        return Err(AppError::validation(
+            "MongoDB 暂不支持在数据浏览中删除集合或索引",
+        ));
+    }
     ddl::validate_identifier(&request.name)?;
     let database = request.database.as_str();
     let schema = request
         .schema
         .as_deref()
-        .unwrap_or(if database_type == DatabaseType::Mysql {
-            database
-        } else {
-            "public"
+        .filter(|value| !value.trim().is_empty())
+        .or(match database_type {
+            DatabaseType::Mysql | DatabaseType::Mariadb => Some(database),
+            DatabaseType::Postgres => Some("public"),
+            DatabaseType::Sqlserver => Some("dbo"),
+            _ => None,
         });
     let sql = match request.object_type {
         DropObjectType::Table => {
@@ -1624,7 +1975,7 @@ pub async fn drop_object(
             )?;
             format!(
                 "DROP TABLE {}",
-                qualified_table(database_type, database, Some(schema), &request.name)
+                qualified_table(database_type, database, schema, &request.name)
             )
         }
         DropObjectType::Column => {
@@ -1634,7 +1985,7 @@ pub async fn drop_object(
                 .ok_or_else(|| AppError::validation("Table is required"))?;
             format!(
                 "ALTER TABLE {} DROP COLUMN {}",
-                qualified_table(database_type, database, Some(schema), table),
+                qualified_table(database_type, database, schema, table),
                 quote_ident(&request.name, database_type)
             )
         }
@@ -1647,16 +1998,30 @@ pub async fn drop_object(
                 DatabaseType::Sqlite => {
                     format!("DROP INDEX {}", quote_ident(&request.name, database_type))
                 }
-                DatabaseType::Mysql => format!(
+                DatabaseType::Mysql | DatabaseType::Mariadb => format!(
                     "DROP INDEX {} ON {}",
                     quote_ident(&request.name, database_type),
-                    qualified_table(database_type, database, Some(schema), table)
+                    qualified_table(database_type, database, schema, table)
                 ),
                 DatabaseType::Postgres => format!(
                     "DROP INDEX {}.{}",
-                    quote_ident(schema, database_type),
+                    quote_ident(schema.unwrap_or("public"), database_type),
                     quote_ident(&request.name, database_type)
                 ),
+                DatabaseType::Sqlserver => format!(
+                    "DROP INDEX {} ON {}",
+                    quote_ident(&request.name, database_type),
+                    qualified_table(database_type, database, schema, table)
+                ),
+                DatabaseType::Oracle => match schema {
+                    Some(schema) => format!(
+                        "DROP INDEX {}.{}",
+                        quote_ident(schema, database_type),
+                        quote_ident(&request.name, database_type)
+                    ),
+                    None => format!("DROP INDEX {}", quote_ident(&request.name, database_type)),
+                },
+                DatabaseType::Mongodb => unreachable!("handled above"),
             }
         }
     };
@@ -1763,6 +2128,7 @@ mod tests {
             ssl_mode: Some("verify_ca".into()),
             connect_timeout_secs: Some(10),
             readonly: false,
+            ssh: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1918,5 +2284,70 @@ mod tests {
             "p%40ss%3A%2F%3F%23%25%20word"
         );
         assert_eq!(encode_component("campus_media-test"), "campus_media-test");
+    }
+
+    #[test]
+    fn renders_dialect_specific_paging_and_predicates() {
+        let metadata = TableMetadata {
+            name: "users".into(),
+            schema: Some("dbo".into()),
+            database: "shop".into(),
+            kind: "BASE TABLE".into(),
+            comment: None,
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            ddl: None,
+            capabilities: TableCapabilities {
+                insert: true,
+                update: true,
+                delete: true,
+                create: true,
+                alter: true,
+                truncate: true,
+            },
+        };
+        let plan = |database_type: DatabaseType, schema: Option<&str>| TableQueryPlan {
+            metadata: metadata.clone(),
+            target: qualified_table(database_type, "shop", schema, "users"),
+            where_clause: String::new(),
+            binds: Vec::new(),
+            order: format!(" ORDER BY ybox_row.{} ASC", quote_ident("id", database_type)),
+            projection: "*".into(),
+        };
+        let sqlserver = table_select_sql(
+            DatabaseType::Sqlserver,
+            &plan(DatabaseType::Sqlserver, None),
+            20,
+            40,
+        );
+        assert_eq!(
+            sqlserver,
+            "SELECT * FROM [shop].[dbo].[users] AS ybox_row ORDER BY ybox_row.[id] ASC OFFSET 40 ROWS FETCH NEXT 20 ROWS ONLY"
+        );
+        let oracle = table_select_sql(
+            DatabaseType::Oracle,
+            &plan(DatabaseType::Oracle, Some("HR")),
+            20,
+            40,
+        );
+        assert_eq!(
+            oracle,
+            "SELECT * FROM \"HR\".\"users\" ybox_row ORDER BY ybox_row.\"id\" ASC OFFSET 40 ROWS FETCH NEXT 20 ROWS ONLY"
+        );
+        assert_eq!(parameter(DatabaseType::Sqlserver, 2), "@P2");
+        assert_eq!(parameter(DatabaseType::Oracle, 2), ":2");
+        assert_eq!(parameter(DatabaseType::Mariadb, 2), "?");
+        assert!(contains_condition(DatabaseType::Sqlserver, "[name]", 1)
+            .contains("NVARCHAR(MAX)"));
+        assert!(contains_condition(DatabaseType::Oracle, "\"NAME\"", 1).contains("TO_CHAR"));
+        assert_eq!(
+            binary_literal(DatabaseType::Sqlserver, Some("AAEC/w==")).unwrap(),
+            "0x000102FF"
+        );
+        assert_eq!(
+            binary_literal(DatabaseType::Oracle, Some("AAEC/w==")).unwrap(),
+            "HEXTORAW('000102FF')"
+        );
     }
 }

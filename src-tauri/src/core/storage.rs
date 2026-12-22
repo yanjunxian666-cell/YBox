@@ -30,6 +30,7 @@ impl Storage {
                 ssl_mode TEXT,
                 connect_timeout_secs INTEGER,
                 readonly INTEGER NOT NULL DEFAULT 0,
+                ssh_config TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
              );
@@ -72,6 +73,15 @@ impl Storage {
                 updated_at TEXT NOT NULL
              );",
         )?;
+        // Existing databases created before the SSH tunnel column was added.
+        let has_ssh_config = connection
+            .prepare("PRAGMA table_info(connections)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "ssh_config");
+        if !has_ssh_config {
+            connection.execute_batch("ALTER TABLE connections ADD COLUMN ssh_config TEXT")?;
+        }
         // SQLite treats NULL keys as distinct. Keep the newest visit before normalizing old rows.
         connection.execute_batch("BEGIN IMMEDIATE;
             DELETE FROM recent_tables WHERE COALESCE(schema_name, '') = '' AND rowid IN (
@@ -95,11 +105,26 @@ impl Storage {
     }
 
     fn map_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
-        let database_type = match row.get::<_, String>(3)?.as_str() {
-            "mysql" => DatabaseType::Mysql,
-            "postgres" => DatabaseType::Postgres,
-            _ => DatabaseType::Sqlite,
-        };
+        let raw_type: String = row.get(3)?;
+        let database_type = DatabaseType::from_str(&raw_type).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                format!("Unknown database type: {raw_type}").into(),
+            )
+        })?;
+        let ssh_json: Option<String> = row.get(13)?;
+        let ssh = ssh_json
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    13,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
         Ok(StoredConnection {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -112,6 +137,7 @@ impl Storage {
             ssl_mode: row.get(8)?,
             connect_timeout_secs: row.get(9)?,
             readonly: row.get::<_, i64>(10)? != 0,
+            ssh,
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
         })
@@ -120,7 +146,7 @@ impl Storage {
     pub fn list_connections(&self) -> AppResult<Vec<StoredConnection>> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at FROM connections ORDER BY name COLLATE NOCASE",
+            "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at,ssh_config FROM connections ORDER BY name COLLATE NOCASE",
         )?;
         let rows = statement.query_map([], Self::map_connection)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -130,7 +156,7 @@ impl Storage {
         let connection = self.lock()?;
         let result = connection
             .query_row(
-                "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at FROM connections WHERE id=?1",
+                "SELECT id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at,ssh_config FROM connections WHERE id=?1",
                 [id],
                 Self::map_connection,
             )
@@ -139,16 +165,37 @@ impl Storage {
     }
 
     pub fn save_connection(&self, input: &ConnectionInput, id: &str, now: &str) -> AppResult<()> {
-        let port = input.port.or(match input.database_type {
-            DatabaseType::Mysql => Some(3306),
-            DatabaseType::Postgres => Some(5432),
-            DatabaseType::Sqlite => None,
-        });
+        let port = input.port.or_else(|| input.database_type.default_port());
+        let ssh_config = input
+            .ssh
+            .as_ref()
+            .filter(|ssh| !ssh.host.trim().is_empty())
+            .map(|ssh| SshTunnelConfig {
+                host: ssh.host.trim().to_string(),
+                port: ssh.port,
+                username: ssh.username.trim().to_string(),
+                auth_method: if ssh.auth_method.is_empty() {
+                    default_ssh_auth()
+                } else {
+                    ssh.auth_method.clone()
+                },
+                identity: ssh
+                    .identity
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+                timeout_secs: input.connect_timeout_secs,
+            });
+        let ssh_json = ssh_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let connection = self.lock()?;
         connection.execute(
-            "INSERT INTO connections(id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name,group_name=excluded.group_name,database_type=excluded.database_type,host=excluded.host,port=excluded.port,database=excluded.database,username=excluded.username,ssl_mode=excluded.ssl_mode,connect_timeout_secs=excluded.connect_timeout_secs,readonly=excluded.readonly,updated_at=excluded.updated_at",
+            "INSERT INTO connections(id,name,group_name,database_type,host,port,database,username,ssl_mode,connect_timeout_secs,readonly,ssh_config,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name,group_name=excluded.group_name,database_type=excluded.database_type,host=excluded.host,port=excluded.port,database=excluded.database,username=excluded.username,ssl_mode=excluded.ssl_mode,connect_timeout_secs=excluded.connect_timeout_secs,readonly=excluded.readonly,ssh_config=excluded.ssh_config,updated_at=excluded.updated_at",
             params![
                 id,
                 input.name,
@@ -161,6 +208,7 @@ impl Storage {
                 input.ssl_mode,
                 input.connect_timeout_secs,
                 input.readonly.unwrap_or(false) as i64,
+                ssh_json,
                 now,
             ],
         )?;

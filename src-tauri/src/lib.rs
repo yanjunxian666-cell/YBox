@@ -19,6 +19,10 @@ use tauri::Manager;
 pub fn run() {
     operations::sessions::handle_askpass();
     sqlx::any::install_default_drivers();
+    // Tiberius and oracle-rs build rustls clients with the process default provider.
+    // MongoDB uses aws-lc-rs explicitly, so installing ring here keeps both working.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_permission_request(|_, kind| match kind {
@@ -208,6 +212,7 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<operations::terminal::Terminals>().close_all();
+                db::tunnel::stop_all();
             }
         });
 }

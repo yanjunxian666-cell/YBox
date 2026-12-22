@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { DockerView } from "@/features/docker/docker-api";
-import type { OperationsServerCommand, OperationsTab } from "@/pages/OperationsPage";
+import type { OperationsCreateCommand, OperationsServerCommand, OperationsTab } from "@/pages/OperationsPage";
 import type { SettingsCategory } from "@/pages/SettingsPage";
 import type { TestingView } from "@/pages/TestingPage";
 import type { ToolId } from "@/pages/ToolboxPage";
@@ -20,6 +20,7 @@ interface SuiteState {
   testingView: TestingView;
   operationsTab: OperationsTab;
   operationsServerCommand?: OperationsServerCommand;
+  operationsCreateCommand?: OperationsCreateCommand;
   dockerView: DockerView;
   settingsCategory: SettingsCategory;
   selectSection: (section: SuiteSection) => void;
@@ -29,6 +30,7 @@ interface SuiteState {
   setTestingView: (view: TestingView) => void;
   setOperationsTab: (tab: OperationsTab) => void;
   openServer: (serverId: string, action: OperationsServerCommand["action"]) => void;
+  createServer: (protocol: OperationsCreateCommand["protocol"]) => void;
   setDockerView: (view: DockerView) => void;
   setSettingsCategory: (category: SettingsCategory) => void;
   applyView: (section: string, view?: string) => void;
@@ -44,6 +46,7 @@ export const useSuite = create<SuiteState>((set, get) => ({
   testingView: "request",
   operationsTab: "servers",
   operationsServerCommand: undefined,
+  operationsCreateCommand: undefined,
   dockerView: "overview",
   settingsCategory: "appearance",
   selectSection: (section) => set({ section }),
@@ -62,6 +65,14 @@ export const useSuite = create<SuiteState>((set, get) => ({
       id: (get().operationsServerCommand?.id ?? 0) + 1,
       serverId,
       action,
+    },
+  }),
+  createServer: (protocol) => set({
+    section: "operations",
+    operationsTab: "servers",
+    operationsCreateCommand: {
+      id: (get().operationsCreateCommand?.id ?? 0) + 1,
+      protocol,
     },
   }),
   setDockerView: (dockerView) => set({ dockerView }),

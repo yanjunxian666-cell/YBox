@@ -28,6 +28,51 @@ pub fn delete_password(connection_id: &str) -> AppResult<()> {
     }
 }
 
+fn ssh_credential_key(connection_id: &str) -> String {
+    format!("{connection_id}:ssh")
+}
+
+pub fn save_ssh_password(connection_id: &str, password: &str) -> AppResult<()> {
+    Entry::new(SERVICE, &ssh_credential_key(connection_id))?
+        .set_password(password)?;
+    Ok(())
+}
+
+pub fn get_ssh_password(connection_id: &str) -> AppResult<Option<String>> {
+    match Entry::new(SERVICE, &ssh_credential_key(connection_id))?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn delete_ssh_password(connection_id: &str) -> AppResult<()> {
+    match Entry::new(SERVICE, &ssh_credential_key(connection_id))?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn ssh_credential_present(stored: &StoredConnection) -> bool {
+    if stored.ssh.is_none() {
+        return false;
+    }
+    matches!(get_ssh_password(&stored.id), Ok(Some(_)))
+}
+
+pub fn with_ssh_password_change(
+    id: &str,
+    next: Option<&str>,
+    persist: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    let previous = get_ssh_password(id)?;
+    let apply = |value: Option<&str>| match value {
+        Some(secret) => save_ssh_password(id, secret),
+        None => delete_ssh_password(id),
+    };
+    persist_with_rollback(previous.as_deref(), next, apply, persist)
+}
+
 /// Compensate a failed metadata write while the caller holds the connection lock.
 pub fn with_password_change(
     id: &str,
@@ -62,6 +107,14 @@ fn persist_with_rollback(
 
 pub fn credential_present(stored: &StoredConnection) -> bool {
     if stored.database_type == crate::models::DatabaseType::Sqlite {
+        return false;
+    }
+    if stored.database_type == crate::models::DatabaseType::Mongodb
+        && stored
+            .username
+            .as_deref()
+            .is_none_or(|user| user.trim().is_empty())
+    {
         return false;
     }
     matches!(get_password(&stored.id), Ok(Some(_)))

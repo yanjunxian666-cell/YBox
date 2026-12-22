@@ -49,18 +49,25 @@ export interface OperationsServerCommand {
   action: "select" | "terminal";
 }
 
+export interface OperationsCreateCommand {
+  id: number;
+  protocol: Protocol;
+}
+
 export function OperationsPage({
   initialTab = "servers",
   visible = true,
   tab,
   onTabChange,
   serverCommand,
+  createCommand,
 }: {
   initialTab?: OperationsTab;
   visible?: boolean;
   tab?: OperationsTab;
   onTabChange?: (tab: OperationsTab) => void;
   serverCommand?: OperationsServerCommand;
+  createCommand?: OperationsCreateCommand;
 } = {}) {
   const [servers, setServers] = useState(readServers);
   const [selectedId, setSelectedId] = useState("");
@@ -120,6 +127,7 @@ export function OperationsPage({
           onSelect={setSelectedId}
           onEdit={setDraft}
           focusCommand={serverCommand}
+          createCommand={createCommand}
           onDelete={(endpoint) => {
             void updateServers(
               servers.filter(({ id }) => id !== endpoint.id),
@@ -157,6 +165,7 @@ function ServerWorkspace({
   onEdit,
   onDelete,
   focusCommand,
+  createCommand,
 }: {
   servers: Profile[];
   selectedId: string;
@@ -164,6 +173,7 @@ function ServerWorkspace({
   onEdit: (endpoint: Profile) => void;
   onDelete: (endpoint: Profile) => void;
   focusCommand?: OperationsServerCommand;
+  createCommand?: OperationsCreateCommand;
 }) {
   const [filter, setFilter] = useState("");
   const [mode, setMode] = useState<RemoteMode>("terminal");
@@ -262,6 +272,9 @@ function ServerWorkspace({
   const focusSelectRef = useRef(onSelect);
   focusSelectRef.current = onSelect;
   const focusCommandId = focusCommand?.id;
+  const createCommandId = createCommand?.id;
+  const onEditRef = useRef(onEdit);
+  onEditRef.current = onEdit;
   useEffect(() => {
     const command = focusCommandRef.current;
     if (!command) return;
@@ -274,6 +287,10 @@ function ServerWorkspace({
       activate("");
     }
   }, [focusCommandId]);
+  useEffect(() => {
+    if (!createCommand) return;
+    onEditRef.current(createProfile(createCommand.protocol));
+  }, [createCommand, createCommandId]);
 
   const close = (id: string) => {
     const rest = sessions.filter((item) => item.id !== id);

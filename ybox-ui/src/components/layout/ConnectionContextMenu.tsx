@@ -136,7 +136,7 @@ export function ConnectionContextMenu({
             >
               <Pencil className="h-3.5 w-3.5" />编辑连接
             </Dropdown.Item>
-            {connection.database_type !== "sqlite" && (
+            {connection.database_type !== "sqlite" && connection.database_type !== "oracle" && connection.database_type !== "mongodb" && (
               <Dropdown.Item
                 onSelect={() => setCreateDatabaseOpen(true)}
                 disabled={!connected}

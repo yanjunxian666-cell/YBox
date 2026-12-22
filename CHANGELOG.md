@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 连接向导开放 MariaDB、SQL Server、Oracle、MongoDB，以及 SSH、SSH 隧道、RDP、Telnet 和串口。
+- MariaDB 复用 MySQL 协议。SQL Server 使用 TDS，Oracle 使用纯 Rust 驱动，MongoDB 以集合和文档浏览。
+- 数据库连接可配置 SSH 本地转发，密码保存在系统凭据管理器。
+- 设置「常规与托盘」可选择界面语言（简体中文 / English），选择后立即生效并保存到本地工作区配置；导航、设置、连接向导、数据库浏览、SQL/Redis、Docker、API 测试、运维、工具箱和 AI 助手等界面提供英文文案覆盖。
+
 ## [0.1.0] - 2026-12-22
 
 首个公开版本。

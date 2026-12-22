@@ -80,19 +80,19 @@
 
 .ybox-connection-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .ybox-connection-type {
   position: relative;
   display: flex;
-  min-height: 116px;
-  align-items: flex-start;
-  justify-content: center;
-  flex-direction: column;
-  gap: 11px;
-  padding: 14px;
+  min-height: 64px;
+  align-items: center;
+  justify-content: flex-start;
+  flex-direction: row;
+  gap: 10px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
@@ -167,11 +167,11 @@
 }
 
 .ybox-connection-type__check {
-  position: absolute;
-  inset: 10px 10px auto auto;
   display: grid;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-left: auto;
   place-items: center;
   border-radius: 50%;
   background: var(--primary);
@@ -247,11 +247,11 @@
 
 .ybox-connection-icon {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   flex: none;
   place-items: center;
-  border-radius: 9px;
+  border-radius: 8px;
   background: color-mix(in srgb, currentColor 10%, var(--panel));
 }
 
@@ -262,11 +262,30 @@
 
 .ybox-connection-icon--redis { color: #dc4848; }
 .ybox-connection-icon--mysql { color: #956027; }
+.ybox-connection-icon--mariadb { color: #1f6f8b; }
 .ybox-connection-icon--postgres { color: #336791; }
 .ybox-connection-icon--sqlite { color: #20756e; }
+.ybox-connection-icon--sqlserver { color: #b42318; }
+.ybox-connection-icon--oracle { color: #c2410c; }
+.ybox-connection-icon--mongodb { color: #15803d; }
+.ybox-connection-icon--ssh,
+.ybox-connection-icon--rdp,
+.ybox-connection-icon--telnet,
+.ybox-connection-icon--serial { color: var(--muted-foreground); }
 .dark .ybox-connection-icon--mysql { color: #edb277; }
+.dark .ybox-connection-icon--mariadb { color: #7dd3fc; }
 .dark .ybox-connection-icon--postgres { color: #8ab8dc; }
 .dark .ybox-connection-icon--sqlite { color: #80c6b8; }
+.dark .ybox-connection-icon--sqlserver { color: #fca5a5; }
+.dark .ybox-connection-icon--oracle { color: #fdba74; }
+.dark .ybox-connection-icon--mongodb { color: #86efac; }
+
+.ybox-connection-section-title {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+}
 
 .ybox-connection-helper,
 .ybox-connection-optional {

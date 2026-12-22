@@ -42,9 +42,12 @@ export function CreateDatabaseDialog({
   const [saving, setSaving] = useState(false);
 
   const databaseType = connection?.database_type ?? "mysql";
-  const isMysql = databaseType === "mysql";
+  const isMysql = databaseType === "mysql" || databaseType === "mariadb";
   const isPostgres = databaseType === "postgres";
+  const isSqlServer = databaseType === "sqlserver";
+  const isOracle = databaseType === "oracle";
   const isSqlite = databaseType === "sqlite";
+  const isMongo = databaseType === "mongodb";
 
   useEffect(() => {
     if (!open) return;
@@ -61,27 +64,32 @@ export function CreateDatabaseDialog({
     if (!trimmed) return "请填写数据库名。";
     if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "数据库名不能包含控制字符。";
     if (isSqlite) return "SQLite 不支持通过 SQL 新建数据库。";
-    if (isMysql) {
-      if (Array.from(trimmed).length > 64) return "数据库名不能超过 64 个字符。";
-      if (/[\\/.]/.test(trimmed)) return "数据库名不能包含 /、\\ 或 .。";
+    if (isOracle) return "Oracle 不支持通过 SQL 新建数据库，请连接目标服务。";
+    if (isMongo) return "MongoDB 数据库会在首次写入集合时自动创建。";
+    if (isMysql || isSqlServer) {
+      const limit = isSqlServer ? 128 : 64;
+      if (Array.from(trimmed).length > limit) return `数据库名不能超过 ${limit} 个字符。`;
+      if (isMysql && /[\\/.]/.test(trimmed)) return "数据库名不能包含 /、\\ 或 .。";
     }
     if (isPostgres && new TextEncoder().encode(trimmed).length > 63) {
       return "数据库名不能超过 63 个字节。";
     }
     return "";
-  }, [isMysql, isPostgres, isSqlite, trimmed]);
+  }, [isMongo, isMysql, isOracle, isPostgres, isSqlite, isSqlServer, trimmed]);
 
   const valid = !validationError;
 
   const sqlPreview = useMemo(() => {
     if (!valid) return "";
-    const quote = isMysql ? "`" : "\"";
-    const identifier = `${quote}${trimmed.replaceAll(quote, quote + quote)}${quote}`;
+    const quote = isMysql ? "`" : isSqlServer ? "" : "\"";
+    const identifier = isSqlServer
+      ? `[${trimmed.replaceAll("]", "]]")}]`
+      : `${quote}${trimmed.replaceAll(quote, quote + quote)}${quote}`;
     let sql = `CREATE DATABASE ${identifier}`;
     if (isMysql && charset) sql += ` CHARACTER SET ${charset}`;
     if (isMysql && collation) sql += ` COLLATE ${collation}`;
     return `${sql};`;
-  }, [charset, collation, isMysql, trimmed, valid]);
+  }, [charset, collation, isMysql, isSqlServer, trimmed, valid]);
 
   const collationOptions = collationsByCharset[charset] ?? [];
 
@@ -195,10 +203,19 @@ export function CreateDatabaseDialog({
               PostgreSQL 将使用服务器默认模板与编码创建数据库。
             </p>
           )}
+          {isSqlServer && (
+            <p className="rounded-lg border border-border bg-panel-subtle px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">
+              SQL Server 将使用实例默认排序规则创建数据库。
+            </p>
+          )}
 
-          {isSqlite && (
+          {(isSqlite || isOracle || isMongo) && (
             <p className="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2.5 text-[11px] leading-5 text-warning">
-              SQLite 数据库对应本地文件，不支持通过 SQL 新建数据库。
+              {isSqlite
+                ? "SQLite 数据库对应本地文件，不支持通过 SQL 新建数据库。"
+                : isOracle
+                  ? "Oracle 不支持通过 SQL 新建数据库，请连接目标服务。"
+                  : "MongoDB 数据库会在首次写入集合时自动创建。"}
             </p>
           )}
 

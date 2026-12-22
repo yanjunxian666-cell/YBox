@@ -6,18 +6,98 @@ use serde_json::Value;
 #[serde(rename_all = "lowercase")]
 pub enum DatabaseType {
     Mysql,
+    Mariadb,
     Postgres,
     Sqlite,
+    Sqlserver,
+    Oracle,
+    Mongodb,
 }
 
 impl DatabaseType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
             Self::Sqlite => "sqlite",
+            Self::Sqlserver => "sqlserver",
+            Self::Oracle => "oracle",
+            Self::Mongodb => "mongodb",
         }
     }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "mysql" => Some(Self::Mysql),
+            "mariadb" => Some(Self::Mariadb),
+            "postgres" => Some(Self::Postgres),
+            "sqlite" => Some(Self::Sqlite),
+            "sqlserver" => Some(Self::Sqlserver),
+            "oracle" => Some(Self::Oracle),
+            "mongodb" => Some(Self::Mongodb),
+            _ => None,
+        }
+    }
+
+    /// MySQL and MariaDB share the MySQL wire protocol and SQL dialect.
+    pub fn is_mysql_family(self) -> bool {
+        matches!(self, Self::Mysql | Self::Mariadb)
+    }
+
+    pub fn is_document(self) -> bool {
+        matches!(self, Self::Mongodb)
+    }
+
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Self::Mysql | Self::Mariadb => Some(3306),
+            Self::Postgres => Some(5432),
+            Self::Sqlite => None,
+            Self::Sqlserver => Some(1433),
+            Self::Oracle => Some(1521),
+            Self::Mongodb => Some(27017),
+        }
+    }
+
+    pub fn requires_username(self) -> bool {
+        matches!(
+            self,
+            Self::Mysql | Self::Mariadb | Self::Postgres | Self::Sqlserver | Self::Oracle
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshTunnelConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default = "default_ssh_auth")]
+    pub auth_method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+pub(crate) fn default_ssh_auth() -> String {
+    "password".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SshTunnelInput {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default = "default_ssh_auth")]
+    pub auth_method: String,
+    #[serde(default)]
+    pub identity: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub clear_password: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +115,8 @@ pub struct ConnectionInput {
     pub ssl_mode: Option<String>,
     pub connect_timeout_secs: Option<u64>,
     pub readonly: Option<bool>,
+    #[serde(default)]
+    pub ssh: Option<SshTunnelInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +132,8 @@ pub struct StoredConnection {
     pub ssl_mode: Option<String>,
     pub connect_timeout_secs: Option<u64>,
     pub readonly: bool,
+    #[serde(default)]
+    pub ssh: Option<SshTunnelConfig>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -68,12 +152,18 @@ pub struct SavedConnection {
     pub connect_timeout_secs: Option<u64>,
     pub readonly: bool,
     pub has_password: bool,
+    pub ssh: Option<SshTunnelConfig>,
+    pub has_ssh_password: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl SavedConnection {
-    pub fn from_stored(stored: StoredConnection, has_password: bool) -> Self {
+    pub fn from_stored(
+        stored: StoredConnection,
+        has_password: bool,
+        has_ssh_password: bool,
+    ) -> Self {
         Self {
             id: stored.id,
             name: stored.name,
@@ -87,6 +177,8 @@ impl SavedConnection {
             connect_timeout_secs: stored.connect_timeout_secs,
             readonly: stored.readonly,
             has_password,
+            ssh: stored.ssh,
+            has_ssh_password,
             created_at: stored.created_at,
             updated_at: stored.updated_at,
         }

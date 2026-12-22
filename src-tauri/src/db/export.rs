@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use tokio::fs::File;
 use tokio::io::{AsyncWriteExt, BufWriter};
 
-use crate::db::{build_table_query, export_table_rows, parameter, DatabasePool, DatabaseType};
+use crate::db::{build_table_query, export_table_rows, table_select_sql, DatabasePool, DatabaseType};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 
@@ -82,6 +82,21 @@ async fn write_export_file(
     if destination.chars().any(char::is_control) {
         return Err(AppError::validation("导出路径无效"));
     }
+    if database_type == DatabaseType::Mongodb {
+        let (metadata_columns, rows) = export_table_rows(pool, database_type, request).await?;
+        let columns: Vec<String> = metadata_columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        let content = match format {
+            "json" => serde_json::to_string_pretty(&rows)?,
+            _ => to_csv(&columns, &rows),
+        };
+        tokio::fs::write(destination, content.as_bytes())
+            .await
+            .map_err(|error| AppError::validation(format!("无法保存导出文件：{error}")))?;
+        return Ok(rows.len());
+    }
     let path = Path::new(destination);
     let file_name = path
         .file_name()
@@ -141,12 +156,6 @@ async fn write_export_stream(
         .iter()
         .map(|value| Some(value.as_str()))
         .collect();
-    let limit = parameter(database_type, plan.binds.len() + 1);
-    let offset_parameter = parameter(database_type, plan.binds.len() + 2);
-    let data_sql = format!(
-        "SELECT {} FROM {} AS ybox_row{}{} LIMIT {limit} OFFSET {offset_parameter}",
-        plan.projection, plan.target, plan.where_clause, plan.order
-    );
     let csv = format == "csv";
     let write_failed =
         |error: std::io::Error| AppError::validation(format!("写入导出文件失败：{error}"));
@@ -167,13 +176,9 @@ async fn write_export_stream(
         }
         let offset = i64::try_from(fetched)
             .map_err(|_| AppError::validation("Export offset is too large"))?;
+        let data_sql = table_select_sql(database_type, &plan, remaining, offset);
         let result = pool
-            .fetch_rows(
-                &data_sql,
-                &binds,
-                Some((remaining as i64, offset)),
-                remaining,
-            )
+            .fetch_rows(&data_sql, &binds, None, remaining)
             .await?;
         if result.rows.is_empty() {
             break;

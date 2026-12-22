@@ -44,29 +44,33 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
             return Err(AppError::validation("Unsupported SSL mode"));
         }
     }
+    if input.database_type.requires_username()
+        && input
+            .username
+            .as_deref()
+            .is_none_or(|user| user.trim().is_empty())
+    {
+        return Err(AppError::validation("Username is required"));
+    }
     match input.database_type {
         DatabaseType::Sqlite => {
             if input.database.trim().is_empty() {
                 return Err(AppError::validation("SQLite file path is required"));
             }
         }
-        DatabaseType::Mysql => {
+        DatabaseType::Mysql
+        | DatabaseType::Mariadb
+        | DatabaseType::Postgres
+        | DatabaseType::Sqlserver => {
             if input
                 .host
                 .as_deref()
                 .is_none_or(|host| host.trim().is_empty())
             {
                 return Err(AppError::validation("Host is required"));
-            }
-            if input
-                .username
-                .as_deref()
-                .is_none_or(|user| user.trim().is_empty())
-            {
-                return Err(AppError::validation("Username is required"));
             }
         }
-        DatabaseType::Postgres => {
+        DatabaseType::Oracle => {
             if input
                 .host
                 .as_deref()
@@ -74,12 +78,52 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
             {
                 return Err(AppError::validation("Host is required"));
             }
+            if input.database.trim().is_empty() {
+                return Err(AppError::validation("Oracle service name is required"));
+            }
+        }
+        DatabaseType::Mongodb => {
             if input
-                .username
+                .host
                 .as_deref()
-                .is_none_or(|user| user.trim().is_empty())
+                .is_none_or(|host| host.trim().is_empty())
             {
-                return Err(AppError::validation("Username is required"));
+                return Err(AppError::validation("Host is required"));
+            }
+        }
+    }
+    if let Some(ssh) = input.ssh.as_ref().filter(|ssh| !ssh.host.trim().is_empty()) {
+        let host = ssh.host.trim();
+        if host.len() > 253
+            || host.starts_with('-')
+            || host
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            || host.contains(['/', '\\', '?', '#', '@', '%'])
+            || (host.contains([':', '[', ']']) && host.parse::<std::net::Ipv6Addr>().is_err())
+        {
+            return Err(AppError::validation("Invalid SSH host or port"));
+        }
+        if ssh.port == 0 {
+            return Err(AppError::validation("Invalid SSH host or port"));
+        }
+        if ssh.username.trim().is_empty() || ssh.username.len() > 128 {
+            return Err(AppError::validation("SSH username is required"));
+        }
+        if !matches!(
+            ssh.auth_method.as_str(),
+            "password" | "agent" | "key" | "auto" | "none"
+        ) {
+            return Err(AppError::validation("Unsupported SSH authentication method"));
+        }
+        if ssh.auth_method == "key" {
+            let identity = ssh.identity.as_deref().unwrap_or_default();
+            if identity.is_empty()
+                || identity.contains(['\r', '\n'])
+                || !std::path::Path::new(identity).is_absolute()
+                || !std::path::Path::new(identity).is_file()
+            {
+                return Err(AppError::validation("SSH private key path is required"));
             }
         }
     }
@@ -88,11 +132,7 @@ fn validate_connection_input(input: &ConnectionInput) -> AppResult<()> {
 
 fn stored_from_input(input: ConnectionInput, id: String) -> StoredConnection {
     let now = chrono::Utc::now().to_rfc3339();
-    let port = input.port.or(match input.database_type {
-        DatabaseType::Mysql => Some(3306),
-        DatabaseType::Postgres => Some(5432),
-        DatabaseType::Sqlite => None,
-    });
+    let port = input.port.or_else(|| input.database_type.default_port());
     StoredConnection {
         id,
         name: input.name,
@@ -105,6 +145,29 @@ fn stored_from_input(input: ConnectionInput, id: String) -> StoredConnection {
         ssl_mode: input.ssl_mode,
         connect_timeout_secs: input.connect_timeout_secs,
         readonly: input.readonly.unwrap_or(false),
+        ssh: input.ssh.as_ref().and_then(|ssh| {
+            if ssh.host.trim().is_empty() {
+                None
+            } else {
+                Some(SshTunnelConfig {
+                    host: ssh.host.trim().to_string(),
+                    port: ssh.port,
+                    username: ssh.username.trim().to_string(),
+                    auth_method: if ssh.auth_method.is_empty() {
+                        default_ssh_auth()
+                    } else {
+                        ssh.auth_method.clone()
+                    },
+                    identity: ssh
+                        .identity
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string),
+                    timeout_secs: input.connect_timeout_secs,
+                })
+            }
+        }),
         created_at: now.clone(),
         updated_at: now,
     }
@@ -112,6 +175,14 @@ fn stored_from_input(input: ConnectionInput, id: String) -> StoredConnection {
 
 fn connection_password(stored: &StoredConnection) -> AppResult<Option<String>> {
     if stored.database_type == DatabaseType::Sqlite {
+        return Ok(None);
+    }
+    if stored.database_type == DatabaseType::Mongodb
+        && stored
+            .username
+            .as_deref()
+            .is_none_or(|user| user.trim().is_empty())
+    {
         return Ok(None);
     }
     security::get_password(&stored.id)
@@ -144,9 +215,26 @@ pub async fn list_connections(storage: State<'_, Storage>) -> AppResult<Vec<Save
         .into_iter()
         .map(|stored| {
             let has_password = security::credential_present(&stored);
-            SavedConnection::from_stored(stored, has_password)
+            let has_ssh_password = security::ssh_credential_present(&stored);
+            SavedConnection::from_stored(stored, has_password, has_ssh_password)
         })
         .collect())
+}
+
+fn ssh_config_changed(previous: Option<&SshTunnelConfig>, input: &ConnectionInput) -> bool {
+    let next = input.ssh.as_ref().filter(|ssh| !ssh.host.trim().is_empty());
+    match (previous, next) {
+        (None, None) => false,
+        (Some(previous), Some(next)) => {
+            previous.host.trim() != next.host.trim()
+                || previous.port != next.port
+                || previous.username.trim() != next.username.trim()
+                || previous.auth_method != next.auth_method
+                || previous.identity.as_deref().unwrap_or("")
+                    != next.identity.as_deref().map(str::trim).unwrap_or("")
+        }
+        _ => true,
+    }
 }
 
 #[tauri::command]
@@ -162,34 +250,78 @@ pub async fn save_connection(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let now = chrono::Utc::now().to_rfc3339();
     let _operation = lock_connection(&sessions, &id).await;
-    let password = input.password.as_deref().filter(|p| !p.is_empty());
-    if password.is_some() || input.clear_password == Some(true) {
-        security::with_password_change(&id, password, || {
-            storage.save_connection(&input, &id, &now)
-        })?;
+    let previous = storage.get_connection(&id)?;
+    let previous_ssh_secret = if previous.is_some() {
+        security::get_ssh_password(&id).unwrap_or(None)
     } else {
-        storage.save_connection(&input, &id, &now)?;
+        None
+    };
+    let ssh_input = input.ssh.as_ref().filter(|ssh| !ssh.host.trim().is_empty());
+    if let Some(previous) = previous.as_ref() {
+        if ssh_config_changed(previous.ssh.as_ref(), &input)
+            && ssh_input.is_some_and(|ssh| ssh.auth_method == "password")
+            && ssh_input
+                .and_then(|ssh| ssh.password.as_deref())
+                .is_none_or(str::is_empty)
+            && previous_ssh_secret.as_deref().is_some_and(|value| !value.is_empty())
+        {
+            return Err(AppError::validation(
+                "SSH 隧道配置已变更，请重新输入 SSH 密码后再保存连接",
+            ));
+        }
     }
+    let next_ssh_secret: Option<String> = match ssh_input {
+        None => None,
+        Some(ssh) => {
+            if let Some(secret) = ssh.password.as_deref().filter(|value| !value.is_empty()) {
+                Some(secret.to_string())
+            } else if ssh.clear_password == Some(true) {
+                None
+            } else if ssh.auth_method == "password" {
+                previous_ssh_secret.clone()
+            } else {
+                None
+            }
+        }
+    };
+    if ssh_input.is_some_and(|ssh| ssh.auth_method == "password")
+        && next_ssh_secret.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(AppError::validation(
+            "启用 SSH 隧道时需要输入或保存 SSH 密码",
+        ));
+    }
+    let password = input.password.as_deref().filter(|p| !p.is_empty());
+    let persist = || -> AppResult<()> {
+        security::with_ssh_password_change(&id, next_ssh_secret.as_deref(), || {
+            if password.is_some() || input.clear_password == Some(true) {
+                security::with_password_change(&id, password, || {
+                    storage.save_connection(&input, &id, &now)
+                })
+            } else {
+                storage.save_connection(&input, &id, &now)
+            }
+        })
+    };
+    persist()?;
     let stored = storage
         .get_connection(&id)?
         .ok_or_else(|| AppError::validation("Saved connection could not be loaded"))?;
+    crate::db::tunnel::stop(&id);
     let old_session = sessions.lock().await.remove(&id);
     if let Some(session) = old_session {
         session.close().await;
     }
     let has_password = security::credential_present(&stored);
-    Ok(SavedConnection::from_stored(stored, has_password))
+    let has_ssh_password = security::ssh_credential_present(&stored);
+    Ok(SavedConnection::from_stored(stored, has_password, has_ssh_password))
 }
 
-fn same_connection_target(input: &ConnectionInput, stored: &StoredConnection) -> bool {
+fn same_database_target(input: &ConnectionInput, stored: &StoredConnection) -> bool {
     if input.database_type != stored.database_type {
         return false;
     }
-    let default_port = match input.database_type {
-        DatabaseType::Mysql => 3306,
-        DatabaseType::Postgres => 5432,
-        DatabaseType::Sqlite => 0,
-    };
+    let default_port = input.database_type.default_port().unwrap_or(0);
     let input_host = input.host.as_deref().unwrap_or("").trim();
     let stored_host = stored.host.as_deref().unwrap_or("").trim();
     input_host.eq_ignore_ascii_case(stored_host)
@@ -197,6 +329,11 @@ fn same_connection_target(input: &ConnectionInput, stored: &StoredConnection) ->
         && input.username.as_deref().unwrap_or("").trim()
             == stored.username.as_deref().unwrap_or("").trim()
         && input.database.trim() == stored.database.trim()
+}
+
+#[cfg(test)]
+fn same_connection_target(input: &ConnectionInput, stored: &StoredConnection) -> bool {
+    same_database_target(input, stored) && !ssh_config_changed(stored.ssh.as_ref(), input)
 }
 
 #[tauri::command]
@@ -209,8 +346,11 @@ pub async fn delete_connection(
     if storage.get_connection(&connection_id)?.is_none() {
         return Err(AppError::validation("Connection was not found"));
     }
-    security::with_password_change(&connection_id, None, || {
-        storage.delete_connection(&connection_id)
+    crate::db::tunnel::stop(&connection_id);
+    security::with_ssh_password_change(&connection_id, None, || {
+        security::with_password_change(&connection_id, None, || {
+            storage.delete_connection(&connection_id)
+        })
     })?;
     let old_session = sessions.lock().await.remove(&connection_id);
     if let Some(session) = old_session {
@@ -227,15 +367,37 @@ pub async fn test_connection(
     validate_connection_input(&input)?;
     let started = Instant::now();
     let mut password = input.password.clone();
+    let mut ssh_secret = input
+        .ssh
+        .as_ref()
+        .and_then(|ssh| ssh.password.clone())
+        .filter(|value| !value.is_empty());
     if input.database_type != DatabaseType::Sqlite {
         if let Some(id) = input.id.as_deref() {
             if let Some(saved) = storage.get_connection(id)? {
-                if password.as_deref().is_none_or(str::is_empty) {
-                    if same_connection_target(&input, &saved) {
-                        password = security::get_password(id)?;
-                    } else {
+                let same_database = same_database_target(&input, &saved);
+                if same_database && password.as_deref().is_none_or(str::is_empty) {
+                    password = security::get_password(id)?;
+                }
+                if !same_database && password.as_deref().is_none_or(str::is_empty) {
+                    return Err(AppError::validation(
+                        "连接目标已变更，请重新输入数据库密码后再测试连接",
+                    ));
+                }
+                let has_ssh = input
+                    .ssh
+                    .as_ref()
+                    .is_some_and(|ssh| !ssh.host.trim().is_empty());
+                if has_ssh && ssh_secret.is_none() {
+                    if !ssh_config_changed(saved.ssh.as_ref(), &input) {
+                        ssh_secret = security::get_ssh_password(id)?;
+                    } else if input
+                        .ssh
+                        .as_ref()
+                        .is_some_and(|ssh| ssh.auth_method == "password")
+                    {
                         return Err(AppError::validation(
-                            "连接目标已变更，请重新输入密码后再测试连接",
+                            "SSH 隧道配置已变更，请重新输入 SSH 密码后再测试连接",
                         ));
                     }
                 }
@@ -243,33 +405,53 @@ pub async fn test_connection(
         }
     }
     let stored = stored_from_input(input, "test".into());
-    let pool = db::build_pool(&stored, password.as_deref(), false).await;
-    match pool {
+    let test_key = format!("test:{}", uuid::Uuid::new_v4());
+    let effective = match crate::db::tunnel::effective_connection(
+        &stored,
+        &test_key,
+        ssh_secret.as_deref(),
+    )
+    .await
+    {
+        Ok(effective) => effective,
+        Err(error) => {
+            return Ok(ConnectionTestResult {
+                success: false,
+                message: error.to_string(),
+                version: None,
+                latency_ms: Some(started.elapsed().as_millis()),
+            })
+        }
+    };
+    let pool = db::build_pool(&effective, password.as_deref(), false).await;
+    let result = match pool {
         Ok(pool) => {
-            let result = db::database_version(&pool, stored.database_type).await;
+            let result = db::database_version(&pool, effective.database_type).await;
             pool.close().await;
             match result {
-                Ok(version) => Ok(ConnectionTestResult {
+                Ok(version) => ConnectionTestResult {
                     success: true,
                     message: "Connection successful".into(),
                     version: Some(version),
                     latency_ms: Some(started.elapsed().as_millis()),
-                }),
-                Err(error) => Ok(ConnectionTestResult {
+                },
+                Err(error) => ConnectionTestResult {
                     success: false,
                     message: error.to_string(),
                     version: None,
                     latency_ms: Some(started.elapsed().as_millis()),
-                }),
+                },
             }
         }
-        Err(error) => Ok(ConnectionTestResult {
+        Err(error) => ConnectionTestResult {
             success: false,
             message: error.to_string(),
             version: None,
             latency_ms: Some(started.elapsed().as_millis()),
-        }),
-    }
+        },
+    };
+    crate::db::tunnel::stop(&test_key);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -289,8 +471,19 @@ pub async fn connect_connection(
         }
     }
     let secret = connection_password(&stored)?;
-    let session =
-        db::ActiveSession::connect(stored, secret.as_deref(), open_default.unwrap_or(true)).await?;
+    let session = match db::ActiveSession::connect(
+        stored,
+        secret.as_deref(),
+        open_default.unwrap_or(true),
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => {
+            crate::db::tunnel::stop(&connection_id);
+            return Err(error);
+        }
+    };
     let info = session.info();
     let old = sessions.lock().await.insert(session);
     if let Some(old) = old {
@@ -309,6 +502,7 @@ pub async fn disconnect_connection(
     if let Some(session) = old_session {
         session.close().await;
     }
+    crate::db::tunnel::stop(&connection_id);
     Ok(())
 }
 
@@ -394,7 +588,7 @@ async fn select_database_session(
         if session.select_database(&name) {
             return Ok(session.info());
         }
-        let mut target = session.stored.clone();
+        let mut target = session.runtime_connection().clone();
         if target.database_type != DatabaseType::Sqlite {
             target.database.clone_from(&name);
         }
@@ -717,13 +911,22 @@ pub async fn create_database(
     if stored.database_type == DatabaseType::Sqlite {
         return Err(AppError::validation("SQLite 不支持通过 SQL 创建数据库"));
     }
+    if stored.database_type == DatabaseType::Mongodb {
+        return Err(AppError::validation("MongoDB 数据库在写入集合时自动创建"));
+    }
+    if stored.database_type == DatabaseType::Oracle {
+        return Err(AppError::validation(
+            "Oracle 不支持通过 SQL 创建数据库，请连接目标服务并创建模式对象",
+        ));
+    }
     if stored.readonly {
         return Err(AppError::validation(
             "Connection is read-only; create database is not allowed",
         ));
     }
     let password = connection_password(&stored)?;
-    let mut target = stored;
+    let mut target =
+        crate::db::tunnel::effective_connection(&stored, &stored.id, None).await?;
     target.database.clear();
     let pool = db::build_pool(&target, password.as_deref(), target.readonly).await?;
     let result = db::create_database(&pool, target.database_type, &request, target.readonly).await;
@@ -920,6 +1123,7 @@ mod tests {
             ssl_mode: None,
             connect_timeout_secs: Some(5),
             readonly: true,
+            ssh: None,
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -939,6 +1143,7 @@ mod tests {
             ssl_mode: Some("require".into()),
             connect_timeout_secs: Some(10),
             readonly: false,
+            ssh: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -956,6 +1161,7 @@ mod tests {
             readonly: Some(false),
             password: None,
             clear_password: None,
+            ssh: None,
         };
         assert!(same_connection_target(&input, &stored));
         assert!(!same_connection_target(
@@ -972,6 +1178,59 @@ mod tests {
             },
             &stored
         ));
+    }
+
+    #[test]
+    fn ssh_changes_do_not_invalidate_the_database_credential_scope() {
+        let stored = StoredConnection {
+            id: "saved".into(),
+            name: "Saved".into(),
+            group_name: None,
+            database_type: DatabaseType::Postgres,
+            host: Some("db.example.com".into()),
+            port: Some(5432),
+            database: "shop".into(),
+            username: Some("app".into()),
+            ssl_mode: Some("require".into()),
+            connect_timeout_secs: Some(10),
+            readonly: false,
+            ssh: Some(SshTunnelConfig {
+                host: "old-ssh.example.com".into(),
+                port: 22,
+                username: "deploy".into(),
+                auth_method: "password".into(),
+                identity: None,
+                timeout_secs: Some(10),
+            }),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let input = ConnectionInput {
+            id: Some("saved".into()),
+            name: "Saved".into(),
+            group_name: None,
+            database_type: DatabaseType::Postgres,
+            host: Some("db.example.com".into()),
+            port: Some(5432),
+            database: "shop".into(),
+            username: Some("app".into()),
+            ssl_mode: Some("require".into()),
+            connect_timeout_secs: Some(10),
+            readonly: Some(false),
+            password: None,
+            clear_password: None,
+            ssh: Some(SshTunnelInput {
+                host: "new-ssh.example.com".into(),
+                port: 22,
+                username: "deploy".into(),
+                auth_method: "password".into(),
+                identity: None,
+                password: None,
+                clear_password: None,
+            }),
+        };
+        assert!(same_database_target(&input, &stored));
+        assert!(!same_connection_target(&input, &stored));
     }
 
     #[tokio::test]

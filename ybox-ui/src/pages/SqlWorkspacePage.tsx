@@ -1,4 +1,4 @@
-import type { TableMetadata } from "../types/domain";
+import type { DatabaseType, TableMetadata } from "../types/domain";
 import { SqlWorkspace } from "@/features/sql-workspace/SqlWorkspace";
 import { useWorkspace } from "../stores/workspace";
 
@@ -12,7 +12,7 @@ export interface SqlWorkspacePageProps {
   initialSql?: string;
   queryTimeout?: number;
   connectionName?: string;
-  connectionType?: "mysql" | "postgres" | "sqlite";
+  connectionType?: DatabaseType;
   onDatabaseChange?: (database: string) => void | Promise<void>;
 }
 

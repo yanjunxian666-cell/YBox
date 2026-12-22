@@ -315,8 +315,12 @@ export function DataBrowser(props: DataBrowserProps) {
                 : undefined;
   const total = data?.total;
   const filterCount = effectiveFilters.length + (quickSearch ? 1 : 0);
-  const sqlTarget = [props.dialect === "postgres" ? schema : undefined, table].filter((v): v is string => !!v).map(v => quoteIdent(v, props.dialect)).join(".");
-  const sqlTemplate = `SELECT * FROM ${sqlTarget} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  const qualified = [props.dialect === "postgres" || props.dialect === "sqlserver" || props.dialect === "oracle" ? schema : undefined, table].filter((v): v is string => !!v).map(v => quoteIdent(v, props.dialect)).join(".");
+  const sqlTemplate = props.dialect === "sqlserver"
+    ? `SELECT TOP ${pageSize} * FROM ${qualified}`
+    : props.dialect === "oracle"
+      ? `SELECT * FROM ${qualified} FETCH FIRST ${pageSize} ROWS ONLY`
+      : `SELECT * FROM ${qualified} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const pageCount = total === undefined ? 1 : Math.max(1, Math.ceil(total / pageSize));
   const visibleColumns = columns.filter((column) => !hiddenColumns.has(column.name));
   const virtualRows = useVirtualRows(
@@ -828,15 +832,17 @@ export function DataBrowser(props: DataBrowserProps) {
           <Button variant="ghost" size="icon-sm" onClick={() => void copyCurrentPage()} disabled={!currentPageReady} title="复制当前页" aria-label="复制当前页">
             <Copy className="size-3.5" />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => void navigator.clipboard.writeText(sqlTemplate).then(() => toast.success("SQL 模板已复制"))}
-            title="复制 SQL 模板"
-            aria-label="复制 SQL 模板"
-          >
-            <Code2 className="size-3.5" />
-          </Button>
+          {props.dialect !== "mongodb" && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void navigator.clipboard.writeText(sqlTemplate).then(() => toast.success("SQL 模板已复制"))}
+              title="复制 SQL 模板"
+              aria-label="复制 SQL 模板"
+            >
+              <Code2 className="size-3.5" />
+            </Button>
+          )}
           <div className="relative">
             <Button variant="ghost" size="sm" onClick={() => setExportOpen((value) => !value)} disabled={exporting} aria-expanded={exportOpen}>
               {exporting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} 导出

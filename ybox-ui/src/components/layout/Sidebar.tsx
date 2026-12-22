@@ -19,6 +19,7 @@ import { SqlConnectionList } from "./SqlConnectionList";
 import { RedisConnectionList } from "./RedisConnectionList";
 import { ServerConnectionList } from "./ServerConnectionList";
 import { redisKey, useRedisInfo, useRedisStatus, type Profile } from "@/features/redis/redis-api";
+import { databaseMeta } from "@/features/connections/connection-catalog";
 import { protocols, serversChangedEvent, type Profile as ServerProfile } from "@/features/operations/profiles";
 import { readServers } from "@/features/operations/saved-records";
 
@@ -27,11 +28,9 @@ export interface ConnectionSelection {
   id: string;
 }
 
-const databaseLabels: Record<SavedConnection["database_type"], string> = {
-  mysql: "MySQL",
-  postgres: "PostgreSQL",
-  sqlite: "SQLite",
-};
+const databaseLabels = Object.fromEntries(
+  Object.entries(databaseMeta).map(([type, meta]) => [type, meta.label]),
+) as Record<SavedConnection["database_type"], string>;
 
 export function Sidebar({
   width,

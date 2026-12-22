@@ -1,19 +1,27 @@
 import { Database, HardDrive, Layers3 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type ConnectionTone = "mysql" | "postgres" | "sqlite" | "redis";
+export type ConnectionTone = "mysql" | "mariadb" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "mongodb" | "redis";
 
 const toneStyles: Record<ConnectionTone, string> = {
   mysql: "bg-emerald-500 text-white",
+  mariadb: "bg-sky-600 text-white",
   postgres: "bg-sky-500 text-white",
   sqlite: "bg-teal-500 text-white",
+  sqlserver: "bg-red-600 text-white",
+  oracle: "bg-orange-600 text-white",
+  mongodb: "bg-green-600 text-white",
   redis: "bg-rose-500 text-white",
 };
 
 const toneIcons = {
   mysql: Database,
+  mariadb: Database,
   postgres: Database,
   sqlite: HardDrive,
+  sqlserver: Layers3,
+  oracle: Database,
+  mongodb: Layers3,
   redis: Layers3,
 } as const;
 

@@ -521,7 +521,7 @@ export function NetworkCheckPanel({
                           {probe.https.tls.cipher && <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{probe.https.tls.cipher}</span>}
                         </div>
                       )}
-                      {probe.https.tls.subject && <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">主题</dt><dd className="min-w-0 break-all">{probe.https.tls.subject}</dd></div>}
+                      {probe.https.tls.subject && <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">证书主题</dt><dd className="min-w-0 break-all">{probe.https.tls.subject}</dd></div>}
                       {probe.https.tls.issuer && <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">颁发者</dt><dd className="min-w-0 break-all">{probe.https.tls.issuer}</dd></div>}
                       {probe.https.tls.validTo && <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">有效期至</dt><dd className="min-w-0 break-all">{probe.https.tls.validTo}</dd></div>}
                       {probe.https.tls.verifyOk === false && <p className="text-danger">{probe.https.tls.message || "证书校验未通过"}</p>}

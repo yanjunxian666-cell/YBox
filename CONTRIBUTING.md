@@ -1,5 +1,7 @@
 # 贡献指南
 
+[简体中文](CONTRIBUTING.md) · [English README](README.en.md)
+
 感谢你愿意改进 YBox！提交 Issue 或 Pull Request 前，请先阅读下面的约定。
 
 ## 环境准备
