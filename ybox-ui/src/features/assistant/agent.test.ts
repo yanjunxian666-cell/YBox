@@ -78,7 +78,7 @@ it("caps a large table list so the step stays readable", async () => {
   })));
   expect(await runAgent(config, "列出表", run)).toBe("完成");
   const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
-  const result = JSON.parse(step.result);
+  const result = step.result as { total: number; tables: string[] };
   expect(result.total).toBe(500);
   expect(result.tables).toHaveLength(200);
 });
@@ -92,7 +92,7 @@ it("automatically returns at most 20 rows from the pinned session", async () => 
   });
   expect(send).toHaveBeenCalledTimes(2);
   const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
-  expect(JSON.parse(step.result).rows).toHaveLength(20);
+  expect((step.result as { rows: unknown[] }).rows).toHaveLength(20);
 });
 
 it("rejects a disconnected session before execution", async () => {
@@ -155,7 +155,7 @@ it("bounds autonomous diagnostic loops", async () => {
   send.mockImplementation(async () => JSON.stringify({ tool: "system", command: diagnostics[index++ % diagnostics.length] }));
   vi.mocked(invoke).mockResolvedValue("12:00");
   await expect(runAgent(config, "时间", run)).rejects.toThrow("12 步");
-  expect(invoke).toHaveBeenCalledTimes(12);
+  expect(invoke).toHaveBeenCalledTimes(4);
 });
 
 it("asks for confirmation before running SQL when a confirmer is provided", async () => {
@@ -193,7 +193,7 @@ it("executes app actions and returns their result to the model", async () => {
   expect(control.run).toHaveBeenCalledWith("navigate", expect.not.objectContaining({ tool: "app" }));
   const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
   expect(step.action).toContain("toolbox");
-  expect(step.result).toContain("toolbox");
+  expect(JSON.stringify(step.result)).toContain("toolbox");
 });
 
 it("extracts JSON from prose or fences and normalizes tool names", async () => {
@@ -225,14 +225,14 @@ it("blocks repeated read-only app calls and keeps truncated previews as valid JS
   expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(1);
   const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同操作");
+  expect(duplicate.result).toContain("相同只读操作");
 
   vi.mocked(invoke).mockResolvedValueOnce("x".repeat(5000));
   send.mockResolvedValueOnce('{"tool":"system","command":"disk"}').mockResolvedValueOnce(done);
   await runAgent(config, "磁盘", run);
   const payload = JSON.parse(send.mock.calls[4][1][0].content);
   expect(payload.remaining_steps).toBe(11);
-  const truncated = JSON.parse(payload.steps[0].result);
+  const truncated = payload.steps[0].result;
   expect(truncated).toMatchObject({ truncated: true, total_chars: 5002 });
   expect(truncated.preview.length).toBeLessThan(3000);
 });
@@ -307,7 +307,7 @@ it("treats reordered read-only app arguments as the same operation", async () =>
   expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(1);
   const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同操作");
+  expect(duplicate.result).toContain("相同只读操作");
 });
 
 it("blocks a repeated system diagnostic", async () => {
@@ -319,7 +319,7 @@ it("blocks a repeated system diagnostic", async () => {
   expect(await runAgent(config, "内存", run)).toBe("完成");
   expect(invoke).toHaveBeenCalledTimes(1);
   const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同操作");
+  expect(duplicate.result).toContain("相同只读操作");
 });
 
 it("includes bounded follow-up history in the agent payload", async () => {
@@ -357,6 +357,33 @@ it("compacts long CJK step history by UTF-8 bytes", async () => {
   expect(await runAgent(config, "诊断", run)).toBe("完成");
   const beforeCompaction = JSON.parse(send.mock.calls[3][1][0].content).steps[0];
   const afterCompaction = JSON.parse(send.mock.calls[4][1][0].content).steps[0];
-  expect(afterCompaction.result.length).toBeLessThan(beforeCompaction.result.length);
-  expect(afterCompaction.result.length).toBeLessThan(1000);
+  const size = (result: unknown) => JSON.stringify(result).length;
+  expect(size(afterCompaction.result)).toBeLessThan(size(beforeCompaction.result));
+  expect(size(afterCompaction.result)).toBeLessThan(1000);
+});
+
+it("blocks an earlier read after another read-only step", async () => {
+  const control: AgentControl = { run: vi.fn(async () => ({ ok: true })) };
+  send
+    .mockResolvedValueOnce('{"tool":"app","action":"state"}')
+    .mockResolvedValueOnce('{"tool":"system","command":"time"}')
+    .mockResolvedValueOnce('{"tool":"app","action":"state"}')
+    .mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce("12:00");
+  expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const skipped = JSON.parse(send.mock.calls[3][1][0].content).steps[2];
+  expect(skipped.result).toContain("相同只读操作");
+});
+
+it("allows the same read again after a mutating action", async () => {
+  const control: AgentControl = { run: vi.fn(async () => ({ moved: true })) };
+  send
+    .mockResolvedValueOnce('{"tool":"app","action":"state"}')
+    .mockResolvedValueOnce('{"tool":"app","action":"navigate","section":"toolbox"}')
+    .mockResolvedValueOnce('{"tool":"app","action":"state"}')
+    .mockResolvedValueOnce(done);
+  expect(await runAgent(config, "刷新", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledTimes(3);
 });

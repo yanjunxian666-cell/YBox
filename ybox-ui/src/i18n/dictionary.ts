@@ -1487,6 +1487,7 @@ export const en: Record<string, string> = {
   "Agent 执行记录": "Agent run log",
   "解析模型指令": "Parse model instruction",
   "模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象": "The model did not return a valid Agent directive; return one JSON object only",
+  "错误：已执行过相同只读操作，请直接使用之前的结果或 finish": "Error: this read-only operation already ran; use the earlier result or finish",
   "Agent 处理中…": "Agent working…",
   "等待模型回复…": "Waiting for model response…",
   "停顿后自动写入文字": "Text is inserted after a pause",

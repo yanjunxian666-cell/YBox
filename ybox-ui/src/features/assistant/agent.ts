@@ -64,7 +64,7 @@ const textEncoder = new TextEncoder();
 
 interface Step {
   action: string;
-  result: string;
+  result: unknown;
 }
 
 const commands = new Map([["time", "系统时间"], ["os", "系统版本"], ["memory", "物理内存（KB）"], ["disk", "磁盘空间（字节）"]]);
@@ -168,6 +168,25 @@ function parseProposal(raw: string): Record<string, unknown> {
   throw new Error("模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象");
 }
 
+function resultText(result: unknown) {
+  return typeof result === "string" ? result : JSON.stringify(result) ?? "null";
+}
+
+function structuredResult(text: string): unknown {
+  if (text.startsWith("错误：")) return text;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+function shrinkResult(result: unknown, max: number): unknown {
+  const text = resultText(result);
+  if (text.length <= max) return result;
+  return { truncated: true, total_chars: text.length, preview: clip(text, Math.max(80, max - 64)) };
+}
+
 // Keep older step results small so long runs stay within the backend message limit.
 function compactSteps(steps: Step[]) {
   const compact = (scale: number) => steps.map((step, index) => {
@@ -175,7 +194,7 @@ function compactSteps(steps: Step[]) {
     const base = fromEnd === 0 ? 3000 : fromEnd <= 2 ? 1200 : 600;
     return {
       action: clip(step.action, 300),
-      result: clip(step.result, Math.max(160, Math.floor(base * scale))),
+      result: shrinkResult(step.result, Math.max(160, Math.floor(base * scale))),
     };
   });
   if (utf8Bytes(JSON.stringify(steps)) <= MAX_STEP_BYTES) return steps;
@@ -360,8 +379,8 @@ export async function runAgent(
   const { target, signal, log } = run;
   const steps: Step[] = [];
   const executed = new Set<string>();
+  const seenReads = new Set<string>();
   const boundedHistory = compactHistory(history);
-  let previousReadSignature = "";
   for (let i = 0; i <= MAX_STEPS; i++) {
     signal.throwIfAborted();
     const currentTarget = run.control?.getTarget?.() ?? target;
@@ -412,8 +431,8 @@ export async function runAgent(
     log(action);
     const signature = readSignature(tool, proposal);
     let result: string;
-    if (signature && signature === previousReadSignature) {
-      result = "错误：已执行过相同操作，请直接使用上一步结果或 finish";
+    if (signature && seenReads.has(signature)) {
+      result = "错误：已执行过相同只读操作，请直接使用之前的结果或 finish";
     } else {
       try {
         result = await runTool(tool, proposal, run, executed);
@@ -422,11 +441,14 @@ export async function runAgent(
         if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) throw error;
         result = `错误：${message(error)}`;
       }
-      previousReadSignature = signature && !result.startsWith("错误：") ? signature : "";
+      if (!result.startsWith("错误：")) {
+        if (signature) seenReads.add(signature);
+        else seenReads.clear();
+      }
     }
     signal.throwIfAborted();
     log(tracePreview(result));
-    steps.push({ action, result });
+    steps.push({ action, result: structuredResult(result) });
   }
   throw new Error("Agent 已停止");
 }
