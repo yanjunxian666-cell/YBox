@@ -13,8 +13,13 @@
   <img src="https://img.shields.io/badge/UI-React%2019%20%2B%20TS-16a34a?style=flat-square" alt="UI React 19 + TypeScript" />
   <img src="https://img.shields.io/badge/backend-Rust%201.94-7c3aed?style=flat-square" alt="backend Rust 1.94" />
   <img src="https://img.shields.io/badge/data-local%20only-0d9488?style=flat-square" alt="data local only" />
-  <img src="https://img.shields.io/badge/license-Free-9a3412?style=flat-square" alt="license Free" />
+  <a href="https://github.com/yanjunxian666-cell/YBox/actions/workflows/ci.yml"><img src="https://github.com/yanjunxian666-cell/YBox/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9a3412?style=flat-square" alt="license MIT" /></a>
 </p>
+
+## 目录
+
+[简介](#简介) · [功能概览](#功能概览) · [项目结构](#项目结构) · [环境要求](#windows-环境要求) · [快速开始](#快速开始) · [常用开发命令](#常用开发命令) · [AI 对话与 Agent](#ai-对话与-agent) · [数据与安全](#数据与安全) · [当前限制](#当前限制) · [路线图](#路线图) · [贡献](#贡献) · [许可证](#许可证)
 
 ## 简介
 
@@ -51,6 +56,11 @@ YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页�
 YBox/
 ├── package.json                             # Tauri CLI 与仓库级启动、构建、测试命令
 ├── package-lock.json                        # 根目录 npm 依赖锁定文件
+├── LICENSE                                  # MIT 许可证
+├── CONTRIBUTING.md                          # 贡献指南
+├── SECURITY.md                              # 安全策略与漏洞报告方式
+├── CHANGELOG.md                             # 版本变更记录
+├── .github/                                 # CI 工作流、Issue/PR 模板与依赖更新配置
 ├── src-tauri/                               # Rust 后端与桌面应用配置
 │   ├── Cargo.toml                           # Rust 依赖、编译配置与应用版本
 │   ├── Cargo.lock                           # Rust 依赖锁定文件
@@ -234,6 +244,8 @@ npm run build
 
 构建产物位于 `src-tauri/target/release/bundle/nsis/`。当前 `tauri.conf.json` 的 Windows 打包目标是 NSIS；macOS 图标资源已提供，但未配置 macOS 签名与发布流程。
 
+GitHub Actions 会在 push 和 Pull Request 时运行 `npm run check`（类型检查、Vitest 前端测试与 Cargo 测试）。需要 WSL Docker、MySQL、Redis 或外网的实机冒烟测试在 `.github/workflows/smoke.yml` 中通过手动触发，使用带 `live-tests` feature 的自托管 Windows runner 执行。
+
 ## 常用开发命令
 
 ```powershell
@@ -306,3 +318,11 @@ npm run icons              # 重新生成 Tauri 图标
 4. 实现 SSH 隧道和规划中的数据库类型，增加结构对比、数据库迁移、备份恢复和导入向导。
 5. 扩展 ER 图布局算法与大规模对象渲染性能。
 6. 完善 macOS/Linux 打包、自动更新和崩溃诊断。
+
+## 贡献
+
+欢迎提交 Issue 和 Pull Request。开始前请阅读 [贡献指南](CONTRIBUTING.md)，了解分支、提交信息、测试命令与 Pull Request 约定；安全问题请按 [安全策略](SECURITY.md) 私密报告，不要公开披露漏洞细节。完整的版本变更见 [更新日志](CHANGELOG.md)。
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/yanjunxian666-cell/YBox/security/advisories/new
+    about: 请通过私密安全通告报告漏洞，不要公开提交 Issue。
+  - name: 使用指南
+    url: https://github.com/yanjunxian666-cell/YBox/blob/master/docs/USER_GUIDE.md
+    about: 查看各模块的操作说明和已知限制。
+  - name: 架构说明
+    url: https://github.com/yanjunxian666-cell/YBox/blob/master/docs/ARCHITECTURE.md
+    about: 了解模块边界、数据存储与扩展方式。
