@@ -6,7 +6,7 @@ import { runAgent, type AgentControl, type AgentRun } from "./agent";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/services/tauri", () => ({
-  api: { listSessions: vi.fn(), listTables: vi.fn(), cancelQuery: vi.fn() },
+  api: { listSessions: vi.fn(), listTables: vi.fn(), getTableMetadata: vi.fn(), cancelQuery: vi.fn() },
 }));
 
 const config = configFor("deepseek");
@@ -219,13 +219,14 @@ it("includes compact app context and aborts pending app actions promptly", async
   expect(payload.context).toMatchObject({ section: "database", target: { name: "local", dialect: "sqlite" } });
 });
 
-it("blocks repeated read-only app calls and keeps truncated previews as valid JSON", async () => {
+it("reuses repeated read-only app calls and keeps truncated previews as valid JSON", async () => {
   const control: AgentControl = { run: vi.fn(async () => ({ ok: true })) };
   send.mockResolvedValueOnce('{"tool":"app","action":"state"}').mockResolvedValueOnce('{"tool":"app","action":"state"}').mockResolvedValueOnce(done);
   expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(1);
-  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同只读操作");
+  const reused = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(reused.action).toContain("复用");
+  expect(reused.result).toMatchObject({ cached: true });
 
   vi.mocked(invoke).mockResolvedValueOnce("x".repeat(5000));
   send.mockResolvedValueOnce('{"tool":"system","command":"disk"}').mockResolvedValueOnce(done);
@@ -306,11 +307,12 @@ it("treats reordered read-only app arguments as the same operation", async () =>
     .mockResolvedValueOnce(done);
   expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(1);
-  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同只读操作");
+  const reused = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(reused.action).toContain("复用");
+  expect(reused.result).toMatchObject({ cached: true });
 });
 
-it("blocks a repeated system diagnostic", async () => {
+it("reuses a repeated system diagnostic", async () => {
   send
     .mockResolvedValueOnce('{"tool":"system","command":"memory"}')
     .mockResolvedValueOnce('{"tool":"system","command":"MEMORY"}')
@@ -318,8 +320,9 @@ it("blocks a repeated system diagnostic", async () => {
   vi.mocked(invoke).mockResolvedValueOnce("1024");
   expect(await runAgent(config, "内存", run)).toBe("完成");
   expect(invoke).toHaveBeenCalledTimes(1);
-  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
-  expect(duplicate.result).toContain("相同只读操作");
+  const reused = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(reused.action).toContain("复用");
+  expect(reused.result).toMatchObject({ cached: true });
 });
 
 it("includes bounded follow-up history in the agent payload", async () => {
@@ -362,7 +365,7 @@ it("compacts long CJK step history by UTF-8 bytes", async () => {
   expect(size(afterCompaction.result)).toBeLessThan(1000);
 });
 
-it("blocks an earlier read after another read-only step", async () => {
+it("reuses an earlier read after another read-only step", async () => {
   const control: AgentControl = { run: vi.fn(async () => ({ ok: true })) };
   send
     .mockResolvedValueOnce('{"tool":"app","action":"state"}')
@@ -373,8 +376,40 @@ it("blocks an earlier read after another read-only step", async () => {
   expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledTimes(1);
-  const skipped = JSON.parse(send.mock.calls[3][1][0].content).steps[2];
-  expect(skipped.result).toContain("相同只读操作");
+  const reused = JSON.parse(send.mock.calls[3][1][0].content).steps[2];
+  expect(reused.action).toContain("复用");
+  expect(reused.result).toMatchObject({ cached: true });
+});
+
+it("runs every call of a batched round and records each step", async () => {
+  send
+    .mockResolvedValueOnce(JSON.stringify([
+      { tool: "tables" },
+      { tool: "columns", table: "items" },
+    ]))
+    .mockResolvedValueOnce(done);
+  vi.mocked(api.listTables).mockResolvedValue([{ name: "items", kind: "table", comment: "private" }]);
+  vi.mocked(api.getTableMetadata).mockResolvedValue({
+    columns: [{ name: "id", data_type: "int", primary_key: true }],
+  } as never);
+  expect(await runAgent(config, "查看结构", run)).toBe("完成");
+  expect(api.listTables).toHaveBeenCalledTimes(1);
+  expect(api.getTableMetadata).toHaveBeenCalledTimes(1);
+  const payload = JSON.parse(send.mock.calls[1][1][0].content);
+  expect(payload.steps).toHaveLength(2);
+  expect(payload.steps[0].action).toBe("查看表名");
+  expect(payload.steps[1].action).toContain("items");
+  expect(payload.remaining_steps).toBe(10);
+});
+
+it("stops at the first finish call inside a batched round", async () => {
+  send.mockResolvedValueOnce(JSON.stringify([
+    { tool: "system", command: "time" },
+    { tool: "finish", answer: "已经完成" },
+  ]));
+  vi.mocked(invoke).mockResolvedValueOnce("12:00");
+  expect(await runAgent(config, "时间", run)).toBe("已经完成");
+  expect(invoke).toHaveBeenCalledTimes(1);
 });
 
 it("allows the same read again after a mutating action", async () => {

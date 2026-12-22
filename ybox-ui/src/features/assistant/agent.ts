@@ -129,10 +129,27 @@ function parseObject(candidate: string): Record<string, unknown> | null {
   return null;
 }
 
-// Find the first complete balanced JSON object in prose, ignoring braces inside strings.
-function extractObject(text: string) {
+// Accept a single directive object or an array of directives as a whole document.
+function parseDirectives(candidate: string): Record<string, unknown>[] | null {
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (Array.isArray(parsed)) {
+      const items = parsed.filter((item): item is Record<string, unknown> =>
+        !!item && typeof item === "object" && !Array.isArray(item));
+      return items.length ? items : null;
+    }
+    if (parsed && typeof parsed === "object") return [parsed as Record<string, unknown>];
+  } catch {
+    // Try another candidate.
+  }
+  return null;
+}
+
+// Collect every balanced {...} or [...] block in prose, ignoring braces inside strings.
+function balancedSlices(text: string, open: string, close: string) {
+  const slices: string[] = [];
   for (let start = 0; start < text.length; start++) {
-    if (text[start] !== "{") continue;
+    if (text[start] !== open) continue;
     let depth = 0;
     let inString = false;
     let escaped = false;
@@ -145,27 +162,38 @@ function extractObject(text: string) {
         continue;
       }
       if (char === "\"") inString = true;
-      else if (char === "{") depth += 1;
-      else if (char === "}" && --depth === 0) {
-        const parsed = parseObject(text.slice(start, index + 1));
-        if (parsed) return parsed;
-        break;
+      else if (char === open) depth += 1;
+      else if (char === close) {
+        depth -= 1;
+        if (depth === 0) {
+          slices.push(text.slice(start, index + 1));
+          break;
+        }
       }
     }
   }
-  return null;
+  return slices;
 }
 
-function parseProposal(raw: string): Record<string, unknown> {
+function parseProposals(raw: string): Record<string, unknown>[] {
   const text = raw.trim();
   const unfenced = text.replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/i, "");
-  for (const attempt of new Set([text, unfenced])) {
-    const parsed = parseObject(attempt);
+  const attempts = [...new Set([text, unfenced])];
+  for (const attempt of attempts) {
+    const parsed = parseDirectives(attempt);
     if (parsed) return parsed;
   }
-  const extracted = extractObject(text) ?? extractObject(unfenced);
-  if (extracted) return extracted;
-  throw new Error("模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象");
+  for (const attempt of attempts) {
+    for (const slice of balancedSlices(attempt, "[", "]")) {
+      const parsed = parseDirectives(slice);
+      if (parsed) return parsed;
+    }
+    for (const slice of balancedSlices(attempt, "{", "}")) {
+      const parsed = parseObject(slice);
+      if (parsed) return [parsed];
+    }
+  }
+  throw new Error("模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象或 JSON 数组");
 }
 
 function resultText(result: unknown) {
@@ -178,6 +206,15 @@ function structuredResult(text: string): unknown {
     return JSON.parse(text) as unknown;
   } catch {
     return text;
+  }
+}
+
+// A repeated read-only call reuses the previous payload instead of spending another round trip.
+function reusedResult(cached: string) {
+  try {
+    return JSON.stringify({ cached: true, result: JSON.parse(cached) });
+  } catch {
+    return JSON.stringify({ cached: true, result: cached });
   }
 }
 
@@ -379,9 +416,11 @@ export async function runAgent(
   const { target, signal, log } = run;
   const steps: Step[] = [];
   const executed = new Set<string>();
-  const seenReads = new Set<string>();
+  const readCache = new Map<string, string>();
   const boundedHistory = compactHistory(history);
-  for (let i = 0; i <= MAX_STEPS; i++) {
+  let usedSteps = 0;
+  for (let round = 0; round <= MAX_STEPS; round++) {
+    if (usedSteps >= MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
     signal.throwIfAborted();
     const currentTarget = run.control?.getTarget?.() ?? target;
     const context = run.control?.getContext?.() ?? null;
@@ -390,7 +429,7 @@ export async function runAgent(
       dialect: currentTarget?.dialect ?? null,
       ...(boundedHistory.length ? { history: boundedHistory } : {}),
       context,
-      remaining_steps: MAX_STEPS - i,
+      remaining_steps: MAX_STEPS - usedSteps,
       steps: compactSteps(steps),
     });
     const requestId = crypto.randomUUID();
@@ -410,11 +449,11 @@ export async function runAgent(
       signal.removeEventListener("abort", cancel);
     }
     signal.throwIfAborted();
-    let proposal: Record<string, unknown>;
+    let proposals: Record<string, unknown>[];
     try {
-      proposal = parseProposal(raw);
+      proposals = parseProposals(raw);
     } catch (error) {
-      if (i === MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
+      usedSteps += 1;
       const action = "解析模型指令";
       log(action);
       const result = `错误：${message(error)}`;
@@ -422,33 +461,39 @@ export async function runAgent(
       steps.push({ action, result });
       continue;
     }
-    if (typeof proposal.tool === "string") proposal.tool = proposal.tool.trim().toLowerCase();
-    if (typeof proposal.action === "string") proposal.action = proposal.action.trim().toLowerCase();
-    const { tool, answer } = proposal;
-    if (tool === "finish" && typeof answer === "string" && answer.trim()) return answer;
-    if (i === MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
-    const action = describe(tool, proposal);
-    log(action);
-    const signature = readSignature(tool, proposal);
-    let result: string;
-    if (signature && seenReads.has(signature)) {
-      result = "错误：已执行过相同只读操作，请直接使用之前的结果或 finish";
-    } else {
-      try {
-        result = await runTool(tool, proposal, run, executed);
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) throw error;
-        result = `错误：${message(error)}`;
+    // A round may carry several independent calls; they run in order and share the step budget.
+    for (const proposal of proposals) {
+      if (typeof proposal.tool === "string") proposal.tool = proposal.tool.trim().toLowerCase();
+      if (typeof proposal.action === "string") proposal.action = proposal.action.trim().toLowerCase();
+      const { tool, answer } = proposal;
+      if (tool === "finish" && typeof answer === "string" && answer.trim()) return answer;
+      if (usedSteps >= MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
+      usedSteps += 1;
+      const baseAction = describe(tool, proposal);
+      const signature = readSignature(tool, proposal);
+      const cached = signature ? readCache.get(signature) : undefined;
+      const action = cached === undefined ? baseAction : `${baseAction} · 复用上次结果`;
+      log(action);
+      let result: string;
+      if (cached !== undefined) {
+        result = reusedResult(cached);
+      } else {
+        try {
+          result = await runTool(tool, proposal, run, executed);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) throw error;
+          result = `错误：${message(error)}`;
+        }
+        if (!result.startsWith("错误：")) {
+          if (signature) readCache.set(signature, result);
+          else readCache.clear();
+        }
       }
-      if (!result.startsWith("错误：")) {
-        if (signature) seenReads.add(signature);
-        else seenReads.clear();
-      }
+      signal.throwIfAborted();
+      log(tracePreview(result));
+      steps.push({ action, result: structuredResult(result) });
     }
-    signal.throwIfAborted();
-    log(tracePreview(result));
-    steps.push({ action, result: structuredResult(result) });
   }
   throw new Error("Agent 已停止");
 }
