@@ -20,6 +20,11 @@ export interface AgentConfirmation {
   confirmText?: string;
 }
 
+export interface AgentHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface AgentContext {
   section?: string;
   views?: Record<string, string>;
@@ -49,9 +54,13 @@ export interface AgentRun {
   confirmSql?: (sql: string) => Promise<boolean>;
   /** Resolve with false to reject a risky app action before it executes. */
   confirmAction?: (request: AgentConfirmation) => Promise<boolean>;
+  /** Live reasoning deltas from the current model round; transient and not persisted. */
+  onReasoning?: (delta: string) => void;
 }
 
 const MAX_STEPS = 12;
+const MAX_STEP_BYTES = 32_000;
+const textEncoder = new TextEncoder();
 
 interface Step {
   action: string;
@@ -67,6 +76,10 @@ export function targetLabel(target?: Target) {
 
 function message(error: unknown) {
   return errorMessage(error);
+}
+
+function utf8Bytes(text: string) {
+  return textEncoder.encode(text).length;
 }
 
 function clip(text: string, limit: number) {
@@ -106,38 +119,90 @@ function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+function parseObject(candidate: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // Try another candidate.
+  }
+  return null;
+}
+
+// Find the first complete balanced JSON object in prose, ignoring braces inside strings.
+function extractObject(text: string) {
+  for (let start = 0; start < text.length; start++) {
+    if (text[start] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index++) {
+      const char = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === "\"") inString = false;
+        continue;
+      }
+      if (char === "\"") inString = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}" && --depth === 0) {
+        const parsed = parseObject(text.slice(start, index + 1));
+        if (parsed) return parsed;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
 function parseProposal(raw: string): Record<string, unknown> {
   const text = raw.trim();
-  const attempts = [text, text.replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/i, "")];
-  for (const attempt of attempts) {
-    try {
-      const parsed = JSON.parse(attempt);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch {
-      // Try the next representation.
-    }
+  const unfenced = text.replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/i, "");
+  for (const attempt of new Set([text, unfenced])) {
+    const parsed = parseObject(attempt);
+    if (parsed) return parsed;
   }
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    try {
-      const parsed = JSON.parse(text.slice(start, end + 1));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch {
-      // Fall through to the shared error.
-    }
-  }
-  throw new Error("模型未返回有效的 Agent 指令，已停止后续操作");
+  const extracted = extractObject(text) ?? extractObject(unfenced);
+  if (extracted) return extracted;
+  throw new Error("模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象");
 }
 
 // Keep older step results small so long runs stay within the backend message limit.
 function compactSteps(steps: Step[]) {
-  if (JSON.stringify(steps).length <= 32_000) return steps;
-  return steps.map((step, index) => {
+  const compact = (scale: number) => steps.map((step, index) => {
     const fromEnd = steps.length - 1 - index;
-    const max = fromEnd === 0 ? 3000 : fromEnd <= 2 ? 1200 : 600;
-    return { action: clip(step.action, 300), result: clip(step.result, max) };
+    const base = fromEnd === 0 ? 3000 : fromEnd <= 2 ? 1200 : 600;
+    return {
+      action: clip(step.action, 300),
+      result: clip(step.result, Math.max(160, Math.floor(base * scale))),
+    };
   });
+  if (utf8Bytes(JSON.stringify(steps)) <= MAX_STEP_BYTES) return steps;
+  let scaled = compact(1);
+  for (let scale = 0.75; utf8Bytes(JSON.stringify(scaled)) > MAX_STEP_BYTES && scale >= 0.25; scale *= 0.75) {
+    scaled = compact(scale);
+  }
+  return scaled;
+}
+
+function compactHistory(history: AgentHistoryMessage[]) {
+  return history.slice(-10).flatMap((item) => {
+    const content = typeof item.content === "string" ? clip(item.content.trim(), 1200) : "";
+    if (!content) return [];
+    return [{ role: item.role === "assistant" ? "assistant" as const : "user" as const, content }];
+  });
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
 }
 
 const readOnlyAppActions = new Set([
@@ -149,9 +214,15 @@ const readOnlyAppActions = new Set([
 
 function readSignature(tool: unknown, proposal: Record<string, unknown>) {
   if (tool === "app" && typeof proposal.action === "string" && readOnlyAppActions.has(proposal.action)) {
-    return JSON.stringify(proposal);
+    return stableStringify(proposal);
   }
-  if (tool === "tables" || tool === "columns") return JSON.stringify([tool, proposal.table ?? ""]);
+  if (tool === "tables" || tool === "columns") {
+    return JSON.stringify([tool, typeof proposal.table === "string" ? proposal.table.trim() : proposal.table ?? ""]);
+  }
+  if (tool === "system") {
+    const command = typeof proposal.command === "string" ? proposal.command.trim().toLowerCase() : proposal.command;
+    return JSON.stringify([tool, command ?? ""]);
+  }
   return "";
 }
 
@@ -280,27 +351,58 @@ async function runTool(
   throw new Error("未识别的工具或参数");
 }
 
-export async function runAgent(config: AssistantConfig, task: string, run: AgentRun) {
+export async function runAgent(
+  config: AssistantConfig,
+  task: string,
+  run: AgentRun,
+  history: AgentHistoryMessage[] = [],
+) {
   const { target, signal, log } = run;
   const steps: Step[] = [];
   const executed = new Set<string>();
+  const boundedHistory = compactHistory(history);
   let previousReadSignature = "";
   for (let i = 0; i <= MAX_STEPS; i++) {
     signal.throwIfAborted();
     const currentTarget = run.control?.getTarget?.() ?? target;
     const context = run.control?.getContext?.() ?? null;
-    const content = JSON.stringify({ task, dialect: currentTarget?.dialect ?? null, context, remaining_steps: MAX_STEPS - i, steps: compactSteps(steps) });
+    const content = JSON.stringify({
+      task,
+      dialect: currentTarget?.dialect ?? null,
+      ...(boundedHistory.length ? { history: boundedHistory } : {}),
+      context,
+      remaining_steps: MAX_STEPS - i,
+      steps: compactSteps(steps),
+    });
     const requestId = crypto.randomUUID();
     const cancel = () => { void assistantApi.cancel(requestId).catch(() => undefined); };
     signal.addEventListener("abort", cancel, { once: true });
     let raw: string;
     try {
-      raw = await assistantApi.send(config, [{ role: "user", content }], true, requestId);
+      raw = await assistantApi.send(
+        config,
+        [{ role: "user", content }],
+        true,
+        requestId,
+        undefined,
+        (delta) => run.onReasoning?.(delta),
+      );
     } finally {
       signal.removeEventListener("abort", cancel);
     }
     signal.throwIfAborted();
-    const proposal = parseProposal(raw);
+    let proposal: Record<string, unknown>;
+    try {
+      proposal = parseProposal(raw);
+    } catch (error) {
+      if (i === MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
+      const action = "解析模型指令";
+      log(action);
+      const result = `错误：${message(error)}`;
+      log(tracePreview(result));
+      steps.push({ action, result });
+      continue;
+    }
     if (typeof proposal.tool === "string") proposal.tool = proposal.tool.trim().toLowerCase();
     if (typeof proposal.action === "string") proposal.action = proposal.action.trim().toLowerCase();
     const { tool, answer } = proposal;

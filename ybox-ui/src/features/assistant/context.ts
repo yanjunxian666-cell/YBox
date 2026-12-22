@@ -1,4 +1,33 @@
+import type { AgentHistoryMessage } from "./agent";
 import type { ChatMessage } from "./assistant-api";
+
+const AGENT_HISTORY_CHARS = 4_000;
+const AGENT_HISTORY_ENTRY_CHARS = 1_000;
+const AGENT_HISTORY_MESSAGES = 10;
+
+function clipEntry(text: string, limit: number) {
+  if (text.length <= limit) return text;
+  let end = Math.max(1, limit);
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end) + "…";
+}
+
+// Recent completed turns for Agent follow-ups; traces and reasoning are never included.
+export function recentAgentHistory(messages: ChatMessage[]): AgentHistoryMessage[] {
+  const selected: AgentHistoryMessage[] = [];
+  let used = 0;
+  for (let index = messages.length - 1; index >= 0 && selected.length < AGENT_HISTORY_MESSAGES; index -= 1) {
+    const message = messages[index];
+    const content = clipEntry(message.content.trim(), AGENT_HISTORY_ENTRY_CHARS);
+    if (!content) continue;
+    const cost = content.length + 16;
+    if (selected.length && used + cost > AGENT_HISTORY_CHARS) break;
+    selected.push({ role: message.role === "assistant" ? "assistant" : "user", content });
+    used += cost;
+  }
+  return selected.reverse();
+}
 
 // The backend reserves one of 32 slots for its system instructions.
 export function recentContext(messages: ChatMessage[]) {

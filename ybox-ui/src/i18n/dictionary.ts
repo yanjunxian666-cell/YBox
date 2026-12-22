@@ -1482,7 +1482,11 @@ export const en: Record<string, string> = {
   "已复制回复": "Reply copied",
   "重新生成回复": "Regenerate reply",
   "正在思考…": "Thinking…",
+  "思考过程": "Reasoning",
   "正在生成回复…": "Generating reply…",
+  "Agent 执行记录": "Agent run log",
+  "解析模型指令": "Parse model instruction",
+  "模型未返回有效的 Agent 指令，请仅返回一个 JSON 对象": "The model did not return a valid Agent directive; return one JSON object only",
   "Agent 处理中…": "Agent working…",
   "等待模型回复…": "Waiting for model response…",
   "停顿后自动写入文字": "Text is inserted after a pause",
@@ -2644,5 +2648,6 @@ export const enPatterns: TranslationPattern[] = [
   { pattern: /^SSH 未通过认证，请检查凭据和已知主机。(.*)$/, replace: (_, detail) => `SSH authentication failed. Check credentials and known_hosts. ${detail}` },
   { pattern: /^无法启动 (.+)，请检查安装和 PATH：(.+)$/, replace: (_, program, detail) => `Could not start ${program}. Check installation and PATH: ${detail}` },
   { pattern: /^(.+) 启动后退出（(.+)），请检查客户端配置并测试连接。$/, replace: (_, program, status) => `${program} exited after starting (${status}). Check the client configuration and test the connection.` },
+  { pattern: /^Agent 执行记录 · (\d+) 条$/, replace: (_, count) => `Agent run log · ${count} entries` },
   { pattern: /^(.+) · (.+)$/, replace: (_, a, b) => `${a} · ${b}` },
 ];

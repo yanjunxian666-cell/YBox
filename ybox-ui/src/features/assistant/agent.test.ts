@@ -150,7 +150,9 @@ it("cancels the in-flight model request when the task is aborted", async () => {
 });
 
 it("bounds autonomous diagnostic loops", async () => {
-  send.mockResolvedValue('{"tool":"system","command":"time"}');
+  const diagnostics = ["time", "os", "memory", "disk"];
+  let index = 0;
+  send.mockImplementation(async () => JSON.stringify({ tool: "system", command: diagnostics[index++ % diagnostics.length] }));
   vi.mocked(invoke).mockResolvedValue("12:00");
   await expect(runAgent(config, "时间", run)).rejects.toThrow("12 步");
   expect(invoke).toHaveBeenCalledTimes(12);
@@ -278,4 +280,83 @@ it("uses the dynamically resolved target after app actions", async () => {
   }));
   const next = JSON.parse(send.mock.calls[1][1][0].content);
   expect(next.dialect).toBe("sqlite");
+});
+
+it("returns a malformed directive to the model so it can recover", async () => {
+  send.mockResolvedValueOnce("这不是 JSON").mockResolvedValueOnce(done);
+  expect(await runAgent(config, "查询", run)).toBe("完成");
+  expect(send).toHaveBeenCalledTimes(2);
+  const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
+  expect(step.action).toBe("解析模型指令");
+  expect(step.result).toContain("有效");
+  expect(step.result).toContain("JSON");
+});
+
+it("extracts the first valid JSON object when prose contains braces or extra objects", async () => {
+  send.mockResolvedValueOnce('说明 {"broken": } 后面 {"tool":"finish","answer":"完成 {含大括号}"} 以及 {"extra":"ignored"}');
+  expect(await runAgent(config, "查询", run)).toBe("完成 {含大括号}");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("treats reordered read-only app arguments as the same operation", async () => {
+  const control: AgentControl = { run: vi.fn(async () => ({ ok: true })) };
+  send
+    .mockResolvedValueOnce('{"tool":"app","action":"state","x":1,"y":2}')
+    .mockResolvedValueOnce('{"y":2,"x":1,"action":"state","tool":"app"}')
+    .mockResolvedValueOnce(done);
+  expect(await runAgent(config, "状态", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledTimes(1);
+  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(duplicate.result).toContain("相同操作");
+});
+
+it("blocks a repeated system diagnostic", async () => {
+  send
+    .mockResolvedValueOnce('{"tool":"system","command":"memory"}')
+    .mockResolvedValueOnce('{"tool":"system","command":"MEMORY"}')
+    .mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce("1024");
+  expect(await runAgent(config, "内存", run)).toBe("完成");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const duplicate = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(duplicate.result).toContain("相同操作");
+});
+
+it("includes bounded follow-up history in the agent payload", async () => {
+  send.mockResolvedValueOnce(done);
+  await runAgent(config, "再按日期汇总", run, [
+    { role: "user", content: "查一下订单" },
+    { role: "assistant", content: "共有 3 条订单" },
+  ]);
+  const payload = JSON.parse(send.mock.calls[0][1][0].content);
+  expect(payload.history).toEqual([
+    { role: "user", content: "查一下订单" },
+    { role: "assistant", content: "共有 3 条订单" },
+  ]);
+});
+
+it("forwards streamed reasoning deltas from the current model round", async () => {
+  const onReasoning = vi.fn();
+  send.mockImplementationOnce(async (_config, _messages, _agent, _requestId, _onDelta, onReason) => {
+    onReason?.("先分析");
+    onReason?.("再执行");
+    return done;
+  });
+  expect(await runAgent(config, "分析", { ...run, onReasoning })).toBe("完成");
+  expect(onReasoning.mock.calls).toEqual([["先分析"], ["再执行"]]);
+});
+
+it("compacts long CJK step history by UTF-8 bytes", async () => {
+  send
+    .mockResolvedValueOnce('{"tool":"system","command":"memory"}')
+    .mockResolvedValueOnce('{"tool":"system","command":"disk"}')
+    .mockResolvedValueOnce('{"tool":"system","command":"time"}')
+    .mockResolvedValueOnce('{"tool":"system","command":"os"}')
+    .mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValue("内".repeat(3000));
+  expect(await runAgent(config, "诊断", run)).toBe("完成");
+  const beforeCompaction = JSON.parse(send.mock.calls[3][1][0].content).steps[0];
+  const afterCompaction = JSON.parse(send.mock.calls[4][1][0].content).steps[0];
+  expect(afterCompaction.result.length).toBeLessThan(beforeCompaction.result.length);
+  expect(afterCompaction.result.length).toBeLessThan(1000);
 });

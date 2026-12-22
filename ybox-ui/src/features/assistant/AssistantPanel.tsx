@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { recentContext } from "./context";
+import { recentAgentHistory, recentContext } from "./context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { runAgent, targetLabel, type AgentConfirmation, type AgentControl, type AgentRun, type Target } from "./agent";
 import {
@@ -434,7 +434,7 @@ export const useConversation = create<Conversation>((set, get) => ({
     };
     try {
       const reply = run && text
-        ? await runAgent(config, text, run)
+        ? await runAgent(config, text, run, recentAgentHistory(context.slice(0, -1)))
         : await assistantApi.send(config, recentContext(context), false, options?.requestId, onDelta, onReasoning);
       clearFlush();
       if (get().messages === context) {
@@ -541,6 +541,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
   const client = useQueryClient();
   const [enabled, setEnabled] = useState(readAgentMode);
   const [trace, setTrace] = useState<string[]>([]);
+  const [agentReasoning, setAgentReasoning] = useState("");
   const [runId, setRunId] = useState(0);
   const [pendingSql, setPendingSql] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<AgentConfirmation | null>(null);
@@ -600,6 +601,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
     draftRef.current = "";
     setEditingIndex(null);
     setTrace([]);
+    setAgentReasoning("");
     setModelMenuOpen(false);
     setMenuPos(null);
     setVoiceState({ status: "idle", seconds: 0, level: 0, pendingSegments: 0 });
@@ -612,7 +614,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
     if (!stickToBottom.current) return;
     const container = scrollContainer.current;
     if (container) container.scrollTop = container.scrollHeight;
-  }, [messages, pending, streaming, streamingReasoning, error, stopped, trace, pendingSql]);
+  }, [messages, pending, streaming, streamingReasoning, error, stopped, trace, agentReasoning, pendingSql]);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -770,6 +772,29 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
       setRunId((id) => id + 1);
       const lines = [targetLabel(target)];
       setTrace(lines);
+      setAgentReasoning("");
+      let reasoning = "";
+      let reasoningTimer: number | undefined;
+      const clearReasoningTimer = () => {
+        if (reasoningTimer !== undefined) {
+          window.clearTimeout(reasoningTimer);
+          reasoningTimer = undefined;
+        }
+      };
+      const resetReasoning = () => {
+        clearReasoningTimer();
+        reasoning = "";
+        setAgentReasoning("");
+      };
+      const appendReasoning = (delta: string) => {
+        if (!delta || abort.signal.aborted) return;
+        reasoning += delta;
+        if (reasoningTimer !== undefined) return;
+        reasoningTimer = window.setTimeout(() => {
+          reasoningTimer = undefined;
+          setAgentReasoning(reasoning);
+        }, 40);
+      };
       const run: AgentRun = {
         target,
         control,
@@ -777,8 +802,10 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
         trace: lines,
         confirmSql: (sql) => confirmAgentSql(sql, abort.signal),
         confirmAction: (request) => confirmAgentAction(request, abort.signal),
+        onReasoning: appendReasoning,
         log: line => {
           if (abort.signal.aborted) return;
+          resetReasoning();
           lines.push(line);
           setTrace([...lines]);
         },
@@ -792,13 +819,18 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
         ? conversation.edit(configured, editIndex, text, run)
         : conversation.send(configured, text, run);
       void pendingEdit.then((done) => {
+        resetReasoning();
         // The finished run is rendered inside its reply, so drop the live copy.
         if (done) setTrace([]);
-      }).finally(() => finishRequest(abort));
+      }).finally(() => {
+        clearReasoningTimer();
+        finishRequest(abort);
+      });
       return;
     }
     const abort = beginRequest();
     setTrace([]);
+    setAgentReasoning("");
     const requestId = crypto.randomUUID();
     const pendingSend = editIndex !== null
       ? conversation.edit(configured, editIndex, text, undefined, { requestId, signal: abort.signal })
@@ -1066,7 +1098,7 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
                     <MessageContent content={message.content} />
                     {message.trace?.length ? (
                       <details className="mt-2 border-t border-border/70 pt-2 text-caption">
-                        <summary className="cursor-pointer select-none text-muted-foreground">Agent 执行记录 · {message.trace.length} 条</summary>
+                        <summary className="cursor-pointer select-none text-muted-foreground">{`Agent 执行记录 · ${message.trace.length} 条`}</summary>
                         <TraceLines lines={message.trace} />
                       </details>
                     ) : null}
@@ -1132,6 +1164,14 @@ export function AssistantPanel({ onConfigure, onClose, target, control, active =
                 <div className="flex items-center gap-1.5 px-1 pb-1 text-caption font-medium text-muted-foreground">
                   <Sparkles className="size-3.5 text-primary" />Agent 执行记录
                 </div>
+                {agentReasoning && (
+                  <details open className="mx-1 mb-1.5 rounded-lg border border-border/70 bg-panel/60 px-2.5 py-1.5 text-caption">
+                    <summary className="flex cursor-pointer select-none items-center gap-1.5 font-medium text-muted-foreground">
+                      <Brain className="size-3.5" />思考过程
+                    </summary>
+                    <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words leading-5 text-muted-foreground">{agentReasoning}</p>
+                  </details>
+                )}
                 <div className="max-h-48 overflow-auto"><TraceLines lines={trace} /></div>
               </div>
             )}

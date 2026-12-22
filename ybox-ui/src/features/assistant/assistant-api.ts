@@ -102,7 +102,7 @@ export const assistantApi = {
     onReasoning?: (delta: string) => void,
   ) => {
     const unlisteners: Array<() => void> = [];
-    if (requestId && !agent) {
+    if (requestId) {
       if (onDelta) {
         try {
           unlisteners.push(await listen<ChatDeltaEvent>("ai-chat-delta", (event) => {

@@ -342,4 +342,56 @@ describe("AssistantPanel", () => {
     await user.click(screen.getByRole("button", { name: "Agent · 自动" }));
     expect(localStorage.getItem("ybox.assistant.agent")).toBe("0");
   });
+
+  it("Agent 追问时携带之前的对话文本但不含执行记录", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("ybox.assistant.agent", "1");
+    vi.mocked(runAgent)
+      .mockImplementationOnce(async (_config, _task, run) => {
+        run.trace.push("SQL · select 1");
+        return "第一次已完成";
+      })
+      .mockResolvedValueOnce("第二次已完成");
+    renderPanel();
+    const input = screen.getByRole("textbox", { name: "给 AI 的消息" });
+    await user.type(input, "查询订单");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("第一次已完成")).toBeInTheDocument();
+    await waitFor(() => expect(runAgent).toHaveBeenCalledTimes(1));
+
+    await user.type(input, "再按日期汇总");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("第二次已完成")).toBeInTheDocument();
+    await waitFor(() => expect(runAgent).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(runAgent).mock.calls[1][3]).toEqual([
+      { role: "user", content: "查询订单" },
+      { role: "assistant", content: "第一次已完成" },
+    ]);
+  });
+
+  it("Agent 流式展示当前轮思考过程并在执行步骤时清除", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("ybox.assistant.agent", "1");
+    let pushReasoning: ((delta: string) => void) | undefined;
+    let logStep: ((line: string) => void) | undefined;
+    let resolveRun: ((text: string) => void) | undefined;
+    vi.mocked(runAgent).mockImplementation((_config, _task, run) => {
+      pushReasoning = run.onReasoning;
+      logStep = run.log;
+      return new Promise<string>((resolve) => { resolveRun = resolve; });
+    });
+    renderPanel();
+    await user.type(screen.getByRole("textbox", { name: "给 AI 的消息" }), "检查数据库");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pushReasoning).toBeTypeOf("function"));
+    expect(screen.getByText("Agent 执行记录")).toBeInTheDocument();
+
+    act(() => { pushReasoning?.("先查看连接状态"); });
+    expect(await screen.findByText("先查看连接状态")).toBeInTheDocument();
+    act(() => { logStep?.("应用操作 · connections.list"); });
+    await waitFor(() => expect(screen.queryByText("先查看连接状态")).not.toBeInTheDocument());
+
+    act(() => { resolveRun?.("检查完成"); });
+    expect(await screen.findByText("检查完成")).toBeInTheDocument();
+  });
 });
