@@ -10,8 +10,9 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
+import { readAppSection, writeAppSection } from "@/services/app-storage";
 import { useWorkspace } from "@/stores/workspace";
 import { requiresAgentSqlConfirmation } from "@/features/sql-workspace/sql-utils";
 import { VoiceInputButton, formatVoiceClock, type VoiceInputControls, type VoiceInputState } from "./VoiceInputButton";
@@ -45,22 +46,13 @@ function conversationScope(config: AssistantConfig) {
   return JSON.stringify([config.provider, config.baseUrl]);
 }
 
-const agentModeKey = "ybox.assistant.agent";
-
 function readAgentMode() {
-  try {
-    return localStorage.getItem(agentModeKey) === "1";
-  } catch {
-    return false;
-  }
+  const value = readAppSection<unknown>("agent_mode", 0);
+  return value === 1 || value === true;
 }
 
 function writeAgentMode(enabled: boolean) {
-  try {
-    localStorage.setItem(agentModeKey, enabled ? "1" : "0");
-  } catch {
-    // 偏好写入失败时仅保留当前会话状态。
-  }
+  void writeAppSection("agent_mode", enabled ? 1 : 0);
 }
 
 const reasoningOptions: { value: ReasoningEffort | "default"; label: string }[] = [
@@ -111,7 +103,7 @@ async function copyText(text: string, successMessage: string) {
     await navigator.clipboard.writeText(text);
     toast.success(successMessage);
   } catch (error) {
-    toast.error("复制失败", { description: error instanceof Error ? error.message : String(error) });
+    toast.error("复制失败", { description: errorMessage(error) });
   }
 }
 

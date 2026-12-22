@@ -1,7 +1,7 @@
 import { Activity, ClipboardList, Copy, Download, Play, Search, Send, Square, Trash2, X } from "lucide-react";
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
-import { cn, downloadFile } from "@/lib/utils";
+import { cn, downloadFile, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { EmptyPanel, HeadersTable, MethodLabel, PanelTabs, ResponsePanel } from "@/features/testing/request/RequestEditor";
@@ -158,7 +158,7 @@ export function CaptureWorkspace({ active, onToggle, entries, onClear, onReplay,
       onImport(parsed.entries);
       toast.success(`已导入 ${parsed.entries.length} 条抓包记录${parsed.skipped ? `，跳过 ${parsed.skipped} 条无效记录` : ""}`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(errorMessage(error));
     }
   };
 

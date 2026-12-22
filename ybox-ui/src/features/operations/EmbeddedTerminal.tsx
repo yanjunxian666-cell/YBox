@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Copy, Eraser, FolderOpen, Minus, Plus, RotateCw, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { useWorkspace } from "@/stores/workspace";
 import { reportFailure } from "./OperationsUi";
 import { terminal, type RemoteMode } from "./operations-api";
@@ -96,7 +96,7 @@ export default function EmbeddedTerminal({
         term.options.cursorBlink = false;
         setStatus(message);
         setEnded(true);
-        if (reason) setError(reason instanceof Error ? reason.message : String(reason));
+        if (reason) setError(errorMessage(reason));
       }
     };
     disconnect.current = () => finish("已断开");

@@ -1,17 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { portToolsApi, type ListeningPort } from "./port-tools-api";
 
 const commonPorts = [3000, 5173, 5174, 8080, 8000, 3306, 6379, 9000];
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function PortTool() {
   const [ports, setPorts] = useState<ListeningPort[]>([]);

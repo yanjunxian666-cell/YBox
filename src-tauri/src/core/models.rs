@@ -485,6 +485,9 @@ pub struct ExportRequest {
     #[serde(flatten)]
     pub data: TableDataRequest,
     pub format: String,
+    /// 可选：目标文件路径。提供时由后端直接写入文件，不回传大段内容。
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -492,4 +495,40 @@ pub struct ExportResult {
     pub filename: String,
     pub content: String,
     pub mime_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_session_info_with_frontend_field_names() {
+        let connected_at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let value = serde_json::to_value(SessionInfo {
+            connection_id: "c1".into(),
+            database: "main".into(),
+            active_database: "main".into(),
+            connected_databases: vec!["main".into()],
+            database_type: DatabaseType::Postgres,
+            connected_at,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "connection_id": "c1",
+                "database": "main",
+                "active_database": "main",
+                "connected_databases": ["main"],
+                "database_type": "postgres",
+                "connected_at": "2026-01-02T03:04:05Z"
+            })
+        );
+    }
 }

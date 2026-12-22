@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Database, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { api } from "@/services/tauri";
 import type { ColumnDefinition, SavedConnection } from "@/types/domain";
 import { Button } from "@/components/ui/Button";
@@ -137,7 +137,7 @@ export function CreateTableDialog({
       onOpenChange(false);
       onCreated(table.trim());
     } catch (error) {
-      toast.error("创建数据表失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("创建数据表失败", { description: errorMessage(error) });
     } finally {
       setSaving(false);
     }

@@ -605,4 +605,35 @@ mod tests {
         assert!(request_body(None, Some("invalid base64".into())).is_err());
         assert!(request_body(Some("text".into()), Some("AA==".into())).is_err());
     }
+
+    #[test]
+    fn serializes_http_response_with_frontend_field_names() {
+        let value = serde_json::to_value(HttpResponse {
+            status: 204,
+            status_text: "No Content".into(),
+            http_version: "HTTP/1.1".into(),
+            headers: vec![HttpHeader {
+                name: "content-type".into(),
+                value: "application/json".into(),
+            }],
+            body: String::new(),
+            bytes_received: 0,
+            truncated: false,
+            duration_ms: 12,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "status": 204,
+                "status_text": "No Content",
+                "http_version": "HTTP/1.1",
+                "headers": [{"name": "content-type", "value": "application/json"}],
+                "body": "",
+                "bytes_received": 0,
+                "truncated": false,
+                "duration_ms": 12
+            })
+        );
+    }
 }

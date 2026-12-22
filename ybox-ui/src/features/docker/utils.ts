@@ -55,9 +55,7 @@ export function shortId(id: string, length = 12) {
   return value.slice(0, length);
 }
 
-export function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
+export { errorMessage as errorText } from "@/lib/utils";
 
 export function copyText(value: string, message: string) {
   void navigator.clipboard.writeText(value).then(

@@ -25,7 +25,7 @@ import { toast } from "sonner";
 import { api } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type { SavedConnection, SessionInfo, TableSummary } from "@/types/domain";
-import { cn, formatBytes } from "@/lib/utils";
+import { cn, formatBytes, errorMessage } from "@/lib/utils";
 import { CreateDatabaseDialog } from "@/features/database/CreateDatabaseDialog";
 
 const databaseMenuItem = "flex cursor-default select-none items-center gap-2 rounded px-2 py-1.5 text-xs outline-none data-[highlighted]:bg-muted data-[disabled]:opacity-45";
@@ -200,7 +200,7 @@ export function DatabaseTree({
       }
       return true;
     } catch (reason) {
-      toast.error(disconnect ? `无法断开 ${name}` : `无法连接 ${name}`, { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error(disconnect ? `无法断开 ${name}` : `无法连接 ${name}`, { description: errorMessage(reason) });
       return false;
     } finally {
       pendingChange.current = false;
@@ -531,7 +531,7 @@ function DatabaseNode({
           )}
           {tablesQuery.isError && (
             <div className="mx-1 my-1 rounded bg-danger-soft px-2 py-1.5 text-micro text-danger">
-              <p className="break-words">读取失败：{tablesQuery.error instanceof Error ? tablesQuery.error.message : String(tablesQuery.error)}</p>
+              <p className="break-words">读取失败：{errorMessage(tablesQuery.error)}</p>
               <button type="button" onClick={() => void tablesQuery.refetch()} className="ml-1 underline">重试</button>
             </div>
           )}

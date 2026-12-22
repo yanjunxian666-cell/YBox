@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { api, isTauri } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type { SavedConnection } from "@/types/domain";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 import { SqlConnectionList } from "./SqlConnectionList";
@@ -104,7 +104,7 @@ export function Sidebar({
   }, [reloadServers]);
 
   const { data: connections = [], isLoading } = useQuery({ queryKey: ["connections"], queryFn: api.listConnections, enabled: isTauri() });
-  const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000, enabled: isTauri() });
+  const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000, refetchIntervalInBackground: false, enabled: isTauri() });
   const redisStatus = useRedisStatus();
   const profiles = redisStatus.data?.profiles ?? [];
   const redisSession = redisStatus.data?.session;
@@ -215,7 +215,7 @@ export function Sidebar({
       if (activeConnectionId === connection.id) setConnection(null);
       toast.success(`已断开 ${connection.name}`);
     } catch (reason) {
-      toast.error("断开失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("断开失败", { description: errorMessage(reason) });
     }
   };
 

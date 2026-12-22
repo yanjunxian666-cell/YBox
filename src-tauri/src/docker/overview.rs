@@ -221,3 +221,55 @@ pub async fn docker_terminal_open(
     command.args(["exec", "-i", "-t", &container_id, &shell]);
     crate::operations::terminal::open_command(&terminals, id, command, cols, rows).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_overview_with_frontend_field_names() {
+        let value = serde_json::to_value(DockerOverview {
+            endpoint: "wsl://Ubuntu".into(),
+            source: "WSL 虚拟环境".into(),
+            transport: "wsl".into(),
+            server_version: "29.1.3".into(),
+            api_version: "1.52".into(),
+            os: "Ubuntu 22.04".into(),
+            os_type: "linux".into(),
+            architecture: "x86_64".into(),
+            kernel_version: "5.15".into(),
+            storage_driver: "overlay2".into(),
+            docker_root_dir: "/var/lib/docker".into(),
+            name: "ybox".into(),
+            cpus: 4,
+            memory_total: 8_589_934_592,
+            containers_total: 3,
+            containers_running: 1,
+            containers_paused: 0,
+            containers_stopped: 2,
+            images: 5,
+            volumes: 2,
+            networks: 4,
+        })
+        .unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), 21);
+        for key in [
+            "serverVersion",
+            "apiVersion",
+            "osType",
+            "kernelVersion",
+            "storageDriver",
+            "dockerRootDir",
+            "memoryTotal",
+            "containersTotal",
+            "containersRunning",
+            "containersPaused",
+            "containersStopped",
+        ] {
+            assert!(object.contains_key(key), "missing {key}");
+        }
+        assert_eq!(value["serverVersion"], "29.1.3");
+        assert_eq!(value["containersStopped"], 2);
+    }
+}

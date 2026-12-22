@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { Download, Minus, Plus, QrCode, RefreshCw } from "lucide-react";
 import QRCode from "qrcode";
@@ -75,7 +76,7 @@ export function QrCodeTool({ config, onConfigChange }: {
         (reason) => {
           if (cancelled) return;
           setPreview(null);
-          const message = reason instanceof Error ? reason.message : String(reason);
+          const message = errorMessage(reason);
           setError(/too (?:big|long)|amount of data|overflow/i.test(message)
             ? "内容过长，无法生成二维码；请缩短内容或降低纠错级别"
             : message);

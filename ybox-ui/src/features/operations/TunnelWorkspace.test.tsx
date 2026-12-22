@@ -11,17 +11,16 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("./operations-api", () => ({
   ops: { tunnels: vi.fn(), startTunnel: vi.fn(), stopTunnel: vi.fn() },
-  readSavedList: vi.fn(() => []),
 }));
 
 const server: SshEndpoint = { id: "s1", name: "生产服务器", host: "159.75.21.66", port: 22, username: "root" };
 const tunnel: Tunnel = { localPort: 9999, sshHost: "159.75.21.66", targetHost: "127.0.0.1", targetPort: 80 };
 
-function renderWorkspace(servers: SshEndpoint[] = [server]) {
+function renderWorkspace(servers: SshEndpoint[] = [server], visible = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   return render(
     <QueryClientProvider client={client}>
-      <TunnelWorkspace servers={servers} selectedId="" />
+      <TunnelWorkspace servers={servers} selectedId="" visible={visible} />
     </QueryClientProvider>,
   );
 }
@@ -120,5 +119,11 @@ describe("TunnelWorkspace", () => {
         description: "159.75.21.66 → 127.0.0.1:80",
       }),
     );
+  });
+
+  it("运维页不可见时暂停隧道轮询", async () => {
+    renderWorkspace([server], false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ops.tunnels).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Database, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { api } from "@/services/tauri";
 import type { SavedConnection } from "@/types/domain";
 import { Button } from "@/components/ui/Button";
@@ -101,7 +101,7 @@ export function CreateDatabaseDialog({
       onOpenChange(false);
       onCreated?.(trimmed);
     } catch (error) {
-      toast.error("创建数据库失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("创建数据库失败", { description: errorMessage(error) });
     } finally {
       setSaving(false);
     }

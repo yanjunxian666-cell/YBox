@@ -1,12 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { Database } from "lucide-react";
-import { api } from "@/services/tauri";
+import { api, isTauri } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import { cn } from "@/lib/utils";
 
 export function StatusBar() {
   const { activeConnectionId, database, schema } = useWorkspace();
-  const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: api.listSessions, refetchInterval: 15000 });
+  const { data: sessions = [] } = useQuery({
+    queryKey: ["sessions"],
+    queryFn: api.listSessions,
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
+    enabled: isTauri(),
+  });
   const session = sessions.find((item) => item.connection_id === activeConnectionId);
 
   return (

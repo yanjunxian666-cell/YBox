@@ -2,7 +2,7 @@ import { Check, Copy, LoaderCircle, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { ColumnInfo } from "@/types/domain";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Select, Textarea } from "@/components/ui/Input";
@@ -66,7 +66,7 @@ export function CellDetailDialog({
       await onSave(nullValue ? null : text);
       onClose();
     } catch (saveError) {
-      toast.error("保存失败", { description: saveError instanceof Error ? saveError.message : String(saveError) });
+      toast.error("保存失败", { description: errorMessage(saveError) });
     } finally {
       setSubmitting(false);
     }

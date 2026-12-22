@@ -2,7 +2,7 @@ import { KeyRound, LoaderCircle, Save } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { ColumnInfo } from "@/types/domain";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input, Select, Textarea } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
@@ -115,7 +115,7 @@ export function RowEditorDialog({
       }
       onClose();
     } catch (error) {
-      toast.error("保存失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("保存失败", { description: errorMessage(error) });
     } finally {
       setSubmitting(false);
     }

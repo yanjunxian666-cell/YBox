@@ -590,16 +590,91 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 100001) INSERT INTO numbers SELECT n FROM seq").execute(&pool).await.unwrap();
+        let data = request("conn", "numbers", 1);
         let result = crate::db::export_table(
-            &DatabasePool::Any(pool),
+            &DatabasePool::Any(pool.clone()),
             DatabaseType::Sqlite,
             &ExportRequest {
-                data: request("conn", "numbers", 1),
+                data: data.clone(),
                 format: "csv".into(),
+                path: None,
             },
         )
         .await;
         assert!(result.unwrap_err().to_string().contains("100,000"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("numbers.csv");
+        let result = crate::db::export_table(
+            &DatabasePool::Any(pool),
+            DatabaseType::Sqlite,
+            &ExportRequest {
+                data,
+                format: "csv".into(),
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("100,000"));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn writes_export_files_in_chunks_without_returning_content() {
+        let pool = pool().await;
+        sqlx::query("CREATE TABLE numbers (n INTEGER PRIMARY KEY, label TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO numbers VALUES (1, '=1'), (2, '\"quoted\"'), (3, NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let csv_path = directory.path().join("numbers.csv");
+        let csv = crate::db::export_table(
+            &DatabasePool::Any(pool.clone()),
+            DatabaseType::Sqlite,
+            &ExportRequest {
+                data: request("conn", "numbers", 1),
+                format: "csv".into(),
+                path: Some(csv_path.to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(csv.rows, Some(3));
+        assert!(csv.content.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&csv_path).unwrap(),
+            "n,label\n1,'=1\n2,\"\"\"quoted\"\"\"\n3,"
+        );
+
+        let json_path = directory.path().join("numbers.json");
+        let json = crate::db::export_table(
+            &DatabasePool::Any(pool),
+            DatabaseType::Sqlite,
+            &ExportRequest {
+                data: request("conn", "numbers", 1),
+                format: "json".into(),
+                path: Some(json_path.to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(json.rows, Some(3));
+        assert!(json.content.is_empty());
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(
+            exported,
+            serde_json::json!([
+                {"n": 1, "label": "=1"},
+                {"n": 2, "label": "\"quoted\""},
+                {"n": 3, "label": null}
+            ])
+        );
     }
 
     #[tokio::test]

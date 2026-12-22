@@ -201,6 +201,7 @@ mod tests {
             &ExportRequest {
                 data: request,
                 format: "json".into(),
+                path: None,
             },
         )
         .await

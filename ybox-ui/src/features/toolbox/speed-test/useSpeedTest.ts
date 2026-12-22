@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@/services/tauri";
@@ -202,7 +203,7 @@ export function useSpeedTest() {
     } catch (reason) {
       if (!current()) return;
       const label = { latency: "延迟", download: "下载", upload: "上传" }[run.stage];
-      setError(label + "测试失败，请检查网络或节点状态。" + (reason instanceof Error ? reason.message : String(reason)));
+      setError(label + "测试失败，请检查网络或节点状态。" + (errorMessage(reason)));
       setFailedStage(run.stage);
       setState("error");
     } finally {
@@ -275,7 +276,7 @@ export function useSpeedTest() {
     } catch (reason) {
       if (!current()) return;
       const label = { latency: "延迟", download: "下载", upload: "上传" }[run.stage];
-      setError(label + "测试失败，请检查网络或节点状态。" + (reason instanceof Error ? reason.message : String(reason)));
+      setError(label + "测试失败，请检查网络或节点状态。" + (errorMessage(reason)));
       setFailedStage(run.stage);
       setState("error");
     } finally {
@@ -288,4 +289,6 @@ export function useSpeedTest() {
 
   return { observeExit, settings, configure, round, rounds, resolved, contract, setContract, retried, measuredAt, node, lite, selectLite, previous, finishedAt, state, running, stopping, metrics, samples, view, setView, error, failedStage, selectNode, start, stop, retryFailedStage };
 }
+
+export type SpeedTestController = ReturnType<typeof useSpeedTest>;
 

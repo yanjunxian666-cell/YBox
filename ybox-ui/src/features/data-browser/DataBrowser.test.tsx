@@ -3,12 +3,14 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/services/tauri";
+import { api, pickExportPath } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type { ColumnInfo, TableDataResult, TableMetadata } from "@/types/domain";
 import { DataBrowser } from "./DataBrowser";
 
 vi.mock("@/services/tauri", () => ({
+  isTauri: () => true,
+  pickExportPath: vi.fn(),
   api: {
     getTableMetadata: vi.fn(),
     getTableData: vi.fn(),
@@ -118,5 +120,32 @@ describe("DataBrowser inline editing", () => {
 
     expect(screen.queryByText("1 处修改")).not.toBeInTheDocument();
     expect(screen.getByText("finance")).toBeInTheDocument();
+  });
+
+  it("exports to a chosen desktop file path instead of returning huge content", async () => {
+    const user = userEvent.setup();
+    vi.mocked(pickExportPath).mockResolvedValue("C:/tmp/sys_user.csv");
+    vi.mocked(api.exportData).mockResolvedValue({
+      filename: "sys_user.csv",
+      content: "",
+      mime_type: "text/csv",
+      path: "C:/tmp/sys_user.csv",
+      rows: 1,
+    });
+    renderBrowser();
+    await screen.findByText("finance");
+
+    await user.click(screen.getByRole("button", { name: "导出" }));
+    await user.click(screen.getByRole("button", { name: /CSV 表格文件/ }));
+
+    await waitFor(() => expect(api.exportData).toHaveBeenCalledWith(expect.objectContaining({
+      connection_id: "c1",
+      database: "catering_db",
+      table: "sys_user",
+      page: 1,
+      format: "csv",
+      path: "C:/tmp/sys_user.csv",
+    })));
+    expect(toast.success).toHaveBeenCalledWith("已导出全部筛选结果 · sys_user.csv", { description: "C:/tmp/sys_user.csv" });
   });
 });

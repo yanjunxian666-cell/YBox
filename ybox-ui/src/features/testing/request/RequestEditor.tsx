@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { cn, downloadFile } from "@/lib/utils";
+import { cn, downloadFile, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input, PasswordInput, Select, Textarea } from "@/components/ui/Input";
 import {
@@ -299,7 +299,7 @@ function BodyFileEditor({ file, onChange }: { file: RequestDraft["bodyFile"]; on
       const bodyFile = await loadBodyFile(selected);
       if (id === selectionId.current) onChange(bodyFile);
     } catch (reason) {
-      if (id === selectionId.current) setError(reason instanceof Error ? reason.message : String(reason));
+      if (id === selectionId.current) setError(errorMessage(reason));
     } finally {
       if (id === selectionId.current) setLoading(false);
     }

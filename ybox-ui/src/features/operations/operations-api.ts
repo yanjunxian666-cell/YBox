@@ -74,13 +74,3 @@ export const ops = {
     command<Tunnel>("start_ssh_tunnel", { endpoint, localPort, targetHost, targetPort }),
   stopTunnel: (localPort: number) => command<void>("stop_ssh_tunnel", { localPort }),
 };
-
-export function readSavedList<T>(key: string): T[] {
-  try {
-    const data: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    if (Array.isArray(data)) return data;
-  } catch {
-    // The next save can replace an unusable preference.
-  }
-  return [];
-}

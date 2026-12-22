@@ -25,7 +25,7 @@ import { RedisDialog } from "@/features/redis/RedisDialog";
 import type { HomeConnection, WorkbenchTarget } from "@/pages/HomePage";
 import type { Profile as ServerProfile } from "@/features/operations/profiles";
 import { createAgentControl } from "@/features/assistant/agent-control";
-import { cn, quoteIdent } from "@/lib/utils";
+import { cn, quoteIdent, errorMessage } from "@/lib/utils";
 import { useSuite } from "@/stores/suite";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -347,7 +347,7 @@ export function AppShell() {
         else openSql();
       }
     } catch (reason) {
-      toast.error("连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("连接失败", { description: errorMessage(reason) });
       throw reason;
     }
   }, [openSql, queryClient, rememberSession, selectSection]);
@@ -367,7 +367,7 @@ export function AppShell() {
       selectSection("database");
       openData(recent.table, recent.schema);
     } catch (reason) {
-      toast.error("无法打开最近访问的表", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("无法打开最近访问的表", { description: errorMessage(reason) });
     }
   }, [connections, openData, openDatabaseSession, selectSection]);
 
@@ -386,7 +386,7 @@ export function AppShell() {
       selectSection("database");
       openSql(entry.sql);
     } catch (reason) {
-      toast.error("无法打开历史 SQL", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("无法打开历史 SQL", { description: errorMessage(reason) });
     }
   }, [connections, openDatabaseSession, openSql, selectSection]);
 
@@ -446,7 +446,7 @@ export function AppShell() {
       const session = await invoke<RedisSession | null>("redis_open", { profile, password: null, clear: false, test: false });
       if (session) await openRedisSession(session);
     } catch (reason) {
-      toast.error("Redis 连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("Redis 连接失败", { description: errorMessage(reason) });
       throw reason;
     }
   }, [openRedisSession, queryClient]);
@@ -465,7 +465,7 @@ export function AppShell() {
       if (tab) workspace.closeTab(tab.id);
       toast.success(`已断开 ${profile.name}`);
     } catch (reason) {
-      toast.error("断开失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("断开失败", { description: errorMessage(reason) });
     }
   }, [queryClient]);
 
@@ -552,7 +552,7 @@ export function AppShell() {
       ));
       toast.success(`已切换数据库：${selectedDatabase}`);
     } catch (reason) {
-      toast.error("切换数据库失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("切换数据库失败", { description: errorMessage(reason) });
       throw reason;
     }
   }, [queryClient, rememberSession]);
@@ -572,7 +572,7 @@ export function AppShell() {
         current.setConnection(connectionId, selectedDatabase, tab.schema);
       }
     } catch (reason) {
-      toast.error("无法打开标签所在的数据库", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("无法打开标签所在的数据库", { description: errorMessage(reason) });
     } finally {
       setSwitchingScope(false);
     }

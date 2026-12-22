@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Copy, Download, Gauge, LoaderCircle, Play, Square, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { cn, downloadFile } from "@/lib/utils";
+import { cn, downloadFile, errorMessage } from "@/lib/utils";
 import { isTauri } from "@/services/tauri";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -283,7 +283,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
       const report: BenchmarkReport = { ...result, id: crypto.randomUUID(), completedAt: new Date().toISOString(), kind: "local" };
       await saveReport(report);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(errorMessage(reason));
     } finally {
       setRunning(false);
     }
@@ -299,7 +299,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
     try {
       request = mergeCookies(buildRequest(resolveDraft(draft, variables ?? {})), readCookies());
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(errorMessage(reason));
       return;
     }
     let parsedCount = 1;
@@ -393,7 +393,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
       else if (result.cancelled) toast.info("压测已停止，已保留当前结果");
       else if (result.stopReason === "limit") toast.info("已达到持续时间模式的最大请求数上限");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(errorMessage(reason));
     } finally {
       unlistenRef.current?.();
       unlistenRef.current = null;
@@ -408,7 +408,7 @@ export function BenchmarkWorkspace({ onOpenAssertions, draft, variables }: {
     try {
       await invoke("cancel_target_benchmark", { runId });
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : String(reason));
+      toast.error(errorMessage(reason));
     }
   };
 

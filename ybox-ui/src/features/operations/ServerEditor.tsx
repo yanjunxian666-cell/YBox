@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -124,7 +125,7 @@ export function ServerEditor({
         (secrets.proxyPassword === null ? p.hasProxyPassword : !!secrets.proxyPassword);
       await onSave(next);
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      fail(errorMessage(e));
     } finally {
       wait("");
     }

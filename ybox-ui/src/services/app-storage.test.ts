@@ -57,4 +57,19 @@ describe("app storage", () => {
     expect(readSqlDraft(["ybox.sql-draft.secondary"])).toBe("SELECT 2");
     expect(readSqlDraft(["ybox.sql-draft.stale"])).toBeUndefined();
   });
+
+  it("syncs memory when another window updates a mirrored section", async () => {
+    await hydrateAppStorage();
+    expect(readAppSection("servers", [])).toEqual([]);
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: appStorageKeys.servers,
+      newValue: JSON.stringify([{ id: "from-other-window" }]),
+    }));
+    expect(readAppSection("servers", [])).toEqual([{ id: "from-other-window" }]);
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: appStorageKeys.servers,
+      newValue: null,
+    }));
+    expect(readAppSection("servers", [])).toEqual([]);
+  });
 });

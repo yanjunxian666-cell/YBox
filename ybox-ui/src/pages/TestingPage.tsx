@@ -3,7 +3,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from "react";
 import { toast } from "sonner";
-import { cn, downloadFile } from "../lib/utils";
+import { cn, downloadFile, errorMessage as message } from "../lib/utils";
 import { Button } from "../components/ui/Button";
 import { Input, Select, Textarea } from "../components/ui/Input";
 import { Modal } from "../components/ui/Modal";
@@ -66,10 +66,6 @@ interface TestRun {
 
 function requestName(draft: RequestDraft): string {
   return draft.name.trim() || "未命名";
-}
-
-function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
 }
 
 const managedHeaderPattern = /(^|\n)\s*(?:host|connection|content-length|keep-alive|proxy-authorization|te|trailer|transfer-encoding|upgrade)\s*:/i;

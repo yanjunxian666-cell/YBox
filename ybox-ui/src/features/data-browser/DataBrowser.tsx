@@ -29,7 +29,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { api } from "@/services/tauri";
+import { api, isTauri, pickExportPath } from "@/services/tauri";
 import { useWorkspace } from "@/stores/workspace";
 import type {
   ColumnInfo,
@@ -38,7 +38,7 @@ import type {
   SortSpec,
   TableDataRequest,
 } from "@/types/domain";
-import { cn, quoteIdent, downloadFile, formatDuration, formatNumber } from "@/lib/utils";
+import { cn, errorMessage, quoteIdent, downloadFile, formatDuration, formatNumber } from "@/lib/utils";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Input";
@@ -47,6 +47,7 @@ import { CellDetailDialog } from "./CellDetailDialog";
 import { ColumnMenu } from "./ColumnMenu";
 import { FilterBuilder } from "./FilterBuilder";
 import { RowEditorDialog, type RowEditorTarget } from "./RowEditorDialog";
+import { useVirtualRows } from "./virtual-rows";
 import {
   displayCellValue,
   isBooleanColumn,
@@ -207,6 +208,7 @@ function requestFor(
 export function DataBrowser(props: DataBrowserProps) {
   const preferredPageSize = useWorkspace((state) => state.pageSize);
   const showFieldTypes = useWorkspace((state) => state.showFieldTypes);
+  const tableFontSize = useWorkspace((state) => state.tableFontSize);
   const { connectionId, database, schema, table } = props;
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -317,6 +319,11 @@ export function DataBrowser(props: DataBrowserProps) {
   const sqlTemplate = `SELECT * FROM ${sqlTarget} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
   const pageCount = total === undefined ? 1 : Math.max(1, Math.ceil(total / pageSize));
   const visibleColumns = columns.filter((column) => !hiddenColumns.has(column.name));
+  const virtualRows = useVirtualRows(
+    tableScrollRef,
+    rows.length,
+    `${visibleColumns.map((column) => column.name).join("|")}:${tableFontSize}`,
+  );
   const selectableRows = useMemo(() => rows.filter((row) => hasRowIdentity(row, keyColumns)), [rows, keyColumns]);
   const selectedRows = useMemo(
     () => selectableRows.filter((row) => selected.has(rowIdentity(row, keyColumns))),
@@ -389,7 +396,7 @@ export function DataBrowser(props: DataBrowserProps) {
       setToolbarError((current) => current?.field === "where" ? null : current);
       setPage(1);
     } catch (error) {
-      setToolbarError({ field: "where", message: error instanceof Error ? error.message : String(error) });
+      setToolbarError({ field: "where", message: errorMessage(error) });
     }
   };
 
@@ -400,7 +407,7 @@ export function DataBrowser(props: DataBrowserProps) {
       setToolbarError((current) => current?.field === "order" ? null : current);
       setPage(1);
     } catch (error) {
-      setToolbarError({ field: "order", message: error instanceof Error ? error.message : String(error) });
+      setToolbarError({ field: "order", message: errorMessage(error) });
     }
   };
 
@@ -574,7 +581,7 @@ export function DataBrowser(props: DataBrowserProps) {
       toast.success(`已提交 ${updatedCells} 处修改`);
       refresh();
     } catch (error) {
-      toast.error("提交修改失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("提交修改失败", { description: errorMessage(error) });
       if (updatedRows > 0) refresh();
     } finally {
       setSubmittingEdits(false);
@@ -646,7 +653,7 @@ export function DataBrowser(props: DataBrowserProps) {
       if (rows.length === selectedRows.length && page > 1) setPage((current) => current - 1);
       refresh();
     } catch (error) {
-      toast.error("删除失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("删除失败", { description: errorMessage(error) });
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
@@ -656,12 +663,24 @@ export function DataBrowser(props: DataBrowserProps) {
   const exportRows = async (format: "csv" | "json") => {
     setExporting(true);
     try {
-      const exported = await api.exportData({ ...dataRequest, page: 1, page_size: pageSize, format });
-      downloadFile(exported.filename, exported.content, exported.mime_type);
-      toast.success(`已导出全部筛选结果 · ${exported.filename}`);
+      const request = { ...dataRequest, page: 1, page_size: pageSize };
+      if (isTauri()) {
+        // 桌面端由后端分块直接写入用户选择的文件，避免把大段导出内容经 IPC 传回前端。
+        const path = await pickExportPath(`${props.table}.${format}`, format);
+        if (!path) {
+          setExportOpen(false);
+          return;
+        }
+        const exported = await api.exportData({ ...request, format, path });
+        toast.success(`已导出全部筛选结果 · ${exported.filename}`, { description: path });
+      } else {
+        const exported = await api.exportData({ ...request, format });
+        downloadFile(exported.filename, exported.content, exported.mime_type);
+        toast.success(`已导出全部筛选结果 · ${exported.filename}`);
+      }
       setExportOpen(false);
     } catch (error) {
-      toast.error("导出失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("导出失败", { description: errorMessage(error) });
     } finally {
       setExporting(false);
     }
@@ -920,12 +939,18 @@ export function DataBrowser(props: DataBrowserProps) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, rowIndex) => {
+              {virtualRows.virtualized && virtualRows.topHeight > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={visibleColumns.length + 3} className="border-0 p-0" style={{ height: virtualRows.topHeight }} />
+                </tr>
+              )}
+              {rows.slice(virtualRows.start, virtualRows.end).map((row, visibleRowIndex) => {
+                const rowIndex = virtualRows.start + visibleRowIndex;
                 const id = rowIdentity(row, keyColumns);
                 const canModifyRow = canModifyRows && hasRowIdentity(row, keyColumns);
                 const isSelected = canModifyRow && selected.has(id);
                 return (
-                  <tr key={`${id}-${rowIndex}`} className={cn("group hover:bg-primary-soft/55", isSelected ? "bg-primary-soft" : "even:bg-panel-subtle/60")}>
+                  <tr key={`${id}-${rowIndex}`} data-virtual-row className={cn("group hover:bg-primary-soft/55", isSelected ? "bg-primary-soft" : rowIndex % 2 === 1 && "bg-panel-subtle/60")}>
                     <td className="border-b border-r border-border px-2 py-1.5 text-center">
                       <input
                         type="checkbox"
@@ -1066,6 +1091,11 @@ export function DataBrowser(props: DataBrowserProps) {
                   </tr>
                 );
               })}
+              {virtualRows.virtualized && virtualRows.bottomHeight > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={visibleColumns.length + 3} className="border-0 p-0" style={{ height: virtualRows.bottomHeight }} />
+                </tr>
+              )}
               {dataQuery.isError && (
                 <tr>
                   <td colSpan={visibleColumns.length + 3} className="px-4 py-10 text-center">

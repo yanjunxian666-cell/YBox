@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "@/services/tauri";
 import type { SqlResult } from "@/types/domain";
@@ -65,7 +66,7 @@ export function targetLabel(target?: Target) {
 }
 
 function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 function clip(text: string, limit: number) {

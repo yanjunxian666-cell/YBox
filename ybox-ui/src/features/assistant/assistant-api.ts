@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery } from "@tanstack/react-query";
@@ -142,5 +143,5 @@ export const assistantApi = {
 };
 
 export function assistantError(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }

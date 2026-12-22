@@ -99,7 +99,7 @@ export function DeploymentWorkspace({ servers, selectedId }: ServerOptions) {
   );
 }
 
-export function MonitorWorkspace() {
+export function MonitorWorkspace({ visible = true }: { visible?: boolean } = {}) {
   const [allowPrivate, setAllowPrivate] = useState(false);
   const [targets, setTargets] = useState(readMonitors);
   const [url, setUrl] = useState("");
@@ -152,6 +152,7 @@ export function MonitorWorkspace() {
                 key={target.id}
                 target={target}
                 polling={pollingId === target.id}
+                visible={visible}
                 onToggle={() => setPollingId(pollingId === target.id ? null : target.id)}
                 onRemove={() => {
                   void save(targets.filter(({ id }) => id !== target.id)).then((stored) => {
@@ -168,17 +169,20 @@ export function MonitorWorkspace() {
   );
 }
 
-function MonitorRow({ target, polling, onToggle, onRemove }: {
+function MonitorRow({ target, polling, visible, onToggle, onRemove }: {
   target: MonitorTarget;
   polling: boolean;
+  visible: boolean;
   onToggle: () => void;
   onRemove: () => void;
 }) {
+  const pollingEnabled = polling && visible;
   const check = useQuery({
     queryKey: ["operations", "website", target.url, target.allowPrivate],
     queryFn: () => ops.website(target.url, target.allowPrivate),
-    enabled: polling,
-    refetchInterval: polling ? 60_000 : false,
+    enabled: pollingEnabled,
+    refetchInterval: pollingEnabled ? 60_000 : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -248,7 +252,7 @@ function isValidTunnelHost(value: string) {
   return /^[A-Za-z0-9._-]+$/.test(value);
 }
 
-export function TunnelWorkspace({ servers, selectedId }: ServerOptions) {
+export function TunnelWorkspace({ servers, selectedId, visible = true }: ServerOptions & { visible?: boolean }) {
   const queryClient = useQueryClient();
   const [serverId, setServerId] = useState(servers.find((server) => server.id === selectedId)?.id || servers[0]?.id || "");
   const [localPort, setLocalPort] = useState("8080");
@@ -256,7 +260,14 @@ export function TunnelWorkspace({ servers, selectedId }: ServerOptions) {
   const [targetPort, setTargetPort] = useState("80");
   const previousRef = useRef<Map<number, Tunnel>>(new Map());
   const stoppingRef = useRef<Set<number>>(new Set());
-  const tunnels = useQuery({ queryKey: tunnelKey, queryFn: ops.tunnels, retry: false, enabled: isTauri(), refetchInterval: 4000 });
+  const tunnels = useQuery({
+    queryKey: tunnelKey,
+    queryFn: ops.tunnels,
+    retry: false,
+    enabled: visible && isTauri(),
+    refetchInterval: visible && isTauri() ? 4000 : false,
+    refetchIntervalInBackground: false,
+  });
   const endpoint = servers.find((server) => server.id === serverId);
   const localPortValue = parsePortNumber(localPort);
   const targetPortValue = parsePortNumber(targetPort);

@@ -1,10 +1,11 @@
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tauri::State;
 
-use crate::error::{AppError, AppResult};
+use crate::core::section_store::SectionStore;
+use crate::error::AppResult;
 use crate::storage::Storage;
 
-const SECTIONS: [&str; 7] = [
+const SECTIONS: &[&str] = &[
     "cases",
     "reports",
     "benchmarks",
@@ -13,35 +14,16 @@ const SECTIONS: [&str; 7] = [
     "environments",
     "cookies",
 ];
-const MAX_SECTION_BYTES: usize = 16 * 1024 * 1024;
 
-fn section_key(section: &str) -> AppResult<String> {
-    if !SECTIONS.contains(&section) {
-        return Err(AppError::validation("未知的测试数据类型"));
-    }
-    Ok(format!("testing.{section}"))
-}
+const STORE: SectionStore = SectionStore::new(
+    "testing",
+    SECTIONS,
+    "未知的测试数据类型",
+    "测试数据超过 16 MiB 存储上限",
+);
 
 pub(crate) fn read_testing_data(storage: &Storage) -> AppResult<Value> {
-    let mut map = Map::new();
-    for section in SECTIONS {
-        // Skip a corrupted section instead of blocking hydration of the remaining data.
-        match storage.get_setting(&format!("testing.{section}")) {
-            Ok(Some(value)) => {
-                map.insert(section.to_owned(), value);
-            }
-            Ok(None) => {}
-            Err(_) => {}
-        }
-    }
-    Ok(Value::Object(map))
-}
-
-fn ensure_section_size(size: usize) -> AppResult<()> {
-    if size > MAX_SECTION_BYTES {
-        return Err(AppError::validation("测试数据超过 16 MiB 存储上限"));
-    }
-    Ok(())
+    STORE.read(storage)
 }
 
 pub(crate) fn write_testing_section(
@@ -49,10 +31,7 @@ pub(crate) fn write_testing_section(
     section: &str,
     data: &Value,
 ) -> AppResult<()> {
-    let key = section_key(section)?;
-    let encoded = serde_json::to_string(data)?;
-    ensure_section_size(encoded.len())?;
-    storage.set_setting(&key, data)
+    STORE.write(storage, section, data)
 }
 
 #[tauri::command]
@@ -72,6 +51,7 @@ pub async fn save_testing_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::section_store::MAX_SECTION_BYTES;
     use serde_json::json;
 
     #[test]
@@ -89,7 +69,7 @@ mod tests {
     fn rejects_unknown_sections_and_oversized_payloads() {
         let storage = Storage::open(":memory:").unwrap();
         assert!(write_testing_section(&storage, "../other", &json!([])).is_err());
-        assert!(ensure_section_size(MAX_SECTION_BYTES).is_ok());
-        assert!(ensure_section_size(MAX_SECTION_BYTES + 1).is_err());
+        assert!(STORE.ensure_size(MAX_SECTION_BYTES).is_ok());
+        assert!(STORE.ensure_size(MAX_SECTION_BYTES + 1).is_err());
     }
 }

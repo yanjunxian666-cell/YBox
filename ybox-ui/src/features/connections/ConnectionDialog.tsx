@@ -25,7 +25,7 @@ import type {
   DatabaseType,
   SavedConnection,
 } from "@/types/domain";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Input, PasswordInput, Select } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
@@ -185,7 +185,7 @@ function ConnectionWizard({
       setError("");
       setTestResult(null);
     } catch (reason) {
-      setUriError(reason instanceof Error ? reason.message : String(reason));
+      setUriError(errorMessage(reason));
     }
   };
 
@@ -198,7 +198,7 @@ function ConnectionWizard({
       setTestResult(null);
       setError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(errorMessage(reason));
     }
   };
 
@@ -212,7 +212,7 @@ function ConnectionWizard({
     } catch (reason) {
       setTestResult({
         success: false,
-        message: reason instanceof Error ? reason.message : String(reason),
+        message: errorMessage(reason),
       });
     } finally {
       setTesting(false);
@@ -233,13 +233,13 @@ function ConnectionWizard({
         onConnected?.();
       } catch (reason) {
         toast.info("连接已保存，但自动连接失败", {
-          description: reason instanceof Error ? reason.message : String(reason),
+          description: errorMessage(reason),
         });
       }
       toast.success(connection ? "连接配置已更新" : "数据库连接已创建");
       onOpenChange(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(errorMessage(reason));
     } finally {
       setSaving(false);
     }

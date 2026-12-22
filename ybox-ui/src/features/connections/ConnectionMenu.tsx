@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
@@ -30,7 +31,7 @@ export function ConnectionMenu({
       await queryClient.invalidateQueries({ queryKey: ["databases", connection.id] });
       toast.success(`已连接到 ${connection.name}`);
     } catch (reason) {
-      toast.error("连接失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("连接失败", { description: errorMessage(reason) });
     }
   };
 
@@ -41,7 +42,7 @@ export function ConnectionMenu({
       if (result.success) toast.success(`${connection.name} 连接正常`, { description: result.version });
       else toast.error("连接失败", { description: result.message });
     } catch (reason) {
-      toast.error("连接测试失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("连接测试失败", { description: errorMessage(reason) });
     } finally {
       setTesting(false);
     }
@@ -56,7 +57,7 @@ export function ConnectionMenu({
       setConfirmDelete(false);
       toast.success("连接已删除");
     } catch (reason) {
-      toast.error("删除失败", { description: reason instanceof Error ? reason.message : String(reason) });
+      toast.error("删除失败", { description: errorMessage(reason) });
     }
   };
 

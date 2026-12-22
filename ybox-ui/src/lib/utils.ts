@@ -5,6 +5,28 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+// 常见 Windows/系统网络错误码的可读提示；命中时保留原始错误，方便排查。
+const OS_ERROR_HINTS: Array<[RegExp, string]> = [
+  [/\b(?:os error 10061|WSAECONNREFUSED)\b/i, "连接被拒绝：目标端口未监听或服务未启动"],
+  [/\b(?:os error 10060|WSAETIMEDOUT)\b/i, "连接超时：目标主机未响应"],
+  [/\b(?:os error 10054|WSAECONNRESET)\b/i, "连接被重置：对端中断了连接"],
+  [/\b(?:os error 11001|WSAHOST_NOT_FOUND)\b/i, "无法解析主机名：请检查域名或网络"],
+  [/\b(?:os error 10013|WSAEACCES)\b/i, "没有权限访问目标端口或文件"],
+  [/\b(?:os error 32|os error 33)\b/i, "文件正被其他程序占用"],
+  [/No such host is known|failed to lookup address information/i, "无法解析主机名：请检查域名或网络"],
+  [/actively refused|Connection refused/i, "连接被拒绝：目标端口未监听或服务未启动"],
+];
+
+export function errorMessage(error: unknown) {
+  const raw = error instanceof Error ? error.message : String(error);
+  for (const [pattern, hint] of OS_ERROR_HINTS) {
+    if (pattern.test(raw) && !raw.includes(hint)) {
+      return raw.replace(pattern, (matched) => `${hint}（${matched}）`);
+    }
+  }
+  return raw;
+}
+
 export function formatBytes(bytes?: number): string {
   if (bytes === undefined || bytes === null) return "—";
   if (bytes === 0) return "0 B";

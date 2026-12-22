@@ -33,7 +33,7 @@ import type {
   TableMetadata,
 } from "@/types/domain";
 import { useResolvedTheme } from "@/hooks/useTheme";
-import { cn, downloadFile, formatDuration, sqlToCsv } from "@/lib/utils";
+import { cn, downloadFile, formatDuration, sqlToCsv, errorMessage } from "@/lib/utils";
 import { SqlResultTable } from "@/components/common/SqlResultTable";
 import { DatabaseSelector } from "./DatabaseSelector";
 import { SqlConfirmDialog, type SqlExecutionConfirmation } from "./SqlConfirmDialog";
@@ -334,7 +334,7 @@ export function SqlWorkspace({
         toast.success(`${mode === "plan" ? "执行计划" : "SQL"} 执行完成 · ${formatDuration(totalDuration)}`);
       } catch (queryError) {
         if (token !== runToken.current) return;
-        const message = queryError instanceof Error ? queryError.message : String(queryError);
+        const message = errorMessage(queryError);
         setError(statements.length > 1 ? `第 ${statementNumber} 条语句执行失败\n${message}` : message);
         toast.error("SQL 执行失败", { description: message });
         setHistoryRefresh((value) => value + 1);
@@ -407,7 +407,7 @@ export function SqlWorkspace({
     } catch (cancelError) {
       if (token === runToken.current) {
         toast.error("取消失败", {
-          description: cancelError instanceof Error ? cancelError.message : String(cancelError),
+          description: errorMessage(cancelError),
         });
       }
     } finally {
@@ -534,7 +534,7 @@ export function SqlWorkspace({
       setHistoryRefresh((value) => value + 1);
       void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
     } catch (historyError) {
-      toast.error(historyError instanceof Error ? historyError.message : String(historyError));
+      toast.error(errorMessage(historyError));
     }
   };
 
@@ -545,7 +545,7 @@ export function SqlWorkspace({
       void queryClient.invalidateQueries({ queryKey: ["sql-history"] });
       void queryClient.invalidateQueries({ queryKey: ["sqlHistory"] });
     } catch (historyError) {
-      toast.error(historyError instanceof Error ? historyError.message : String(historyError));
+      toast.error(errorMessage(historyError));
     }
   };
 

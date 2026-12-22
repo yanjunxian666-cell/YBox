@@ -19,7 +19,7 @@ import {
 import { toast } from "sonner";
 import { api } from "@/services/tauri";
 import type { ColumnDefinition, SavedConnection } from "@/types/domain";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -304,7 +304,7 @@ function AddColumnDialog({ open, onOpenChange, table, commentSupported, onSubmit
     try {
       await onSubmit({ name, data_type: dataType, length: length ? Number(length) : undefined, nullable, primary_key: false, auto_increment: false, default_value: defaultValue || undefined, comment: commentSupported ? comment || undefined : undefined });
       setName(""); setDefaultValue(""); setComment("");
-    } catch (error) { toast.error("添加字段失败", { description: error instanceof Error ? error.message : String(error) }); }
+    } catch (error) { toast.error("添加字段失败", { description: errorMessage(error) }); }
     finally { setSaving(false); }
   };
   return <DialogModal open={open} onOpenChange={onOpenChange} title={`向 ${table} 添加字段`} description="字段类型必须与当前数据库方言兼容。" footer={<><Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button><Button variant="default" onClick={submit} disabled={!name.trim() || saving}>{saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}添加字段</Button></>}>
@@ -326,7 +326,7 @@ function CreateIndexDialog({ open, onOpenChange, columns, onSubmit }: { open: bo
   const submit = async () => {
     setSaving(true);
     try { await onSubmit({ name, columns: selected, unique }); setName(""); setSelected([]); }
-    catch (error) { toast.error("创建索引失败", { description: error instanceof Error ? error.message : String(error) }); }
+    catch (error) { toast.error("创建索引失败", { description: errorMessage(error) }); }
     finally { setSaving(false); }
   };
   return <DialogModal open={open} onOpenChange={onOpenChange} title="创建索引" description="按字段在查询中的使用顺序选择索引列。" footer={<><Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button><Button variant="default" onClick={submit} disabled={!name.trim() || selected.length === 0 || saving}>{saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}创建索引</Button></>}>

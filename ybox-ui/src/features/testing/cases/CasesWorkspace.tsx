@@ -1,7 +1,7 @@
 import { Copy, Download, ExternalLink, Pencil, Play, Plus, Search, Square, Trash2, X } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
-import { cn, downloadFile } from "@/lib/utils";
+import { cn, downloadFile, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input, Select, Textarea } from "@/components/ui/Input";
@@ -239,7 +239,7 @@ export function CasesWorkspace({
       setEnvError("");
       toast.success(`已导入 ${parsed.environments.length} 个环境，点击「保存环境」后生效`);
     } catch (error) {
-      setEnvError(error instanceof Error ? error.message : String(error));
+      setEnvError(errorMessage(error));
     }
   }
 
@@ -296,7 +296,7 @@ export function CasesWorkspace({
       setDataOpen(false);
       setDataError("");
     } catch (error) {
-      setDataError(error instanceof Error ? error.message : String(error));
+      setDataError(errorMessage(error));
     }
   }
 
@@ -309,7 +309,7 @@ export function CasesWorkspace({
       const parsed = parseCases(await file.text());
       onImport(parsed.cases, parsed.skipped);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(errorMessage(error));
     }
   }
 
@@ -318,7 +318,7 @@ export function CasesWorkspace({
       downloadFile(`ybox-test-cases-${Date.now()}.json`, exportCases(cases), "application/json");
       toast.success(`已导出 ${cases.length} 条用例`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(errorMessage(error));
     }
   }
 

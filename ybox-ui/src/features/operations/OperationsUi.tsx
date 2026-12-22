@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { Select } from "@/components/ui/Input";
 import type { SshEndpoint } from "./operations-api";
 
 export function reportFailure(error: unknown) {
-  toast.error(error instanceof Error ? error.message : String(error));
+  toast.error(errorMessage(error));
 }
 
 export function Field({ label, className, children }: { label: string; className?: string; children: ReactNode }) {

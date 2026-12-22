@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -46,7 +47,7 @@ export function AddressGeneratorTool() {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(null), 1500);
     } catch (error) {
-      toast.error("复制失败", { description: error instanceof Error ? error.message : String(error) });
+      toast.error("复制失败", { description: errorMessage(error) });
     }
   }
 

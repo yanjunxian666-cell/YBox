@@ -110,8 +110,8 @@ export const api = {
   addColumn: (request: AddColumnRequest) => command<void>("add_column", { request }),
   createIndex: (request: CreateIndexRequest) => command<void>("create_index", { request }),
   dropObject: (request: DropObjectRequest) => command<void>("drop_object", { request }),
-  exportData: (request: TableDataRequest & { format: "csv" | "json" }) =>
-    command<{ filename: string; content: string; mime_type: string }>("export_data", { request }),
+  exportData: (request: TableDataRequest & { format: "csv" | "json"; path?: string }) =>
+    command<{ filename: string; content: string; mime_type: string; path?: string | null; rows?: number }>("export_data", { request }),
   listSqlHistory: (limit = 100) => command<SqlHistoryEntry[]>("list_sql_history", { limit }),
   toggleSqlFavorite: (id: string, favorite: boolean) => command<void>("toggle_sql_favorite", { id, favorite }),
   deleteSqlHistory: (id: string) => command<void>("delete_sql_history", { id }),

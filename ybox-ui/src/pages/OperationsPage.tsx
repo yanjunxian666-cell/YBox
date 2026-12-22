@@ -137,13 +137,13 @@ export function OperationsPage({
         <DeploymentWorkspace servers={ssh.filter(supportsFiles)} selectedId={selectedId} />
       </Tabs.Content>
       <Tabs.Content value="monitor" className="min-h-0 flex-1 overflow-auto">
-        {visible && <MonitorWorkspace />}
+        <MonitorWorkspace visible={visible} />
       </Tabs.Content>
       <Tabs.Content value="certificates" className="min-h-0 flex-1 overflow-auto">
         <CertificateWorkspace />
       </Tabs.Content>
       <Tabs.Content value="tunnels" className="min-h-0 flex-1 overflow-auto">
-        <TunnelWorkspace servers={ssh} selectedId={selectedId} />
+        <TunnelWorkspace servers={ssh} selectedId={selectedId} visible={visible} />
       </Tabs.Content>
       {draft && <ServerEditor draft={draft} onClose={() => setDraft(null)} onSave={saveServer} />}
     </Tabs.Root>

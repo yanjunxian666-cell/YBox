@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
@@ -58,7 +59,7 @@ export function ConnectionContextMenu({
       }
     } catch (reason) {
       toast.error("连接测试失败", {
-        description: reason instanceof Error ? reason.message : String(reason),
+        description: errorMessage(reason),
       });
     } finally {
       setTesting(false);
@@ -76,7 +77,7 @@ export function ConnectionContextMenu({
       toast.success("连接已删除");
     } catch (reason) {
       toast.error("删除失败", {
-        description: reason instanceof Error ? reason.message : String(reason),
+        description: errorMessage(reason),
       });
     } finally {
       setDeleting(false);

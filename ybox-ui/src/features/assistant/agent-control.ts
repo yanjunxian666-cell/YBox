@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/utils";
 import type { QueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "@/services/tauri";
@@ -294,7 +295,7 @@ async function runCase(entry: ReturnType<typeof findCase>, args: Record<string, 
   const request = mergeCookies(buildRequest(resolved), readCookies());
   const outcome: Outcome = await sendRequest(request).then(
     (response) => ({ response }),
-    (error) => ({ error: error instanceof Error ? error.message : String(error) }),
+    (error) => ({ error: errorMessage(error) }),
   );
   if (outcome.response && outcome.response.headers.some(({ name }) => name.toLowerCase() === "set-cookie")) {
     const nextCookies = collectSetCookies(readCookies(), request.url, outcome.response);
