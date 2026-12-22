@@ -509,6 +509,7 @@ fn directive_value(name: &str, arguments: &str) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(value))
 }
 
+#[cfg(test)]
 fn directive_from_tool_call(name: &str, arguments: &str) -> Option<String> {
     directive_value(name, arguments).and_then(|value| serde_json::to_string(&value).ok())
 }
