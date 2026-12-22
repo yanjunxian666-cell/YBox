@@ -7,7 +7,7 @@
 <p align="center">A local-first desktop workbench for databases, APIs, servers, and Docker</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-b45309?style=flat-square" alt="version 0.1.0" />
+  <img src="https://img.shields.io/badge/version-1.0.1-b45309?style=flat-square" alt="version 1.0.1" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-2563eb?style=flat-square" alt="platform Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-f97316?style=flat-square" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/UI-React%2019%20%2B%20TS-16a34a?style=flat-square" alt="UI React 19 + TypeScript" />
@@ -27,7 +27,7 @@
 
 ## Overview
 
-YBox is a desktop developer workbench built with Tauri 2, React, and Rust. The Home and Database sections share a connection sidebar: Home shows connection and activity stats, connection cards, quick-create shortcuts, and recent tables and SQL; SQL and Redis open in tabbed workspaces. Other modules cover server operations, Docker container management (through a WSL virtual Docker environment), API testing, local software checks, utilities, and AI chat. The interface can be switched instantly between Simplified Chinese and English. The current version is **0.1.0**.
+YBox is a desktop developer workbench built with Tauri 2, React, and Rust. The Home and Database sections share a connection sidebar: Home shows connection and activity stats, connection cards, quick-create shortcuts, and recent tables and SQL; SQL and Redis open in tabbed workspaces. Other modules cover server operations, Docker container management (through a WSL virtual Docker environment), API testing, local software checks, utilities, and AI chat. The interface can be switched instantly between Simplified Chinese and English. The current version is **1.0.1**.
 
 Database, HTTP, and AI requests are sent from the desktop app to the endpoints you configure. Database passwords, SSH passwords, and AI keys are stored in the operating system credential manager.
 

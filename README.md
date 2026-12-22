@@ -7,7 +7,7 @@
 <p align="center">一个本地优先、面向数据库与接口调试的桌面开发工作台</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-b45309?style=flat-square" alt="version 0.1.0" />
+  <img src="https://img.shields.io/badge/version-1.0.1-b45309?style=flat-square" alt="version 1.0.1" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-2563eb?style=flat-square" alt="platform Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-f97316?style=flat-square" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/UI-React%2019%20%2B%20TS-16a34a?style=flat-square" alt="UI React 19 + TypeScript" />
@@ -27,7 +27,7 @@
 
 ## 简介
 
-YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：首页工作台展示连接与活动统计、全部连接卡片、快速新建引擎入口以及最近访问的表与 SQL，SQL 和 Redis 以标签页工作区打开；另有服务器运维、Docker 容器管理（WSL 虚拟 Docker 环境）、API 测试、本机软件检测、实用工具和 AI 对话。界面支持简体中文与 English 即时切换。当前版本为 **0.1.0**。
+YBox 是一款基于 Tauri 2、React 和 Rust 的桌面开发工作台。首页与「数据库」模块共用左侧连接栏：首页工作台展示连接与活动统计、全部连接卡片、快速新建引擎入口以及最近访问的表与 SQL，SQL 和 Redis 以标签页工作区打开；另有服务器运维、Docker 容器管理（WSL 虚拟 Docker 环境）、API 测试、本机软件检测、实用工具和 AI 对话。界面支持简体中文与 English 即时切换。当前版本为 **1.0.1**。
 
 数据库、HTTP 和 AI 请求由桌面应用发往各自配置的目标。数据库密码、SSH 密码和 AI 密钥由系统凭据管理器保存。
 

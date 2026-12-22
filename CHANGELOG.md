@@ -4,10 +4,13 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
 ### 优化
 
 - AI Agent：追问会携带最近若干轮对话文本（不含思考过程和执行记录），模型支持推理字段时实时流式展示当前轮思考过程；无效 JSON 指令会回传模型修正，只读操作去重支持参数顺序归一化并覆盖系统诊断；步骤裁剪改为按 UTF-8 字节预算，避免长中文上下文超出后端消息限制。
 - AI Agent 底层优先使用 OpenAI 兼容函数调用，并把流式工具参数还原成原有指令；不支持工具的服务会自动退回文本 JSON。工具结果改为结构化 JSON，同一次任务里的只读结果会保留到下一次写入或导航之前，避免重复查询。
+- AI Agent 单轮可以批量下发多个互相独立的工具调用，按顺序执行并共享 12 步预算；重复的只读调用直接复用上次结果，写操作仍按语句去重拦截。
 
 ### 新增
 
@@ -45,5 +48,6 @@
 - 增加 GitHub Actions CI（类型检查、前端测试、Rust 测试）以及可选的实机冒烟工作流。
 - 使用 MIT 许可证。
 
-[Unreleased]: https://github.com/yanjunxian666-cell/YBox/compare/v0.1.0...master
+[Unreleased]: https://github.com/yanjunxian666-cell/YBox/compare/v1.0.1...master
+[1.0.1]: https://github.com/yanjunxian666-cell/YBox/compare/v0.1.0...v1.0.1
 [0.1.0]: https://github.com/yanjunxian666-cell/YBox/releases/tag/v0.1.0

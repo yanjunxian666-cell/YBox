@@ -31,7 +31,7 @@ export function buildHar(entries: readonly CaptureEntry[]) {
   return {
     log: {
       version: "1.2",
-      creator: { name: "YBox", version: "0.1.0" },
+      creator: { name: "YBox", version: "1.0.1" },
       entries: entries.map((entry) => {
         const response = entry.outcome.response;
         const requestUrl = maskUrl(entry.request.url);

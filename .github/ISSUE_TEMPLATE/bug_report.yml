@@ -35,7 +35,7 @@ body:
     id: version
     attributes:
       label: YBox 版本 / Version
-      placeholder: 0.1.0
+      placeholder: 1.0.1
     validations:
       required: true
   - type: input
