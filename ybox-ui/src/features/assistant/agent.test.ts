@@ -64,11 +64,37 @@ it("retries the same SQL after the first attempt failed", async () => {
 });
 
 it("blocks a repeat that only differs in whitespace", async () => {
-  send.mockResolvedValueOnce(sql).mockResolvedValueOnce(JSON.stringify({ tool: "sql", sql: "select    1" })).mockResolvedValueOnce(done);
-  vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 0 });
-  expect(await runAgent(config, "查询", run)).toBe("完成");
+  const write = JSON.stringify({ tool: "sql", sql: "update items set n=1" });
+  send
+    .mockResolvedValueOnce(write)
+    .mockResolvedValueOnce(JSON.stringify({ tool: "sql", sql: "update    items set n=1" }))
+    .mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 1 });
+  expect(await runAgent(config, "更新", run)).toBe("完成");
   expect(invoke).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(send.mock.calls[2][1][0].content).steps[1].result).toContain("重复 SQL");
+  const step = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(step.result).toContain("重复 SQL");
+});
+
+it("runs a read-only query again after a write to see fresh data", async () => {
+  const write = JSON.stringify({ tool: "sql", sql: "update items set n=1" });
+  send.mockResolvedValueOnce(sql).mockResolvedValueOnce(write).mockResolvedValueOnce(sql).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValue({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询后更新再查", run)).toBe("完成");
+  expect(invoke).toHaveBeenCalledTimes(3);
+  const step = JSON.parse(send.mock.calls[3][1][0].content).steps[2];
+  expect(step.status).toBe("ok");
+  expect(step.result).not.toMatchObject({ cached: true });
+});
+
+it("blocks a repeated destructive app action", async () => {
+  const control: AgentControl = { run: vi.fn(async () => ({ removed: "shop" })) };
+  const call = '{"tool":"app","action":"connections.create_database","connection_id":"c","name":"shop"}';
+  send.mockResolvedValueOnce(call).mockResolvedValueOnce(call).mockResolvedValueOnce(done);
+  expect(await runAgent(config, "建库", { ...run, control })).toBe("完成");
+  expect(control.run).toHaveBeenCalledTimes(1);
+  const step = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(step.result).toContain("重复应用操作");
 });
 
 it("caps a large table list so the step stays readable", async () => {
@@ -421,4 +447,99 @@ it("allows the same read again after a mutating action", async () => {
     .mockResolvedValueOnce(done);
   expect(await runAgent(config, "刷新", { ...run, control })).toBe("完成");
   expect(control.run).toHaveBeenCalledTimes(3);
+});
+
+it("runs independent reads of one batch concurrently", async () => {
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  let active = 0;
+  let peak = 0;
+  const track = async <T>(value: T) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await Promise.race([barrier, new Promise((resolve) => setTimeout(resolve, 2000))]);
+    active -= 1;
+    return value;
+  };
+  vi.mocked(api.listTables).mockImplementation(() => track([{ name: "items", kind: "table" }]) as never);
+  vi.mocked(invoke).mockImplementation(() => track("12:00") as never);
+  send
+    .mockResolvedValueOnce(JSON.stringify([{ tool: "tables" }, { tool: "system", command: "time" }]))
+    .mockResolvedValueOnce(done);
+  setTimeout(() => release(), 20);
+  expect(await runAgent(config, "查看", run)).toBe("完成");
+  expect(peak).toBe(2);
+});
+
+it("executes an identical read of one batch only once", async () => {
+  send
+    .mockResolvedValueOnce(JSON.stringify([{ tool: "system", command: "time" }, { tool: "system", command: "time" }]))
+    .mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce("12:00");
+  expect(await runAgent(config, "时间", run)).toBe("完成");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const payload = JSON.parse(send.mock.calls[1][1][0].content);
+  expect(payload.steps).toHaveLength(2);
+  expect(payload.steps[1].action).toContain("复用上次结果");
+  expect(payload.steps[1].result).toMatchObject({ cached: true });
+});
+
+it("keeps a write ordered after the reads of the same batch", async () => {
+  const order: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (name: string) => {
+    order.push(String(name));
+    if (name === "agent_diagnostic") await new Promise((resolve) => setTimeout(resolve, 30));
+    return name === "agent_diagnostic" ? "12:00" : { rows: [], affected_rows: 1 };
+  });
+  send
+    .mockResolvedValueOnce(JSON.stringify([
+      { tool: "system", command: "time" },
+      { tool: "sql", sql: "update items set n=1 where id=2" },
+    ]))
+    .mockResolvedValueOnce(done);
+  expect(await runAgent(config, "更新", run)).toBe("完成");
+  expect(order).toEqual(["agent_diagnostic", "execute_sql"]);
+});
+
+it("reuses the result of a repeated read-only query", async () => {
+  send.mockResolvedValueOnce(sql).mockResolvedValueOnce(sql).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce({ rows: [{ id: 1 }], affected_rows: 0 });
+  expect(await runAgent(config, "查询", run)).toBe("完成");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const step = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(step.action).toContain("复用上次结果");
+  expect(step.result).toMatchObject({ cached: true });
+});
+
+it("keeps a repeated write blocked even when the query is read-only", async () => {
+  send.mockResolvedValueOnce(sql).mockResolvedValueOnce(sql).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询", run)).toBe("完成");
+  const step = JSON.parse(send.mock.calls[2][1][0].content).steps[1];
+  expect(step.status).toBe("ok");
+  expect(step.result).toMatchObject({ cached: true });
+});
+
+it("hints the model when the same operation keeps failing", async () => {
+  send.mockResolvedValue(sql);
+  vi.mocked(invoke).mockRejectedValue("SQL parse error");
+  await expect(runAgent(config, "查询", run)).rejects.toThrow("12 步");
+  const steps = JSON.parse(send.mock.calls[2][1][0].content).steps;
+  expect(steps[0].status).toBe("error");
+  expect(steps[0].result).toContain("SQL parse error");
+  expect(steps[1].result).toContain("已失败 2 次");
+});
+
+it("labels every step with its outcome", async () => {
+  send.mockResolvedValueOnce('{"tool":"system","command":"bogus"}').mockResolvedValueOnce(done);
+  expect(await runAgent(config, "时间", run)).toBe("完成");
+  const failed = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
+  expect(failed.status).toBe("error");
+  expect(failed.result).toContain("不支持的系统诊断命令");
+
+  send.mockResolvedValueOnce('{"tool":"system","command":"time"}').mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValueOnce("12:00");
+  expect(await runAgent(config, "时间", run)).toBe("完成");
+  const ok = JSON.parse(send.mock.calls[3][1][0].content).steps[0];
+  expect(ok.status).toBe("ok");
 });

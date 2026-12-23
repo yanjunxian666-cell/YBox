@@ -64,7 +64,16 @@ const textEncoder = new TextEncoder();
 
 interface Step {
   action: string;
+  status: "ok" | "error";
   result: unknown;
+}
+
+interface PreparedCall {
+  proposal: Record<string, unknown>;
+  tool: unknown;
+  signature: string;
+  action: string;
+  cached?: string;
 }
 
 const commands = new Map([["time", "系统时间"], ["os", "系统版本"], ["memory", "物理内存（KB）"], ["disk", "磁盘空间（字节）"]]);
@@ -201,7 +210,7 @@ function resultText(result: unknown) {
 }
 
 function structuredResult(text: string): unknown {
-  if (text.startsWith("错误：")) return text;
+  if (text.startsWith("错误：")) return text.slice(3);
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -231,6 +240,7 @@ function compactSteps(steps: Step[]) {
     const base = fromEnd === 0 ? 3000 : fromEnd <= 2 ? 1200 : 600;
     return {
       action: clip(step.action, 300),
+      status: step.status,
       result: shrinkResult(step.result, Math.max(160, Math.floor(base * scale))),
     };
   });
@@ -268,6 +278,39 @@ const readOnlyAppActions = new Set([
   "ops.tunnels", "ip.lookup", "testing.cases.list",
 ]);
 
+// Actions that change data or the machine and must never be replayed.
+const singleShotAppActions = new Set([
+  "connections.create_database", "connections.delete",
+  "ops.docker_remove", "ops.docker_remove_image", "ops.docker_pull", "ops.docker_build",
+  "ops.tunnel_start",
+]);
+
+// Only a plain SELECT is treated as a read; anything else may modify data.
+export function isReadOnlySql(sql: unknown) {
+  if (typeof sql !== "string") return false;
+  let text = sql.trimStart();
+  for (;;) {
+    if (text.startsWith("--")) {
+      const end = text.indexOf("\n");
+      if (end < 0) return false;
+      text = text.slice(end + 1).trimStart();
+      continue;
+    }
+    if (text.startsWith("/*")) {
+      const end = text.indexOf("*/");
+      if (end < 0) return false;
+      text = text.slice(end + 2).trimStart();
+      continue;
+    }
+    break;
+  }
+  const lowered = text.toLowerCase();
+  if (!lowered.startsWith("select")) return false;
+  if (/\bfor\s+(update|share)\b/.test(lowered)) return false;
+  // A trailing semicolon is fine, several statements are not.
+  return !lowered.replace(/;\s*$/, "").includes(";");
+}
+
 function readSignature(tool: unknown, proposal: Record<string, unknown>) {
   if (tool === "app" && typeof proposal.action === "string" && readOnlyAppActions.has(proposal.action)) {
     return stableStringify(proposal);
@@ -279,7 +322,25 @@ function readSignature(tool: unknown, proposal: Record<string, unknown>) {
     const command = typeof proposal.command === "string" ? proposal.command.trim().toLowerCase() : proposal.command;
     return JSON.stringify([tool, command ?? ""]);
   }
+  if (tool === "sql") {
+    const sql = typeof proposal.sql === "string" ? proposal.sql : "";
+    if (!isReadOnlySql(sql)) return "";
+    // Keep the exact statement so string literals never collide.
+    return JSON.stringify([tool, sql.trim()]);
+  }
   return "";
+}
+
+// Reads never change state, so independent calls of one batch can run concurrently.
+// SQL stays sequential because every statement may need its own confirmation dialog.
+function isParallelSafe(tool: unknown, proposal: Record<string, unknown>) {
+  if (typeof tool !== "string") return false;
+  if (tool === "tables" || tool === "columns" || tool === "system" || tool === "redis") return true;
+  if (tool === "app") {
+    const action = typeof proposal.action === "string" ? proposal.action : "";
+    return readOnlyAppActions.has(action);
+  }
+  return false;
 }
 
 function redactRow(row: Record<string, unknown>) {
@@ -311,6 +372,113 @@ class SessionEnded extends Error {}
 class SqlRejected extends Error {}
 class ActionRejected extends Error {}
 
+interface ToolOutcome {
+  result: string;
+  fatal: Error | null;
+}
+
+// Tool mistakes are returned to the model as a normal step so the next round can correct them.
+async function callTool(
+  proposal: Record<string, unknown>,
+  run: AgentRun,
+  executed: Set<string>,
+): Promise<ToolOutcome> {
+  try {
+    return { result: await runTool(proposal.tool, proposal, run, executed), fatal: null };
+  } catch (error) {
+    if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) {
+      return { result: "", fatal: error };
+    }
+    if (run.signal.aborted) return { result: "", fatal: error };
+    return { result: `错误：${message(error)}`, fatal: null };
+  }
+}
+
+function normalizeProposal(proposal: Record<string, unknown>) {
+  if (typeof proposal.tool === "string") proposal.tool = proposal.tool.trim().toLowerCase();
+  if (typeof proposal.action === "string") proposal.action = proposal.action.trim().toLowerCase();
+}
+
+function finishAnswer(proposal: Record<string, unknown>) {
+  if (proposal.tool !== "finish") return null;
+  return typeof proposal.answer === "string" && proposal.answer.trim() ? proposal.answer : null;
+}
+
+function prepareCall(proposal: Record<string, unknown>, readCache: Map<string, string>): PreparedCall {
+  const tool = proposal.tool;
+  const signature = readSignature(tool, proposal);
+  return {
+    proposal,
+    tool,
+    signature,
+    baseAction: describe(tool, proposal),
+    cached: signature ? readCache.get(signature) : undefined,
+  };
+}
+
+// Run one group of calls: independent reads run concurrently, identical reads share one execution.
+async function executeGroup(
+  group: PreparedCall[],
+  run: AgentRun,
+  executed: Set<string>,
+  readCache: Map<string, string>,
+  failures: Map<string, number>,
+): Promise<Step[]> {
+  // Calls repeated inside one batch reuse the first execution instead of querying again.
+  const seen = new Set<string>();
+  const shared = group.map((item) => {
+    if (!item.signature) return false;
+    if (seen.has(item.signature)) return true;
+    seen.add(item.signature);
+    return false;
+  });
+  for (let position = 0; position < group.length; position += 1) {
+    const item = group[position];
+    const reused = item.cached !== undefined || shared[position];
+    run.log(reused ? `${item.baseAction} · 复用上次结果` : item.baseAction);
+  }
+  const inflight = new Map<string, Promise<ToolOutcome>>();
+  const settled = await Promise.all(group.map((item, position) => {
+    if (item.cached !== undefined) {
+      return Promise.resolve({ outcome: { result: reusedResult(item.cached), fatal: null }, shared: false });
+    }
+    if (shared[position]) {
+      const pending = item.signature ? inflight.get(item.signature) : undefined;
+      if (pending) return pending.then((outcome) => ({
+        outcome: { result: reusedResult(outcome.result), fatal: outcome.fatal },
+        shared: true,
+      }));
+    }
+    const promise = callTool(item.proposal, run, executed);
+    if (item.signature) inflight.set(item.signature, promise);
+    return promise.then((outcome) => ({ outcome, shared: false }));
+  }));
+  const fatal = settled.find((entry) => entry.outcome.fatal)?.outcome.fatal ?? null;
+  if (fatal) throw fatal;
+  const steps: Step[] = [];
+  group.forEach((item, index) => {
+    const { outcome, shared: reused } = settled[index];
+    const failed = outcome.result.startsWith("错误：");
+    const action = item.cached !== undefined || reused ? `${item.baseAction} · 复用上次结果` : item.baseAction;
+    let result: unknown;
+    if (failed) {
+      const key = item.signature || stableStringify(item.proposal);
+      const count = (failures.get(key) ?? 0) + 1;
+      failures.set(key, count);
+      const detail = outcome.result.slice(3);
+      result = count > 1 ? `${detail}（同样的操作已失败 ${count} 次，请改用其他方式或直接 finish）` : detail;
+    } else {
+      result = structuredResult(outcome.result);
+      if (item.signature) readCache.set(item.signature, outcome.result);
+      else readCache.clear();
+      failures.delete(item.signature || stableStringify(item.proposal));
+    }
+    run.log(tracePreview(failed ? `错误：${outcome.result.slice(3)}` : outcome.result));
+    steps.push({ action, status: failed ? "error" : "ok", result });
+  });
+  return steps;
+}
+
 async function verifySession(target: Target, signal: AbortSignal) {
   const sessions = await withAbort(api.listSessions(), signal);
   signal.throwIfAborted();
@@ -339,6 +507,9 @@ async function runTool(
     if (!action) throw new Error("app 需要 action");
     if (!run.control) throw new Error("当前环境不支持应用操控");
     const { tool: _ignoredTool, ...actionArgs } = args;
+    // Destructive actions must not be replayed once they succeeded.
+    const key = singleShotAppActions.has(action) ? `app:${stableStringify({ action, ...actionArgs })}` : "";
+    if (key && executed.has(key)) throw new Error("已阻止重复应用操作，请直接使用之前的结果或 finish");
     const confirmation = await run.control.confirmationFor?.(action, actionArgs);
     if (confirmation) {
       if (!run.confirmAction) throw new Error("此操作需要用户确认，但当前无法确认");
@@ -350,6 +521,7 @@ async function runTool(
     signal.throwIfAborted();
     const result = await withAbort(run.control.run(action, actionArgs), signal);
     signal.throwIfAborted();
+    if (key) executed.add(key);
     return preview(result);
   }
   const target = run.control?.getTarget?.() ?? run.target;
@@ -379,9 +551,11 @@ async function runTool(
     if (typeof sql !== "string" || !sql.trim() || sql.length > 4000 || controlCharacters.test(sql)) {
       throw new Error("SQL 为空、超过 4000 字符或包含控制字符");
     }
+    const readOnly = isReadOnlySql(sql);
     // Whitespace-only edits are still the same statement.
     const key = sql.replace(/\s+/g, " ").trim();
-    if (executed.has(key)) throw new Error("已阻止重复 SQL，请改写语句或直接 finish");
+    // Reads may run again to see fresh data; writes must never be replayed.
+    if (!readOnly && executed.has(key)) throw new Error("已阻止重复 SQL，请改写语句或直接 finish");
     if (run.confirmSql && !(await run.confirmSql(sql))) {
       signal.throwIfAborted();
       throw new SqlRejected("已取消执行该 SQL，后续操作已停止");
@@ -399,7 +573,7 @@ async function runTool(
       signal.removeEventListener("abort", cancel);
       run.refresh();
     }
-    executed.add(key);
+    if (!readOnly) executed.add(key);
     log(`SQL 已完成 · ${data.duration_ms} ms · 影响行数 ${data.affected_rows ?? "未知"}`);
     signal.throwIfAborted();
     return preview({ affected: data.affected_rows, rows: data.rows.slice(0, 20).map(redactRow), truncated: data.truncated });
@@ -417,6 +591,7 @@ export async function runAgent(
   const steps: Step[] = [];
   const executed = new Set<string>();
   const readCache = new Map<string, string>();
+  const failures = new Map<string, number>();
   const boundedHistory = compactHistory(history);
   let usedSteps = 0;
   for (let round = 0; round <= MAX_STEPS; round++) {
@@ -458,41 +633,32 @@ export async function runAgent(
       log(action);
       const result = `错误：${message(error)}`;
       log(tracePreview(result));
-      steps.push({ action, result });
+      steps.push({ action, status: "error", result: message(error) });
       continue;
     }
-    // A round may carry several independent calls; they run in order and share the step budget.
-    for (const proposal of proposals) {
-      if (typeof proposal.tool === "string") proposal.tool = proposal.tool.trim().toLowerCase();
-      if (typeof proposal.action === "string") proposal.action = proposal.action.trim().toLowerCase();
-      const { tool, answer } = proposal;
-      if (tool === "finish" && typeof answer === "string" && answer.trim()) return answer;
-      if (usedSteps >= MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
-      usedSteps += 1;
-      const baseAction = describe(tool, proposal);
-      const signature = readSignature(tool, proposal);
-      const cached = signature ? readCache.get(signature) : undefined;
-      const action = cached === undefined ? baseAction : `${baseAction} · 复用上次结果`;
-      log(action);
-      let result: string;
-      if (cached !== undefined) {
-        result = reusedResult(cached);
-      } else {
-        try {
-          result = await runTool(tool, proposal, run, executed);
-        } catch (error) {
-          signal.throwIfAborted();
-          if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) throw error;
-          result = `错误：${message(error)}`;
-        }
-        if (!result.startsWith("错误：")) {
-          if (signature) readCache.set(signature, result);
-          else readCache.clear();
-        }
+    // A round may carry several independent calls; they share the step budget and run in order.
+    for (let index = 0; index < proposals.length; index += 1) {
+      const proposal = proposals[index];
+      normalizeProposal(proposal);
+      const answer = finishAnswer(proposal);
+      if (answer) return answer;
+      // Consecutive reads are independent, so they are collected into one concurrent group.
+      const group: Record<string, unknown>[] = [proposal];
+      let cursor = index + 1;
+      while (cursor < proposals.length) {
+        const candidate = proposals[cursor];
+        normalizeProposal(candidate);
+        if (finishAnswer(candidate) || !isParallelSafe(candidate.tool, candidate)) break;
+        group.push(candidate);
+        cursor += 1;
       }
-      signal.throwIfAborted();
-      log(tracePreview(result));
-      steps.push({ action, result: structuredResult(result) });
+      index = cursor - 1;
+      const allowance = MAX_STEPS - usedSteps;
+      if (allowance <= 0) throw new Error(`达到 ${MAX_STEPS} 步限制`);
+      const runnable = group.slice(0, allowance);
+      usedSteps += runnable.length;
+      const prepared = runnable.map((entry) => prepareCall(entry, readCache));
+      steps.push(...await executeGroup(prepared, run, executed, readCache, failures));
     }
   }
   throw new Error("Agent 已停止");
