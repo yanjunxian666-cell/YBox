@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "app",
-      "description": "操控 YBox。action 必填。只读 action：state、connections.list、workspace.list、settings.get、ops.servers、ops.docker、ops.docker_overview、ops.docker_inspect、ops.docker_stats、ops.docker_images、ops.docker_networks、ops.docker_volumes、ops.tunnels、ip.lookup、testing.cases.list。navigate 的 section 为 home|database|operations|testing|docker|toolbox|settings。危险 action 会先请求用户确认，且不能修改凭据、AI SQL 确认开关或默认只读。",
+      "description": "操控 YBox。action 必填。全部 action：state、navigate、connections.list、connections.connect、connections.disconnect、connections.select_database、connections.redis_connect、connections.redis_disconnect、connections.redis_select_db、connections.create_database、connections.delete、workspace.list、workspace.open、workspace.activate、workspace.close、workspace.set_schema、settings.get、settings.update、http.send、toolbox.qr、toolbox.speed、testing.cases.list、testing.cases.run、ops.servers、ops.docker、ops.docker_overview、ops.docker_inspect、ops.docker_stats、ops.docker_logs、ops.docker_start、ops.docker_stop、ops.docker_restart、ops.docker_remove、ops.docker_images、ops.docker_pull、ops.docker_remove_image、ops.docker_build、ops.docker_networks、ops.docker_volumes、ops.website、ops.certificate、ops.tunnels、ops.open_session、ops.tunnel_start、ops.tunnel_stop、ip.lookup、redis.command。只读 action：state、connections.list、workspace.list、settings.get、ops.servers、ops.docker、ops.docker_overview、ops.docker_inspect、ops.docker_stats、ops.docker_images、ops.docker_networks、ops.docker_volumes、ops.tunnels、ip.lookup、testing.cases.list。navigate 的 section 为 home|database|operations|testing|docker|toolbox|settings。危险 action 会先请求用户确认，且不能修改凭据、AI SQL 确认开关或默认只读。",
       "parameters": {
         "type": "object",
         "properties": {

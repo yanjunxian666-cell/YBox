@@ -404,6 +404,63 @@ function finishAnswer(proposal: Record<string, unknown>) {
   return typeof proposal.answer === "string" && proposal.answer.trim() ? proposal.answer : null;
 }
 
+interface AgentPayload {
+  task: string;
+  dialect: string | null;
+  history?: AgentHistoryMessage[];
+  context: AgentContext | null;
+  remaining_steps: number;
+  final?: boolean;
+  steps: Step[];
+}
+
+function buildPayload(payload: AgentPayload) {
+  return JSON.stringify({
+    task: payload.task,
+    dialect: payload.dialect,
+    ...(payload.history?.length ? { history: payload.history } : {}),
+    context: payload.context,
+    remaining_steps: payload.remaining_steps,
+    ...(payload.final ? { final: true } : {}),
+    steps: compactSteps(payload.steps),
+  });
+}
+
+// The step budget is gone: ask the model to summarize instead of failing the whole task.
+async function finalSummary(
+  config: AssistantConfig,
+  payload: AgentPayload,
+  run: AgentRun,
+): Promise<string> {
+  const { signal } = run;
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void assistantApi.cancel(requestId).catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const raw = await assistantApi.send(
+      config,
+      [{ role: "user", content: buildPayload({ ...payload, remaining_steps: 0, final: true }) }],
+      true,
+      requestId,
+      undefined,
+      (delta) => run.onReasoning?.(delta),
+    );
+    signal.throwIfAborted();
+    for (const proposal of parseProposals(raw)) {
+      normalizeProposal(proposal);
+      const answer = finishAnswer(proposal);
+      if (answer) return answer;
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+  const last = payload.steps[payload.steps.length - 1];
+  const detail = last ? `${last.action}：${clip(resultText(last.result), 200)}` : "无";
+  return `已达到 ${MAX_STEPS} 步上限，共完成 ${payload.steps.length} 个操作。最后一步是「${detail}」。可以缩小任务范围后让我继续。`;
+}
+
 function prepareCall(proposal: Record<string, unknown>, readCache: Map<string, string>): PreparedCall {
   const tool = proposal.tool;
   const signature = readSignature(tool, proposal);
@@ -571,7 +628,6 @@ async function runTool(
       } });
     } finally {
       signal.removeEventListener("abort", cancel);
-      run.refresh();
     }
     if (!readOnly) executed.add(key);
     log(`SQL 已完成 · ${data.duration_ms} ms · 影响行数 ${data.affected_rows ?? "未知"}`);
@@ -595,17 +651,22 @@ export async function runAgent(
   const boundedHistory = compactHistory(history);
   let usedSteps = 0;
   for (let round = 0; round <= MAX_STEPS; round++) {
-    if (usedSteps >= MAX_STEPS) throw new Error(`达到 ${MAX_STEPS} 步限制`);
+    if (usedSteps >= MAX_STEPS) {
+      return finalSummary(config, {
+        task, dialect: currentDialect(run, target), history: boundedHistory,
+        context: run.control?.getContext?.() ?? null, remaining_steps: 0, steps,
+      }, run);
+    }
     signal.throwIfAborted();
     const currentTarget = run.control?.getTarget?.() ?? target;
     const context = run.control?.getContext?.() ?? null;
-    const content = JSON.stringify({
+    const content = buildPayload({
       task,
       dialect: currentTarget?.dialect ?? null,
-      ...(boundedHistory.length ? { history: boundedHistory } : {}),
+      history: boundedHistory,
       context,
       remaining_steps: MAX_STEPS - usedSteps,
-      steps: compactSteps(steps),
+      steps,
     });
     const requestId = crypto.randomUUID();
     const cancel = () => { void assistantApi.cancel(requestId).catch(() => undefined); };
@@ -637,29 +698,48 @@ export async function runAgent(
       continue;
     }
     // A round may carry several independent calls; they share the step budget and run in order.
-    for (let index = 0; index < proposals.length; index += 1) {
-      const proposal = proposals[index];
-      normalizeProposal(proposal);
-      const answer = finishAnswer(proposal);
-      if (answer) return answer;
-      // Consecutive reads are independent, so they are collected into one concurrent group.
-      const group: Record<string, unknown>[] = [proposal];
-      let cursor = index + 1;
-      while (cursor < proposals.length) {
-        const candidate = proposals[cursor];
-        normalizeProposal(candidate);
-        if (finishAnswer(candidate) || !isParallelSafe(candidate.tool, candidate)) break;
-        group.push(candidate);
-        cursor += 1;
+    let sqlExecuted = false;
+    try {
+      for (let index = 0; index < proposals.length; index += 1) {
+        const proposal = proposals[index];
+        normalizeProposal(proposal);
+        const answer = finishAnswer(proposal);
+        if (answer) return answer;
+        // Consecutive reads are independent, so they are collected into one concurrent group.
+        const group: Record<string, unknown>[] = [proposal];
+        let cursor = index + 1;
+        while (cursor < proposals.length) {
+          const candidate = proposals[cursor];
+          normalizeProposal(candidate);
+          if (finishAnswer(candidate) || !isParallelSafe(candidate.tool, candidate)) break;
+          group.push(candidate);
+          cursor += 1;
+        }
+        index = cursor - 1;
+        const allowance = MAX_STEPS - usedSteps;
+        if (allowance <= 0) {
+          return finalSummary(config, {
+            task, dialect: currentDialect(run, target), history: boundedHistory,
+            context: run.control?.getContext?.() ?? null, remaining_steps: 0, steps,
+          }, run);
+        }
+        const runnable = group.slice(0, allowance);
+        usedSteps += runnable.length;
+        const prepared = runnable.map((entry) => prepareCall(entry, readCache));
+        if (prepared.some((entry) => entry.tool === "sql" && entry.cached === undefined)) sqlExecuted = true;
+        steps.push(...await executeGroup(prepared, run, executed, readCache, failures));
       }
-      index = cursor - 1;
-      const allowance = MAX_STEPS - usedSteps;
-      if (allowance <= 0) throw new Error(`达到 ${MAX_STEPS} 步限制`);
-      const runnable = group.slice(0, allowance);
-      usedSteps += runnable.length;
-      const prepared = runnable.map((entry) => prepareCall(entry, readCache));
-      steps.push(...await executeGroup(prepared, run, executed, readCache, failures));
+    } finally {
+      // One refresh per round keeps the workspace in sync without refetching after every statement.
+      if (sqlExecuted) run.refresh();
     }
   }
-  throw new Error("Agent 已停止");
+  return finalSummary(config, {
+    task, dialect: currentDialect(run, target), history: boundedHistory,
+    context: run.control?.getContext?.() ?? null, remaining_steps: 0, steps,
+  }, run);
+}
+
+function currentDialect(run: AgentRun, target?: Target) {
+  return run.control?.getTarget?.()?.dialect ?? target?.dialect ?? null;
 }

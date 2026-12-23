@@ -46,7 +46,7 @@ it("passes only the table names into the next step", async () => {
 it("runs a write once and reports the blocked repeat back to the model", async () => {
   send.mockResolvedValue(JSON.stringify({ tool: "sql", sql: "update items set n=1 where id=2" }));
   vi.mocked(invoke).mockResolvedValueOnce({ rows: [], affected_rows: 1 });
-  await expect(runAgent(config, "更新", run)).rejects.toThrow("12 步");
+  expect(await runAgent(config, "更新", run)).toContain("12 步");
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("execute_sql", expect.objectContaining({
     request: expect.objectContaining({ confirm_unsafe: true }),
@@ -180,7 +180,7 @@ it("bounds autonomous diagnostic loops", async () => {
   let index = 0;
   send.mockImplementation(async () => JSON.stringify({ tool: "system", command: diagnostics[index++ % diagnostics.length] }));
   vi.mocked(invoke).mockResolvedValue("12:00");
-  await expect(runAgent(config, "时间", run)).rejects.toThrow("12 步");
+  expect(await runAgent(config, "时间", run)).toContain("12 步");
   expect(invoke).toHaveBeenCalledTimes(4);
 });
 
@@ -523,11 +523,33 @@ it("keeps a repeated write blocked even when the query is read-only", async () =
 it("hints the model when the same operation keeps failing", async () => {
   send.mockResolvedValue(sql);
   vi.mocked(invoke).mockRejectedValue("SQL parse error");
-  await expect(runAgent(config, "查询", run)).rejects.toThrow("12 步");
+  expect(await runAgent(config, "查询", run)).toContain("12 步");
   const steps = JSON.parse(send.mock.calls[2][1][0].content).steps;
   expect(steps[0].status).toBe("error");
   expect(steps[0].result).toContain("SQL parse error");
   expect(steps[1].result).toContain("已失败 2 次");
+});
+
+it("asks the model for a summary when the step budget runs out", async () => {
+  let calls = 0;
+  send.mockImplementation(async () => {
+    calls += 1;
+    return calls > 12 ? JSON.stringify({ tool: "finish", answer: "已完成统计" }) : sql;
+  });
+  vi.mocked(invoke).mockResolvedValue({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询", run)).toBe("已完成统计");
+  const finalPayload = JSON.parse(send.mock.calls[12][1][0].content);
+  expect(finalPayload.final).toBe(true);
+  expect(finalPayload.remaining_steps).toBe(0);
+  expect(finalPayload.steps).toHaveLength(12);
+});
+
+it("falls back to a local summary when the model refuses to finish", async () => {
+  send.mockResolvedValue(sql);
+  vi.mocked(invoke).mockResolvedValue({ rows: [], affected_rows: 0 });
+  const summary = await runAgent(config, "查询", run);
+  expect(summary).toContain("12 步上限");
+  expect(summary).toContain("SQL");
 });
 
 it("labels every step with its outcome", async () => {
