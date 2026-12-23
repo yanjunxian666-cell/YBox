@@ -377,14 +377,34 @@ interface ToolOutcome {
   fatal: Error | null;
 }
 
+// The session check is reused for a short while so a run does not re-list sessions on every statement.
+const SESSION_TTL_MS = 10_000;
+
+interface SessionGuard {
+  key: string;
+  checkedAt: number;
+}
+
+async function verifySession(target: Target, signal: AbortSignal, guard: SessionGuard) {
+  const key = `${target.id}|${target.connectedAt}|${target.database}`;
+  if (guard.key === key && Date.now() - guard.checkedAt < SESSION_TTL_MS) return;
+  const sessions = await withAbort(api.listSessions(), signal);
+  signal.throwIfAborted();
+  if (!sessions.some(s => s.connection_id === target.id && s.connected_at === target.connectedAt
+    && s.connected_databases.includes(target.database))) throw new SessionEnded("原数据库已断开或重连，请重新发起任务");
+  guard.key = key;
+  guard.checkedAt = Date.now();
+}
+
 // Tool mistakes are returned to the model as a normal step so the next round can correct them.
 async function callTool(
   proposal: Record<string, unknown>,
   run: AgentRun,
   executed: Set<string>,
+  guard: SessionGuard,
 ): Promise<ToolOutcome> {
   try {
-    return { result: await runTool(proposal.tool, proposal, run, executed), fatal: null };
+    return { result: await runTool(proposal.tool, proposal, run, executed, guard), fatal: null };
   } catch (error) {
     if (error instanceof SessionEnded || error instanceof SqlRejected || error instanceof ActionRejected) {
       return { result: "", fatal: error };
@@ -480,6 +500,7 @@ async function executeGroup(
   executed: Set<string>,
   readCache: Map<string, string>,
   failures: Map<string, number>,
+  guard: SessionGuard,
 ): Promise<Step[]> {
   // Calls repeated inside one batch reuse the first execution instead of querying again.
   const seen = new Set<string>();
@@ -497,24 +518,24 @@ async function executeGroup(
   const inflight = new Map<string, Promise<ToolOutcome>>();
   const settled = await Promise.all(group.map((item, position) => {
     if (item.cached !== undefined) {
-      return Promise.resolve({ outcome: { result: reusedResult(item.cached), fatal: null }, shared: false });
+      return Promise.resolve({ outcome: { result: reusedResult(item.cached), fatal: null }, reused: true });
     }
     if (shared[position]) {
       const pending = item.signature ? inflight.get(item.signature) : undefined;
       if (pending) return pending.then((outcome) => ({
         outcome: { result: reusedResult(outcome.result), fatal: outcome.fatal },
-        shared: true,
+        reused: true,
       }));
     }
-    const promise = callTool(item.proposal, run, executed);
+    const promise = callTool(item.proposal, run, executed, guard);
     if (item.signature) inflight.set(item.signature, promise);
-    return promise.then((outcome) => ({ outcome, shared: false }));
+    return promise.then((outcome) => ({ outcome, reused: false }));
   }));
   const fatal = settled.find((entry) => entry.outcome.fatal)?.outcome.fatal ?? null;
   if (fatal) throw fatal;
   const steps: Step[] = [];
   group.forEach((item, index) => {
-    const { outcome, shared: reused } = settled[index];
+    const { outcome, reused } = settled[index];
     const failed = outcome.result.startsWith("错误：");
     const action = item.cached !== undefined || reused ? `${item.baseAction} · 复用上次结果` : item.baseAction;
     let result: unknown;
@@ -526,21 +547,17 @@ async function executeGroup(
       result = count > 1 ? `${detail}（同样的操作已失败 ${count} 次，请改用其他方式或直接 finish）` : detail;
     } else {
       result = structuredResult(outcome.result);
-      if (item.signature) readCache.set(item.signature, outcome.result);
-      else readCache.clear();
+      // A reused result must not overwrite the cache, otherwise the wrapper nests on every reuse.
+      if (!reused) {
+        if (item.signature) readCache.set(item.signature, outcome.result);
+        else readCache.clear();
+      }
       failures.delete(item.signature || stableStringify(item.proposal));
     }
-    run.log(tracePreview(failed ? `错误：${outcome.result.slice(3)}` : outcome.result));
+    run.log(reused ? "复用上次结果" : tracePreview(failed ? `错误：${outcome.result.slice(3)}` : outcome.result));
     steps.push({ action, status: failed ? "error" : "ok", result });
   });
   return steps;
-}
-
-async function verifySession(target: Target, signal: AbortSignal) {
-  const sessions = await withAbort(api.listSessions(), signal);
-  signal.throwIfAborted();
-  if (!sessions.some(s => s.connection_id === target.id && s.connected_at === target.connectedAt
-    && s.connected_databases.includes(target.database))) throw new SessionEnded("原数据库已断开或重连，请重新发起任务");
 }
 
 // Tool mistakes are returned to the model as a normal step so the next round can correct them.
@@ -549,6 +566,7 @@ async function runTool(
   args: Record<string, unknown>,
   run: AgentRun,
   executed: Set<string>,
+  guard: SessionGuard,
 ) {
   const { signal, log } = run;
   if (tool === "system") {
@@ -590,18 +608,28 @@ async function runTool(
     }
     return preview(await withAbort(invoke("redis_agent_read", { token: connectedAt, args: args.command }), signal));
   }
-  await verifySession(target, signal);
+  await verifySession(target, signal, guard);
   if (tool === "tables") {
-    const names = (await withAbort(api.listTables(id, database, schema), signal)).map(t => t.name);
-    return preview({ total: names.length, tables: names.slice(0, 200) });
+    try {
+      const names = (await withAbort(api.listTables(id, database, schema), signal)).map(t => t.name);
+      return preview({ total: names.length, tables: names.slice(0, 200) });
+    } catch (error) {
+      guard.checkedAt = 0;
+      throw error;
+    }
   }
   if (tool === "columns") {
-    if (typeof args.table !== "string" || !args.table || args.table.length > 256) {
-      throw new Error("columns 需要 1-256 个字符的表名");
+    try {
+      if (typeof args.table !== "string" || !args.table || args.table.length > 256) {
+        throw new Error("columns 需要 1-256 个字符的表名");
+      }
+      const meta = await withAbort(api.getTableMetadata(id, database, args.table, schema), signal);
+      const columns = meta.columns.map(c => [c.name, c.data_type, c.primary_key]);
+      return preview({ total: columns.length, columns: columns.slice(0, 80) });
+    } catch (error) {
+      guard.checkedAt = 0;
+      throw error;
     }
-    const meta = await withAbort(api.getTableMetadata(id, database, args.table, schema), signal);
-    const columns = meta.columns.map(c => [c.name, c.data_type, c.primary_key]);
-    return preview({ total: columns.length, columns: columns.slice(0, 80) });
   }
   if (tool === "sql") {
     const sql = args.sql;
@@ -626,6 +654,9 @@ async function runTool(
       data = await invoke<SqlResult>("execute_sql", { agentSession: connectedAt, request: {
         connection_id: id, database, schema, sql, query_id: queryId, max_rows: 20, timeout_secs: 20, confirm_unsafe: true,
       } });
+    } catch (error) {
+      guard.checkedAt = 0;
+      throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
     }
@@ -634,7 +665,8 @@ async function runTool(
     signal.throwIfAborted();
     return preview({ affected: data.affected_rows, rows: data.rows.slice(0, 20).map(redactRow), truncated: data.truncated });
   }
-  throw new Error("未识别的工具或参数");
+  const detail = typeof args.detail === "string" && args.detail.trim() ? `：${args.detail.trim()}` : "";
+  throw new Error(`未识别的工具或参数${detail}`);
 }
 
 export async function runAgent(
@@ -648,6 +680,7 @@ export async function runAgent(
   const executed = new Set<string>();
   const readCache = new Map<string, string>();
   const failures = new Map<string, number>();
+  const guard: SessionGuard = { key: "", checkedAt: 0 };
   const boundedHistory = compactHistory(history);
   let usedSteps = 0;
   for (let round = 0; round <= MAX_STEPS; round++) {
@@ -727,7 +760,7 @@ export async function runAgent(
         usedSteps += runnable.length;
         const prepared = runnable.map((entry) => prepareCall(entry, readCache));
         if (prepared.some((entry) => entry.tool === "sql" && entry.cached === undefined)) sqlExecuted = true;
-        steps.push(...await executeGroup(prepared, run, executed, readCache, failures));
+        steps.push(...await executeGroup(prepared, run, executed, readCache, failures, guard));
       }
     } finally {
       // One refresh per round keeps the workspace in sync without refetching after every statement.

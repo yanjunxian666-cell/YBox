@@ -128,6 +128,36 @@ it("rejects a disconnected session before execution", async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it("does not nest the reuse wrapper when the same read repeats", async () => {
+  const read = JSON.stringify({ tool: "system", command: "time" });
+  send.mockResolvedValueOnce(read).mockResolvedValueOnce(read).mockResolvedValueOnce(read).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValue("12:00");
+  await runAgent(config, "时间", run);
+  const steps = JSON.parse(send.mock.calls[3][1][0].content).steps;
+  expect(steps[1].result).toMatchObject({ cached: true });
+  expect((steps[1].result as { result?: unknown }).result).toEqual("12:00");
+  expect((steps[2].result as { result?: unknown }).result).toEqual("12:00");
+});
+
+it("checks the session once for a short while instead of on every statement", async () => {
+  const first = JSON.stringify({ tool: "sql", sql: "select 1" });
+  const second = JSON.stringify({ tool: "sql", sql: "select 2" });
+  send.mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockResolvedValue({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询", run)).toBe("完成");
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(api.listSessions).toHaveBeenCalledTimes(1);
+});
+
+it("checks the session again after a failed statement", async () => {
+  const first = JSON.stringify({ tool: "sql", sql: "select 1" });
+  const second = JSON.stringify({ tool: "sql", sql: "select 2" });
+  send.mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(done);
+  vi.mocked(invoke).mockRejectedValueOnce("连接已断开").mockResolvedValueOnce({ rows: [], affected_rows: 0 });
+  expect(await runAgent(config, "查询", run)).toBe("完成");
+  expect(api.listSessions).toHaveBeenCalledTimes(2);
+});
+
 it("returns unsupported system commands to the model", async () => {
   send.mockResolvedValueOnce('{"tool":"system","command":"time; echo extra"}').mockResolvedValueOnce(done);
   expect(await runAgent(config, "时间", run)).toBe("完成");
@@ -142,6 +172,17 @@ it("returns an unknown tool to the model instead of aborting", async () => {
   const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
   expect(step.action).toBe("未识别的工具");
   expect(step.result).toContain("未识别的工具或参数");
+});
+
+it("reports an unusable tool call back to the model so it can retry", async () => {
+  send
+    .mockResolvedValueOnce('{"tool":"invalid","detail":"上一次工具调用无法解析，请重新发起一次合法调用"}')
+    .mockResolvedValueOnce(done);
+  expect(await runAgent(config, "看看", run)).toBe("完成");
+  const step = JSON.parse(send.mock.calls[1][1][0].content).steps[0];
+  expect(step.status).toBe("error");
+  expect(step.result).toContain("未识别的工具或参数");
+  expect(step.result).toContain("无法解析");
 });
 
 it("reports a failed system diagnostic back to the model", async () => {

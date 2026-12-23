@@ -514,7 +514,7 @@ fn directive_from_tool_call(name: &str, arguments: &str) -> Option<String> {
     directive_value(name, arguments).and_then(|value| serde_json::to_string(&value).ok())
 }
 
-// One model turn may carry several independent calls; keep them all so a single turn can drive several steps.
+// A model turn may carry several independent calls; keep them all so a single turn can drive several steps.
 fn directives_json(values: Vec<serde_json::Value>) -> Option<String> {
     match values.len() {
         0 => None,
@@ -523,8 +523,15 @@ fn directives_json(values: Vec<serde_json::Value>) -> Option<String> {
     }
 }
 
+// An unusable tool call becomes a recoverable step instead of failing the whole task.
+const INVALID_DIRECTIVE: &str =
+    r#"{"tool":"invalid","detail":"上一次工具调用无法解析，请重新发起一次合法调用"}"#;
+
 fn directives_from_tool_calls(calls: &serde_json::Value) -> Option<String> {
     let calls = calls.as_array()?;
+    if calls.is_empty() {
+        return None;
+    }
     let values = calls
         .iter()
         .filter_map(|call| {
@@ -537,7 +544,7 @@ fn directives_from_tool_calls(calls: &serde_json::Value) -> Option<String> {
             directive_value(name, arguments)
         })
         .collect();
-    directives_json(values)
+    directives_json(values).or_else(|| Some(INVALID_DIRECTIVE.to_owned()))
 }
 
 fn extract_agent_output(payload: &[u8]) -> AppResult<String> {
@@ -741,11 +748,14 @@ fn remember_tool_call(calls: &mut Vec<ToolCallBuffer>, index: usize, name: Optio
 }
 
 fn directives_from_buffered_calls(calls: &[ToolCallBuffer]) -> Option<String> {
+    if calls.is_empty() {
+        return None;
+    }
     let values = calls
         .iter()
         .filter_map(|call| directive_value(&call.name, &call.arguments))
         .collect();
-    directives_json(values)
+    directives_json(values).or_else(|| Some(INVALID_DIRECTIVE.to_owned()))
 }
 
 fn finish_model_output(content: &str, calls: &[ToolCallBuffer], tools: bool) -> AppResult<String> {
@@ -1490,7 +1500,10 @@ mod tests {
         let broken = serde_json::json!([
             { "function": { "name": "sql", "arguments": "{" } },
         ]);
-        assert!(directives_from_tool_calls(&broken).is_none());
+        // An unusable call becomes a recoverable step instead of failing the task.
+        let fallback = directives_from_tool_calls(&broken).unwrap();
+        assert!(fallback.contains("invalid"));
+        assert!(fallback.contains("无法解析"));
 
         let buffered = vec![
             ToolCallBuffer {
